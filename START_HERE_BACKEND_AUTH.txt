@@ -1,0 +1,42 @@
+START HERE - Backend Authentication for FYP System
+
+I added a real backend authentication starter to your React UI project.
+
+What was added:
+1. backend/ folder using FastAPI
+2. SQLite database authentication
+3. JWT token login
+4. User role support: student, lecturer, coordinator, collaborator, admin
+5. Register API
+6. Login API
+7. Current user API
+8. Password reset request API prototype
+9. React login page connected to backend API
+10. Logout clears the saved login token
+
+How to run backend:
+1. Open terminal in the project folder.
+2. cd backend
+3. python -m venv venv
+4. Activate venv:
+   - PowerShell: venv\Scripts\Activate.ps1
+   - CMD: venv\Scripts\activate.bat
+5. pip install -r requirements.txt
+6. copy .env.example .env
+7. uvicorn app.main:app --reload
+
+How to run frontend:
+1. Open another terminal in the project folder.
+2. npm install
+3. npm run dev
+4. Open http://127.0.0.1:5173
+
+Demo login accounts:
+Student: student@siswa.um.edu.my / Student123!
+Lecturer: lecturer@um.edu.my / Lecturer123!
+Coordinator: coordinator@um.edu.my / Coordinator123!
+Collaborator: collaborator@example.com / Collaborator123!
+Admin: admin@um.edu.my / Admin123!
+
+API testing page:
+http://127.0.0.1:8000/docs

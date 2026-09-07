@@ -1,0 +1,553 @@
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
+
+export const authStorage = {
+  saveSession({ access_token, user }) {
+    sessionStorage.setItem('fypAuthToken', access_token);
+    sessionStorage.setItem('fypAuthUser', JSON.stringify(user));
+    sessionStorage.setItem('fypAuthRole', user.role);
+
+    // clear old localStorage data to avoid old role conflict
+    localStorage.removeItem('fypAuthToken');
+    localStorage.removeItem('fypAuthUser');
+    localStorage.removeItem('fypAuthRole');
+  },
+
+  getToken() {
+    return sessionStorage.getItem('fypAuthToken');
+  },
+
+  getUser() {
+    try {
+      return JSON.parse(sessionStorage.getItem('fypAuthUser') || 'null');
+    } catch {
+      return null;
+    }
+  },
+
+  clearSession() {
+    sessionStorage.removeItem('fypAuthToken');
+    sessionStorage.removeItem('fypAuthUser');
+    sessionStorage.removeItem('fypAuthRole');
+
+    localStorage.removeItem('fypAuthToken');
+    localStorage.removeItem('fypAuthUser');
+    localStorage.removeItem('fypAuthRole');
+  },
+};
+
+function getApiErrorMessage(data) {
+  if (!data) {
+    return 'Request failed. Please try again.';
+  }
+
+  if (Array.isArray(data.detail)) {
+    const passwordError = data.detail.find((item) =>
+      item.loc?.includes('password')
+    );
+
+    if (passwordError) {
+      return 'Password must be at least 8 characters.';
+    }
+
+    const confirmPasswordError = data.detail.find((item) =>
+      item.loc?.includes('confirm_password')
+    );
+
+    if (confirmPasswordError) {
+      return 'Please confirm your password.';
+    }
+
+    const emailError = data.detail.find((item) =>
+      item.loc?.includes('email')
+    );
+
+    if (emailError) {
+      return 'Please enter a valid email address.';
+    }
+
+    return 'Please fill in all required information.';
+  }
+
+  if (typeof data.detail === 'string') {
+    return data.detail;
+  }
+
+  if (typeof data.detail === 'object') {
+    return 'Please fill in all required information.';
+  }
+
+  if (data.message) {
+    return data.message;
+  }
+
+  return 'Request failed. Please try again.';
+}
+
+async function request(path, options = {}) {
+  const token = authStorage.getToken();
+
+  const headers = {
+    ...(options.isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
+  };
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(getApiErrorMessage(data));
+  }
+
+  return data;
+}
+
+// This is for opening uploaded file content.
+// It returns file blob, not JSON.
+async function requestFile(path) {
+  const token = authStorage.getToken();
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'GET',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || data.message || 'Failed to open document.');
+  }
+
+  return response.blob();
+}
+
+export const authApi = {
+  login(payload) {
+    return request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  register(payload) {
+    return request('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  requestPasswordReset(email) {
+    return request('/auth/request-password-reset', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  resetPassword(payload) {
+    return request('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  me() {
+    return request('/auth/me');
+  },
+
+  logout() {
+    authStorage.clearSession();
+  },
+};
+
+export const suitabilityApi = {
+  getMyProjectSuitability() {
+    return request('/suitability/student/projects');
+  },
+
+  getMySingleProjectSuitability(projectId) {
+    return request(`/suitability/student/projects/${projectId}`);
+  },
+};
+
+export const applicationApi = {
+  getMyRankings() {
+    return request('/applications/student/rankings');
+  },
+
+  submitMyRankings(rankedTitleIds) {
+    return request('/applications/student/rankings', {
+      method: 'POST',
+      body: JSON.stringify({
+        ranked_title_ids: rankedTitleIds,
+      }),
+    });
+  },
+
+  deleteMyRankings() {
+    return request('/applications/student/rankings', {
+      method: 'DELETE',
+    });
+  },
+
+  getLecturerTitleApplicants(titleId) {
+    return request(`/applications/lecturer/titles/${titleId}/applicants`);
+  },
+
+  approveRankedTitleStudent(titleId, studentId) {
+    return request(`/applications/lecturer/titles/${titleId}/allocations/${studentId}`, {
+      method: 'POST',
+    });
+  },
+
+  viewApplicantDocument(titleId, studentId, documentId) {
+    return requestFile(
+      `/applications/lecturer/titles/${titleId}/applicants/${studentId}/documents/${documentId}/view`
+    );
+  },
+
+  getProposalLecturers() {
+    return request('/applications/student/own-proposals/lecturers');
+  },
+
+  getMyOwnProposals() {
+    return request('/applications/student/own-proposals');
+  },
+
+  submitMyOwnProposal(payload) {
+    return request('/applications/student/own-proposals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getLecturerOwnProposals() {
+    return request('/applications/lecturer/own-proposals');
+  },
+
+  reviewOwnProposal(proposalId, payload) {
+    return request(`/applications/lecturer/own-proposals/${proposalId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export const fypTitleApi = {
+  createLecturerTitle(payload) {
+    return request('/fyp-titles/lecturer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+
+  
+
+  getMyLecturerTitles() {
+    return request('/fyp-titles/lecturer/mine');
+  },
+
+  updateLecturerTitle(titleId, payload) {
+    return request(`/fyp-titles/lecturer/${titleId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteLecturerTitle(titleId) {
+  return request(`/fyp-titles/lecturer/${titleId}`, {
+    method: 'DELETE',
+  });
+},
+
+  getSubmittedTitles() {
+    return request('/fyp-titles/coordinator/submitted');
+  },
+
+  approveTitle(titleId) {
+    return request(`/fyp-titles/coordinator/${titleId}/approve`, {
+      method: 'POST',
+    });
+  },
+
+  rejectTitle(titleId, rejectionReason = '') {
+    return request(`/fyp-titles/coordinator/${titleId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({
+        rejection_reason: rejectionReason,
+      }),
+    });
+  },
+
+  getApprovedTitlesForStudent() {
+    return request('/fyp-titles/student/approved');
+  },
+
+  viewApplicantDocument(titleId, studentId, documentId) {
+  return requestFile(`/applications/lecturer/titles/${titleId}/applicants/${studentId}/documents/${documentId}/view`);
+},
+};
+
+export const panelApi = {
+  getStudentProject() {
+    return request('/panels/student/project');
+  },
+
+  getCoordinatorAssignments() {
+    return request('/panels/coordinator/assignments');
+  },
+
+  generateAll(randomSeed = null) {
+    return request('/panels/coordinator/generate', {
+      method: 'POST',
+      body: JSON.stringify(randomSeed == null ? {} : { random_seed: randomSeed }),
+    });
+  },
+
+  updateAssignment(assignmentId, panelOneUserId, panelTwoUserId) {
+    return request(`/panels/coordinator/assignments/${assignmentId}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        panel_one_user_id: panelOneUserId,
+        panel_two_user_id: panelTwoUserId,
+      }),
+    });
+  },
+
+  validateAll(assignments = []) {
+    return request('/panels/coordinator/validate', {
+      method: 'POST',
+      body: JSON.stringify({ assignments }),
+    });
+  },
+
+  publishAll() {
+    return request('/panels/coordinator/publish', { method: 'POST' });
+  },
+
+  getMine() {
+    return request('/panels/me');
+  },
+};
+
+export const academicProjectApi = {
+  getStudentSubmissions() {
+    return request('/academic-project/student/submissions');
+  },
+
+  saveStudentSubmission(submissionType, linkUrl) {
+    return request(`/academic-project/student/submissions/${submissionType}`, {
+      method: 'PUT',
+      body: JSON.stringify({ link_url: linkUrl }),
+    });
+  },
+
+  getLecturerSubmissions() {
+    return request('/academic-project/lecturer/submissions');
+  },
+
+  saveEvaluationDraft(submissionId, payload) {
+    return request(`/academic-project/lecturer/submissions/${submissionId}/evaluation`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  publishEvaluation(submissionId, payload) {
+    return request(`/academic-project/lecturer/submissions/${submissionId}/evaluation/publish`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+
+export const lecturerProfileApi = {
+  getMyProfile() {
+    return request('/lecturer/me/profile');
+  },
+
+  updateMyProfile(payload) {
+    return request('/lecturer/me/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export const studentProfileApi = {
+  getMyProfile() {
+    return request('/student/me/profile', {
+      method: 'GET',
+    });
+  },
+
+  updateMyProfile(payload) {
+    return request('/student/me/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getMyDocuments() {
+    return request('/student/me/documents', {
+      method: 'GET',
+    });
+  },
+
+  uploadDocument(documentType, file) {
+    const formData = new FormData();
+    formData.append('document_type', documentType);
+    formData.append('file', file);
+
+    return request('/student/me/documents/extract', {
+      method: 'POST',
+      body: formData,
+      isFormData: true,
+    });
+  },
+
+  deleteMyDocument(documentId) {
+    return request(`/student/me/documents/${documentId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  viewDocument(documentId) {
+    return requestFile(`/student/me/documents/${documentId}/view`);
+  },
+};
+
+export const templateFileApi = {
+  list() {
+    return request('/template-files');
+  },
+
+  upload(title, visibility, file) {
+    const formData = new FormData();
+    formData.append('title', title);
+    formData.append('visibility', visibility);
+    formData.append('file', file);
+
+    return request('/template-files', {
+      method: 'POST',
+      body: formData,
+      isFormData: true,
+    });
+  },
+
+  download(fileId) {
+    return requestFile(`/template-files/${fileId}/download`);
+  },
+
+  view(fileId) {
+    return requestFile(`/template-files/${fileId}/view`);
+  },
+};
+
+export const announcementApi = {
+  listForCoordinator() {
+    return request('/announcements/coordinator');
+  },
+
+  create(payload) {
+    return request('/announcements/coordinator', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  update(announcementId, payload) {
+    return request(`/announcements/coordinator/${announcementId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listForStudent() {
+    return request('/announcements/student');
+  },
+};
+
+export const deadlineApi = {
+  listForCoordinator() {
+    return request('/deadlines/coordinator');
+  },
+
+  create(payload) {
+    return request('/deadlines/coordinator', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  update(deadlineId, payload) {
+    return request(`/deadlines/coordinator/${deadlineId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listForStudent() {
+    return request('/deadlines/student');
+  },
+};
+
+export const messageApi = {
+  searchUsers(search = '') {
+    return request(`/messages/users?search=${encodeURIComponent(search)}`);
+  },
+
+  listConversations() {
+    return request('/messages/conversations');
+  },
+
+  createConversation(participantIds, title = null) {
+    return request('/messages/conversations', {
+      method: 'POST',
+      body: JSON.stringify({
+        participant_ids: participantIds,
+        title,
+      }),
+    });
+  },
+
+  listMessages(conversationId, afterId = 0) {
+    return request(`/messages/conversations/${conversationId}/messages?after_id=${afterId}`);
+  },
+
+  sendMessage(conversationId, body) {
+    return request(`/messages/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+  },
+
+  sendAttachment(conversationId, body, file) {
+    const formData = new FormData();
+    formData.append('body', body || '');
+    formData.append('file', file);
+    return request(`/messages/conversations/${conversationId}/attachments`, {
+      method: 'POST',
+      body: formData,
+      isFormData: true,
+    });
+  },
+
+  viewAttachment(attachmentId) {
+    return requestFile(`/messages/attachments/${attachmentId}/view`);
+  },
+
+  downloadAttachment(attachmentId) {
+    return requestFile(`/messages/attachments/${attachmentId}/download`);
+  },
+
+  getUnreadCount() {
+    return request('/messages/unread-count');
+  },
+};

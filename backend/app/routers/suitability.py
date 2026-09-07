@@ -1,0 +1,91 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.db import get_db
+from app.models.user import User
+from app.models.student_profile import StudentProfile
+from app.models.fyp_title import FypTitle, FypTitleStatus
+from app.routers.auth import get_current_user
+from app.services.suitability_engine import calculate_suitability, calculate_suitability_batch
+
+router = APIRouter(prefix="/suitability", tags=["Suitability"])
+
+
+def require_student(user: User):
+    role = user.role.value if hasattr(user.role, "value") else user.role
+
+    if role != "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only student accounts can access suitability.",
+        )
+
+
+@router.get("/student/projects")
+def get_my_project_suitability(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_student(current_user)
+
+    profile = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == current_user.id)
+        .first()
+    )
+
+    if not profile:
+        raise HTTPException(
+            status_code=404,
+            detail="Student profile not found. Please complete your profile first.",
+        )
+
+    projects = (
+        db.query(FypTitle)
+        .filter(FypTitle.status == FypTitleStatus.approved)
+        .all()
+    )
+
+    results = calculate_suitability_batch(profile, projects)
+
+    results.sort(key=lambda item: item["suitability_score"], reverse=True)
+
+    return results
+
+
+@router.get("/student/projects/{project_id}")
+def get_my_single_project_suitability(
+    project_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_student(current_user)
+
+    profile = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == current_user.id)
+        .first()
+    )
+
+    if not profile:
+        raise HTTPException(
+            status_code=404,
+            detail="Student profile not found. Please complete your profile first.",
+        )
+
+    project = (
+        db.query(FypTitle)
+        .filter(
+            FypTitle.id == project_id,
+            FypTitle.status == FypTitleStatus.approved,
+        )
+        .first()
+    )
+
+    if not project:
+        raise HTTPException(
+            status_code=404,
+            detail="Approved FYP title not found.",
+        )
+
+    return calculate_suitability(profile, project)
