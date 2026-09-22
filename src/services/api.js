@@ -1,5 +1,11 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
 
+export function getApiAssetUrl(value) {
+  if (!value) return '';
+  if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
+  return `${API_BASE_URL.replace(/\/$/, '')}/${String(value).replace(/^\/+/, '')}`;
+}
+
 export const authStorage = {
   saveSession({ access_token, user }) {
     sessionStorage.setItem('fypAuthToken', access_token);
@@ -24,6 +30,15 @@ export const authStorage = {
     }
   },
 
+  updateUser(userOrChanges) {
+    const currentUser = this.getUser() || {};
+    const nextUser = { ...currentUser, ...userOrChanges };
+    sessionStorage.setItem('fypAuthUser', JSON.stringify(nextUser));
+    if (nextUser.role) sessionStorage.setItem('fypAuthRole', nextUser.role);
+    window.dispatchEvent(new Event('fypUserUpdated'));
+    return nextUser;
+  },
+
   clearSession() {
     sessionStorage.removeItem('fypAuthToken');
     sessionStorage.removeItem('fypAuthUser');
@@ -41,6 +56,18 @@ function getApiErrorMessage(data) {
   }
 
   if (Array.isArray(data.detail)) {
+    const titleError = data.detail.find((item) =>
+      item.loc?.includes('title')
+    );
+
+    if (titleError) {
+      if (titleError.type === 'string_too_short') {
+        return 'Please enter a project title.';
+      }
+
+      return titleError.msg || 'Please enter a valid project title.';
+    }
+
     const passwordError = data.detail.find((item) =>
       item.loc?.includes('password')
     );
@@ -126,7 +153,19 @@ async function requestFile(path) {
   return response.blob();
 }
 
+export const chatbotApi = {
+  status: () => request('/chatbot/status'),
+  history: () => request('/chatbot/history'),
+  ask: (question) => request('/chatbot/ask', {
+    method: 'POST',
+    body: JSON.stringify({ question }),
+  }),
+};
+
 export const authApi = {
+  requestCollaboratorCode(email) {
+    return request('/auth/collaborator-registration-code', { method: 'POST', body: JSON.stringify({ email }) });
+  },
   login(payload) {
     return request('/auth/login', {
       method: 'POST',
@@ -174,6 +213,12 @@ export const suitabilityApi = {
   },
 };
 
+export const topicReviewApi = {
+  getReview() { return request('/topic-review/coordinator'); },
+  getPublished(key) { return request(`/topic-review/published/${encodeURIComponent(key)}`); },
+  reviewProposal(key, payload) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify(payload) }); },
+};
+
 export const applicationApi = {
   getMyRankings() {
     return request('/applications/student/rankings');
@@ -210,12 +255,22 @@ export const applicationApi = {
     );
   },
 
+  previewApplicantDocument(titleId, studentId, documentId) {
+    return requestFile(
+      `/applications/lecturer/titles/${titleId}/applicants/${studentId}/documents/${documentId}/thumbnail`
+    );
+  },
+
   getProposalLecturers() {
     return request('/applications/student/own-proposals/lecturers');
   },
 
   getMyOwnProposals() {
     return request('/applications/student/own-proposals');
+  },
+
+  getApprovedOwnProposals() {
+    return request('/applications/student/own-proposals/approved');
   },
 
   submitMyOwnProposal(payload) {
@@ -291,6 +346,7 @@ export const fypTitleApi = {
   viewApplicantDocument(titleId, studentId, documentId) {
   return requestFile(`/applications/lecturer/titles/${titleId}/applicants/${studentId}/documents/${documentId}/view`);
 },
+
 };
 
 export const panelApi = {
@@ -366,6 +422,21 @@ export const academicProjectApi = {
   },
 };
 
+export const collaboratorProgressApi = {
+  getMyProjects() {
+    return request('/collaborator/progress');
+  },
+};
+
+export const collaboratorRequestApi = {
+  getMine() { return request('/collaborator-requests/student'); },
+  submit(payload) { return request('/collaborator-requests/student', { method: 'PUT', body: JSON.stringify(payload) }); },
+  list() { return request('/collaborator-requests/coordinator'); },
+  review(id, decision, note) {
+    return request('/collaborator-requests/coordinator/' + id, { method: 'PATCH', body: JSON.stringify({ decision, note }) });
+  },
+};
+
 
 export const lecturerProfileApi = {
   getMyProfile() {
@@ -376,6 +447,23 @@ export const lecturerProfileApi = {
     return request('/lecturer/me/profile', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    });
+  },
+
+  uploadProfilePicture(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    return request('/lecturer/me/profile/picture', {
+      method: 'POST',
+      body: formData,
+      isFormData: true,
+    });
+  },
+
+  deleteProfilePicture() {
+    return request('/lecturer/me/profile/picture', {
+      method: 'DELETE',
     });
   },
 };
@@ -391,6 +479,23 @@ export const studentProfileApi = {
     return request('/student/me/profile', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    });
+  },
+
+  uploadProfilePicture(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    return request('/student/me/profile-picture', {
+      method: 'POST',
+      body: formData,
+      isFormData: true,
+    });
+  },
+
+  deleteProfilePicture() {
+    return request('/student/me/profile-picture', {
+      method: 'DELETE',
     });
   },
 

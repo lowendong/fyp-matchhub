@@ -1,7 +1,53 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { matchingResults, studentProfile } from '../data/mockData.js';
-import { Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
-import { fypTitleApi, lecturerProfileApi, applicationApi, academicProjectApi } from '../services/api';
+import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+import { SimilarityMatches } from '../components/TopicSimilarity.jsx';
+import { authStorage, fypTitleApi, lecturerProfileApi, applicationApi, academicProjectApi } from '../services/api';
+
+function ApplicantDocumentCard({ doc, titleId, studentId, onOpen }) {
+  const [previewUrl, setPreviewUrl] = useState('');
+  const fileType = (doc.name.match(/\.([a-z0-9]+)$/i)?.[1] || 'FILE').toUpperCase().slice(0, 5);
+  const canPreview = /\.(pdf|png|jpe?g)$/i.test(doc.name);
+
+  useEffect(() => {
+    if (!canPreview) return undefined;
+
+    let cancelled = false;
+    let objectUrl = '';
+    setPreviewUrl('');
+
+    applicationApi.previewApplicantDocument(titleId, studentId, doc.id)
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (cancelled) URL.revokeObjectURL(objectUrl);
+        else setPreviewUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewUrl('');
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [canPreview, doc.id, doc.name, studentId, titleId]);
+
+  return (
+    <button
+      type="button"
+      className="applicant-document-card"
+      onClick={() => onOpen(doc)}
+      aria-label={`Open ${doc.name}`}
+    >
+      <span className="applicant-document-preview">
+        {previewUrl
+          ? <img src={previewUrl} alt={`First page preview of ${doc.name}`} />
+          : <span className="applicant-document-placeholder" aria-hidden="true"><span>📄</span>{fileType}</span>}
+      </span>
+      <span className="applicant-document-filename" title={doc.name}>{doc.name}</span>
+    </button>
+  );
+}
 
 const lecturerProjectList = [
   {
@@ -371,158 +417,7 @@ function getSortedProjects(projects) {
   return [...projects].sort((a, b) => (statusOrder[a.status] || 9) - (statusOrder[b.status] || 9));
 }
 
-function getCurrentUserDisplayName(currentUser, fallback = 'Lecturer') {
-  const fullName = currentUser?.full_name || currentUser?.name;
-  const splitName = `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim();
-
-  return (fullName || splitName || fallback).trim();
-}
-
-export function LecturerDashboard({ setCurrentPage, currentUser }) {
-  const approvedTitles = lecturerProjectList.filter((project) => project.status === 'Approved');
-  const pendingTitles = lecturerProjectList.filter((project) => project.status === 'Pending Coordinator Review');
-  const totalApplicants = approvedTitles.reduce((sum, project) => sum + project.applicants, 0);
-  const welcomeName = getCurrentUserDisplayName(currentUser);
-
-  const dashboardProjects = [
-    { title: 'AI-Based Student Project Recommendation System', meta: 'Quota 1/2 • 6 applicants', status: 'Approved' },
-    { title: 'Centralized FYP Title Review and Allocation Portal', meta: 'Quota 2/3 • 8 applicants', status: 'Approved' },
-    { title: 'Secure Document Upload and AI Profile Extraction for FYP Applications', meta: 'Quota 0/2 • Not published to students', status: 'Pending' },
-    { title: 'Explainable Matching Dashboard for Student-Project Allocation', meta: 'Quota 0/2 • Not published to students', status: 'Rejected' },
-  ];
-
-  const dashboardProposals = [
-    { title: 'Adaptive FYP Topic Recommendation Assistant for Students', student: 'Nur Aina', fit: '93%', status: 'Approved' },
-    { title: 'Dashboard for Monitoring FYP Supervisor Workload Distribution', student: 'Tan Kai Ming', fit: '81%', status: 'Pending' },
-    { title: 'Centralized Final Report Submission and Similarity Tracking Portal', student: 'Ong Wei Jie', fit: '89%', status: 'Pending' },
-  ];
-
-  return (
-    <div className="page-stack lecturer-dashboard-page refined-lecturer-dashboard">
-      <div className="lecturer-dashboard-hero-row">
-        <div>
-          <h1>Welcome {welcomeName}!</h1>
-          <p>⌂ Dashboard • Latest Updated</p>
-        </div>
-      </div>
-
-      <div className="lecturer-dashboard-summary-grid refined-dashboard-stats simplified-dashboard-stats">
-        <Card className="lecturer-dashboard-summary-card refined-dashboard-stat green-card">
-          <div className="dashboard-stat-icon green">✓</div>
-          <div>
-            <span>Approved titles</span>
-            <strong>{approvedTitles.length}</strong>
-          </div>
-        </Card>
-        <Card className="lecturer-dashboard-summary-card refined-dashboard-stat orange-card">
-          <div className="dashboard-stat-icon orange">!</div>
-          <div>
-            <span>Pending review</span>
-            <strong>{pendingTitles.length}</strong>
-          </div>
-        </Card>
-        <Card className="lecturer-dashboard-summary-card refined-dashboard-stat blue-card">
-          <div className="dashboard-stat-icon blue">👥</div>
-          <div>
-            <span>Applicants</span>
-            <strong>{totalApplicants}</strong>
-          </div>
-        </Card>
-        <Card className="lecturer-dashboard-summary-card refined-dashboard-stat purple-card">
-          <div className="dashboard-stat-icon purple">▤</div>
-          <div>
-            <span>Own proposals</span>
-            <strong>{ownProposalSubmissions.length}</strong>
-          </div>
-        </Card>
-      </div>
-
-      <div className="lecturer-dashboard-main-panels">
-        <Card className="lecturer-dashboard-panel created-title-status-panel">
-          <div className="lecturer-card-heading-row">
-            <div>
-              <h2>FYP Project Status</h2>
-            </div>
-            <button className="ghost-btn small icon-btn" onClick={() => setCurrentPage('lecturerProjects')}>↗ Open projects</button>
-          </div>
-          <div className="dashboard-title-list refined-title-list">
-            {dashboardProjects.map((project) => (
-              <button key={project.title} type="button" onClick={() => setCurrentPage('lecturerProjects')}>
-                <div>
-                  <strong>{project.title}</strong>
-                  <span>{project.meta}</span>
-                </div>
-                <StatusPill status={project.status} />
-              </button>
-            ))}
-          </div>
-        </Card>
-
-        <Card className="lecturer-dashboard-panel own-proposal-focus-card refined-proposal-panel">
-          <div className="lecturer-card-heading-row">
-            <div>
-              <h2>Student own-title submissions</h2>
-            </div>
-            <button className="ghost-btn small icon-btn" onClick={() => setCurrentPage('lecturerApplicants')}>↗ Open proposals</button>
-          </div>
-          <div className="dashboard-proposal-list refined-proposal-list">
-            {dashboardProposals.map((proposal) => (
-              <button key={proposal.title} type="button" onClick={() => setCurrentPage('lecturerApplicants')}>
-                <div>
-                  <strong>{proposal.title}</strong>
-                  <span>{proposal.student} • Fit {proposal.fit}</span>
-                </div>
-                <StatusPill status={proposal.status} />
-              </button>
-            ))}
-          </div>
-        </Card>
-      </div>
-
-      <Card className="lecturer-dashboard-next-action refined-next-action-panel">
-        <div className="lecturer-card-heading-row">
-          <div>
-            <h2>Recommended next actions</h2>
-            <p>Focus on tasks that support the current FYP application cycle.</p>
-          </div>
-        </div>
-        <div className="next-action-grid refined-next-actions">
-          <button onClick={() => setCurrentPage('lecturerProjects')}>
-            <span className="next-action-icon">♙</span>
-            <div>
-              <strong>Review project applicants</strong>
-              <span>Open approved titles and approve suitable students within quota.</span>
-            </div>
-            <b>›</b>
-          </button>
-          <button onClick={() => setCurrentPage('lecturerApplicants')}>
-            <span className="next-action-icon">▤</span>
-            <div>
-              <strong>Check own-proposed titles</strong>
-              <span>Review proposal details, duplicate risk, and student profile information.</span>
-            </div>
-            <b>›</b>
-          </button>
-          <button onClick={() => setCurrentPage('lecturerProjects')}>
-            <span className="next-action-icon">✎</span>
-            <div>
-              <strong>Update project title details</strong>
-              <span>Edit title requirements, quota, skills, collaborators, and expected outcomes.</span>
-            </div>
-            <b>›</b>
-          </button>
-        </div>
-      </Card>
-
-      <footer className="dashboard-footer-note">
-        <span>© 2025 Universiti Malaya. All rights reserved.</span>
-        <a href="#">Privacy Policy</a>
-        <span>|</span>
-        <a href="#">Terms of Use</a>
-      </footer>
-    </div>
-  );
-}
+export { default as LecturerDashboard } from './LecturerDashboard.jsx';
 
 export function LecturerProjects() {
   const [mode, setMode] = useState('list');
@@ -535,6 +430,7 @@ export function LecturerProjects() {
 const [backendDrafts, setBackendDrafts] = useState([]);
 const [applicants, setApplicants] = useState([]);
 const [isLoadingApplicants, setIsLoadingApplicants] = useState(false);
+const [applicantSort, setApplicantSort] = useState('submitted-oldest');
 
     const emptyTitleForm = {
   title: '',
@@ -545,7 +441,7 @@ const [isLoadingApplicants, setIsLoadingApplicants] = useState(false);
   prerequisiteCourses: '',
   description: '',
   expectedOutcome: '',
-  quota: 2,
+  quota: 1,
 };
 
 const [formData, setFormData] = useState(emptyTitleForm);
@@ -556,16 +452,17 @@ const [formData, setFormData] = useState(emptyTitleForm);
     pending: 'Pending Coordinator Review',
     approved: 'Approved',
     rejected: 'Rejected',
+    revision_requested: 'Revision Requested',
   };
 
   return {
     id: title.id,
     title: title.title,
     status: statusMap[title.status] || title.status,
-    allocated: title.allocated_count || 0,
-    quota: title.quota || 2,
-    applicants: 0,
-    assignedStudents: [],
+    allocated: title.allocated_count ?? 0,
+    quota: title.quota ?? 1,
+    applicants: title.applicant_count ?? 0,
+    assignedStudents: title.student_names ?? [],
     submittedAt: title.submitted_at
       ? new Date(title.submitted_at).toLocaleDateString()
       : '-',
@@ -587,6 +484,7 @@ const [formData, setFormData] = useState(emptyTitleForm);
       : [],
     description: title.description || '',
     outcome: title.expected_outcome || '',
+    coordinatorResponse: title.rejection_reason || '',
     lastEdited: title.updated_at
       ? new Date(title.updated_at).toLocaleDateString()
       : '-',
@@ -664,15 +562,18 @@ function splitDocuments(value) {
       cgpa: applicant.cgpa ?? '-',
       email: applicant.student_email || '-',
       choiceNo: applicant.rank_position,
+      submittedAt: applicant.submitted_at || null,
 
       skills: splitTextToList(applicant.technical_skills),
       tools: splitTextToList(applicant.tools_proficiency),
       courses: splitTextToList(applicant.completed_courses),
+      projectExperience: applicant.project_experience || '',
       documents: splitDocuments(applicant.uploaded_documents),
 
       allocationScore: applicant.allocation_score ?? 0,
       suitability: applicant.suitability_score ?? 0,
       gaConfidence: applicant.ga_selection_confidence ?? 0,
+      choiceMargin: applicant.choice_margin ?? 0,
       titleApplicantRank: applicant.title_applicant_rank,
       titleApplicantCount: applicant.title_applicant_count ?? 0,
       comparisonSummary: applicant.comparison_summary || '',
@@ -705,6 +606,101 @@ function splitDocuments(value) {
   });
 }, [selectedProject, applicants, studentStatus]);
 
+  const sortedApplicants = useMemo(() => {
+    const compareNumber = (leftValue, rightValue, direction) => {
+      const left = Number(leftValue);
+      const right = Number(rightValue);
+      const leftIsValid = Number.isFinite(left);
+      const rightIsValid = Number.isFinite(right);
+
+      if (!leftIsValid && !rightIsValid) return 0;
+      if (!leftIsValid) return 1;
+      if (!rightIsValid) return -1;
+      return direction === 'asc' ? left - right : right - left;
+    };
+
+    const compareDate = (leftValue, rightValue, direction) => {
+      const left = Date.parse(leftValue || '');
+      const right = Date.parse(rightValue || '');
+      const leftIsValid = Number.isFinite(left);
+      const rightIsValid = Number.isFinite(right);
+
+      if (!leftIsValid && !rightIsValid) return 0;
+      if (!leftIsValid) return 1;
+      if (!rightIsValid) return -1;
+      return direction === 'asc' ? left - right : right - left;
+    };
+
+    return [...currentApplicants].sort((left, right) => {
+      let result = 0;
+
+      switch (applicantSort) {
+        case 'submitted-newest':
+          result = compareDate(left.submittedAt, right.submittedAt, 'desc');
+          break;
+        case 'choice-first':
+          result = compareNumber(left.choiceNo, right.choiceNo, 'asc');
+          break;
+        case 'choice-last':
+          result = compareNumber(left.choiceNo, right.choiceNo, 'desc');
+          break;
+        case 'allocation-highest':
+          result = compareNumber(left.allocationScore, right.allocationScore, 'desc');
+          break;
+        case 'allocation-lowest':
+          result = compareNumber(left.allocationScore, right.allocationScore, 'asc');
+          break;
+        case 'cgpa-highest':
+          result = compareNumber(left.cgpa, right.cgpa, 'desc');
+          break;
+        case 'cgpa-lowest':
+          result = compareNumber(left.cgpa, right.cgpa, 'asc');
+          break;
+        case 'submitted-oldest':
+        default:
+          result = compareDate(left.submittedAt, right.submittedAt, 'asc');
+          break;
+      }
+
+      return result || left.name.localeCompare(right.name);
+    });
+  }, [currentApplicants, applicantSort]);
+
+  function renderApplicantSortHeader(label, primaryMode, secondaryMode, primaryArrow, secondaryArrow) {
+    const isPrimary = applicantSort === primaryMode;
+    const isSecondary = applicantSort === secondaryMode;
+    const isActive = isPrimary || isSecondary;
+
+    return (
+      <button
+        type="button"
+        className={`applicant-column-sort${isActive ? ' is-active' : ''}`}
+        aria-label={`Sort applicants by ${label}`}
+        onClick={() => setApplicantSort(isPrimary ? secondaryMode : primaryMode)}
+      >
+        <span>{label}</span>
+        <span className="applicant-column-sort-arrow" aria-hidden="true">
+          {isPrimary ? primaryArrow : isSecondary ? secondaryArrow : '↕'}
+        </span>
+      </button>
+    );
+  }
+
+  function formatApplicantSubmittedAt(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '—';
+
+    return date.toLocaleString('en-MY', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
+
   const selectedForProject = useMemo(() => {
     if (!selectedProject) return [];
     const ids = approvedStudents[selectedProject.id] || [];
@@ -734,26 +730,6 @@ function splitDocuments(value) {
     setIsLoadingApplicants(false);
   }
 }
-
-useEffect(() => {
-  function refreshOpenApplicantList(event) {
-    if (event?.type === 'visibilitychange' && document.visibilityState !== 'visible') {
-      return;
-    }
-
-    if (mode === 'applicants' && selectedProject?.id) {
-      loadApplicants(selectedProject.id);
-    }
-  }
-
-  window.addEventListener('focus', refreshOpenApplicantList);
-  document.addEventListener('visibilitychange', refreshOpenApplicantList);
-
-  return () => {
-    window.removeEventListener('focus', refreshOpenApplicantList);
-    document.removeEventListener('visibilitychange', refreshOpenApplicantList);
-  };
-}, [mode, selectedProject]);
 
   function openApplicants(project) {
   if (project.status !== 'Approved') return;
@@ -796,7 +772,7 @@ useEffect(() => {
       : project.prerequisiteCourses || '',
     description: project.description || '',
     expectedOutcome: project.outcome || project.expectedOutcome || '',
-    quota: project.quota || 2,
+    quota: project.quota || 1,
   });
 }
 
@@ -849,9 +825,16 @@ useEffect(() => {
   }
 
     async function handleSubmitForReview() {
+  const cleanTitle = formData.title.trim();
+
+  if (!cleanTitle) {
+    alert('Please enter a project title.');
+    return;
+  }
+
   try {
     const payload = {
-      title: formData.title,
+      title: cleanTitle,
       required_skills: formData.requiredSkills,
       preferred_skills: formData.preferredSkills,
       potential_collaborator: formData.potentialCollaborator,
@@ -859,13 +842,16 @@ useEffect(() => {
       prerequisite_courses: formData.prerequisiteCourses,
       description: formData.description,
       expected_outcome: formData.expectedOutcome,
-      quota: Number(formData.quota || 2),
+      quota: Number(formData.quota || 1),
       submit: true,
     };
 
     if (mode === 'editDraft' && selectedDraft?.id) {
       await fypTitleApi.updateLecturerTitle(selectedDraft.id, payload);
       alert('Draft submitted for coordinator review.');
+    } else if (mode === 'projectDetail' && selectedProject?.id) {
+      await fypTitleApi.updateLecturerTitle(selectedProject.id, payload);
+      alert('Revised title submitted for coordinator review.');
     } else {
       await fypTitleApi.createLecturerTitle(payload);
       alert('FYP title submitted for coordinator review.');
@@ -889,13 +875,16 @@ useEffect(() => {
       prerequisite_courses: formData.prerequisiteCourses,
       description: formData.description,
       expected_outcome: formData.expectedOutcome,
-      quota: Number(formData.quota || 2),
+      quota: Number(formData.quota || 1),
       submit: false,
     };
 
     if (mode === 'editDraft' && selectedDraft?.id) {
       await fypTitleApi.updateLecturerTitle(selectedDraft.id, payload);
       alert('Draft updated successfully.');
+    } else if (mode === 'projectDetail' && selectedProject?.id) {
+      await fypTitleApi.updateLecturerTitle(selectedProject.id, payload);
+      alert('Changes saved. Submit the revised title for coordinator review when ready.');
     } else {
       await fypTitleApi.createLecturerTitle(payload);
       alert('FYP title saved as draft.');
@@ -953,110 +942,167 @@ async function handleViewApplicantDocument(doc) {
 
   function renderTitleForm({ isDraft = false, draft = null } = {}) {
     const source = selectedProject || draft || {};
-    const isApprovedEdit = mode === 'projectDetail' && source.status === 'Approved';
+    const isSubmittedView = mode === 'projectDetail';
     const title = isDraft
       ? 'Edit draft FYP title'
-      : isApprovedEdit
-        ? 'Edit approved FYP title'
-        : mode === 'projectDetail'
-          ? 'Edit project title details'
-          : 'Create new FYP title';
+      : isSubmittedView
+        ? `${getProjectStatusLabel(source.status)} FYP title`
+        : 'Create new FYP title';
     const headerTrail = isDraft
       ? '⌂ FYP Project • Edit Draft'
-      : mode === 'projectDetail'
-        ? '⌂ FYP Project • Edit Project Title'
+      : isSubmittedView
+        ? '⌂ FYP Project • View Project Title'
         : '⌂ FYP Project • Create New Title';
 
-    const defaultQuota = source.quota || 2;
     const defaultAllocated = source.allocated || 0;
-    const primaryLabel = isDraft
-      ? 'Submit Draft for Review'
-      : isApprovedEdit
-        ? 'Save Changes'
-        : 'Submit for Coordinator Review';
+    const primaryLabel = 'Submit';
+    const requiredSkillItems = splitTextToList(formData.requiredSkills);
+    const preferredSkillItems = splitTextToList(formData.preferredSkills);
+    const prerequisiteItems = splitTextToList(formData.prerequisiteCourses);
+    const toolItems = splitTextToList(formData.tools);
 
     const showFormButtons = mode === 'create' || mode === 'editDraft';
-    const showTopSubmitButton = mode === 'create';
 
     return (
-      <div className="page-stack lecturer-create-title-page">
+      <div className={`page-stack lecturer-create-title-page${isSubmittedView ? ' is-submitted-title-view' : ''}`}>
         <PageHeader
           title={title}
           description={headerTrail}
           backAction={<button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={backToProjectList}>←</button>}
-          action={showTopSubmitButton && (
-  <button
-    type="button"
-    className="primary-btn"
-    onClick={handleSubmitForReview}
-  >
-    {primaryLabel}
-  </button>
-)}    />
+        />
 
-        <Card className="lecturer-create-form-card">
-          <SectionTitle title="Project title details" />
+        <Card className={`lecturer-create-form-card${isSubmittedView ? ' is-read-only-title' : ''}`}>
+          {source.coordinatorResponse && <p className="form-alert">Coordinator: {source.coordinatorResponse}</p>}
+          {isSubmittedView ? (
+            <div className="submitted-title-details">
+              <section className="submitted-title-panel submitted-title-name-panel">
+                <span className="submitted-title-label">Project title</span>
+                <h2>{formData.title || '—'}</h2>
+              </section>
+
+              <div className="submitted-title-summary-grid">
+                <section className="submitted-title-panel">
+                  <h3>No of Student</h3>
+                  <p className="submitted-title-count">{defaultAllocated} / {formData.quota}</p>
+                </section>
+                <section className="submitted-title-panel">
+                  <h3>Potential collaborator</h3>
+                  <p>{formData.potentialCollaborator || '—'}</p>
+                </section>
+              </div>
+
+              <div className="submitted-title-attribute-grid">
+                <section className="submitted-title-panel">
+                  <h3>Required skills</h3>
+                  <div className="submitted-title-tags required">
+                    {requiredSkillItems.length
+                      ? requiredSkillItems.map((item) => <span key={item}>{item}</span>)
+                      : <span className="empty-value">—</span>}
+                  </div>
+                </section>
+                <section className="submitted-title-panel">
+                  <h3>Preferred skills</h3>
+                  <div className="submitted-title-tags preferred">
+                    {preferredSkillItems.length
+                      ? preferredSkillItems.map((item) => <span key={item}>{item}</span>)
+                      : <span className="empty-value">—</span>}
+                  </div>
+                </section>
+                <section className="submitted-title-panel">
+                  <h3>Prerequisite courses</h3>
+                  {prerequisiteItems.length ? (
+                    <ul>{prerequisiteItems.map((item) => <li key={item}>{item}</li>)}</ul>
+                  ) : <p>—</p>}
+                </section>
+                <section className="submitted-title-panel">
+                  <h3>Tools</h3>
+                  {toolItems.length ? (
+                    <ul>{toolItems.map((item) => <li key={item}>{item}</li>)}</ul>
+                  ) : <p>—</p>}
+                </section>
+              </div>
+
+              <section className="submitted-title-panel submitted-title-narrative">
+                <h3>Description</h3>
+                <p>{formData.description || '—'}</p>
+              </section>
+              <section className="submitted-title-panel submitted-title-narrative">
+                <h3>Expected outcome</h3>
+                <p>{formData.expectedOutcome || '—'}</p>
+              </section>
+            </div>
+          ) : (
+            <>
           <div className="form-grid">
-            <Field label="Project title">
-  <input
-    value={formData.title}
-    placeholder="Enter FYP title"
-    onChange={(event) => updateFormData('title', event.target.value)}
-  />
-</Field>
+            <label className="field field-span-2">
+              <span>Project title</span>
+              <input
+                value={formData.title}
+                minLength={1}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('title', event.target.value)}
+              />
+            </label>
             <Field label="No of Student">
               <div className="student-count-input">
-                <input value={defaultAllocated} readOnly />
+                <strong className="student-count-current">{defaultAllocated}</strong>
                 <span>/</span>
                 <select
   value={String(formData.quota)}
+  disabled={isSubmittedView}
   onChange={(event) => updateFormData('quota', event.target.value)}
 >
-                  {[1, 2, 3, 4, 5].map((value) => <option key={value} value={String(value)}>{value}</option>)}
+                  {[1, 2, 3, 4, 5, 6].map((value) => (
+                    <option key={value} value={String(value)}>{value}</option>
+                  ))}
                 </select>
               </div>
             </Field>
+            <Field label="Potential collaborator">
+              <input
+                value={formData.potentialCollaborator}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('potentialCollaborator', event.target.value)}
+              />
+            </Field>
             <Field label="Required skills">
-  <input
-    placeholder="React, Python, MySQL"
-    value={formData.requiredSkills}
-    onChange={(event) => updateFormData('requiredSkills', event.target.value)}
-  />
-</Field>
-           <Field label="Preferred skills">
-  <input
-    placeholder="FastAPI, NLP, UI/UX"
-    value={formData.preferredSkills}
-    onChange={(event) => updateFormData('preferredSkills', event.target.value)}
-  />
-</Field>
-           <Field label="Potential collaborator">
-  <input
-    placeholder="Optional collaborator"
-    value={formData.potentialCollaborator}
-    onChange={(event) => updateFormData('potentialCollaborator', event.target.value)}
-  />
-</Field>
-           <Field label="Tools">
-  <input
-    placeholder="React.js, Flask, MySQL"
-    value={formData.tools}
-    onChange={(event) => updateFormData('tools', event.target.value)}
-  />
-</Field>
-            <div className="field field-span-2">
-              <span>Prerequisite courses</span>
-             <input
-  placeholder="Database, Software Engineering"
-  value={formData.prerequisiteCourses}
-  onChange={(event) => updateFormData('prerequisiteCourses', event.target.value)}
-/>
-            </div>
+              <input
+                placeholder="e.g. Web Development, Database Design"
+                value={formData.requiredSkills}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('requiredSkills', event.target.value)}
+              />
+            </Field>
+            <Field label="Preferred skills">
+              <input
+                placeholder="e.g. Machine Learning, UI/UX Design"
+                value={formData.preferredSkills}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('preferredSkills', event.target.value)}
+              />
+            </Field>
+            <Field label="Prerequisite courses">
+              <input
+                placeholder="e.g. Software Modelling, Mobile Application Development"
+                value={formData.prerequisiteCourses}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('prerequisiteCourses', event.target.value)}
+              />
+            </Field>
+            <Field label="Tools">
+              <input
+                placeholder="e.g. FastAPI, MySQL, Scikit-learn"
+                value={formData.tools}
+                readOnly={isSubmittedView}
+                onChange={(event) => updateFormData('tools', event.target.value)}
+              />
+            </Field>
           </div>
           <Field label="Project description">
   <textarea
     rows="5"
     value={formData.description}
+    readOnly={isSubmittedView}
     onChange={(event) => updateFormData('description', event.target.value)}
   />
 </Field>
@@ -1064,6 +1110,7 @@ async function handleViewApplicantDocument(doc) {
   <textarea
     rows="4"
     value={formData.expectedOutcome}
+    readOnly={isSubmittedView}
     onChange={(event) => updateFormData('expectedOutcome', event.target.value)}
   />
 </Field>
@@ -1074,7 +1121,7 @@ async function handleViewApplicantDocument(doc) {
       className="secondary-btn"
       onClick={handleSaveDraft}
     >
-      Save Draft
+      {mode === 'projectDetail' ? 'Save changes' : 'Save Draft'}
     </button>
 
     <button
@@ -1086,6 +1133,8 @@ async function handleViewApplicantDocument(doc) {
     </button>
   </div>
 )}
+            </>
+          )}
         </Card>
       </div>
     );
@@ -1106,22 +1155,22 @@ async function handleViewApplicantDocument(doc) {
           backAction={<button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={backToApplicants}>←</button>}
         />
 
+        <Card className="student-project-title-card">
+          <span>Project title</span>
+          <h2>{selectedProject.title}</h2>
+        </Card>
+
         <div className="lecturer-student-detail-grid">
           <Card className="student-profile-review-card">
-            <div className="student-review-header student-review-header-with-choice">
+            <div className="student-review-header">
               <div className="student-review-avatar">{selectedStudent.name.split(' ').map((part) => part[0]).slice(0, 2).join('')}</div>
               <div className="student-review-identity">
                 <h2>{selectedStudent.name}</h2>
-                <p>{selectedStudent.matricNo} • CGPA {selectedStudent.cgpa}</p>
                 <span>{selectedStudent.email}</span>
-              </div>
-              <div className="selected-choice-inline-card">
-                <span>Selected choice</span>
-                <strong>Choice {selectedStudent.choiceNo}</strong>
+                <p>{selectedStudent.matricNo} • CGPA {selectedStudent.cgpa}</p>
               </div>
             </div>
 
-            <SectionTitle title="Student profile information" />
             <div className="student-review-block">
               <strong>Technical skills</strong>
               <div className="tag-row compact-tags">{selectedStudent.skills.map((skill) => <span key={skill}>{skill}</span>)}</div>
@@ -1139,23 +1188,21 @@ async function handleViewApplicantDocument(doc) {
               <ul>{selectedStudent.courses.map((course) => <li key={course}>{course}</li>)}</ul>
             </div>
             <div className="student-review-block">
-              <strong>Extracted summary</strong>
-              <p>{selectedStudent.profileSummary}</p>
+              <strong>Previous projects, internship tasks, or research experience</strong>
+              <p>{selectedStudent.projectExperience || '-'}</p>
             </div>
             <div className="student-review-block">
   <strong>Uploaded documents</strong>
-  <div className="student-doc-chip-list">
+  <div className="student-doc-chip-list applicant-document-list">
     {selectedStudent.documents && selectedStudent.documents.length > 0
   ? selectedStudent.documents.map((doc) => (
-      <button
-        type="button"
+      <ApplicantDocumentCard
         key={doc.id}
-        className="uploaded-file-name-clean"
-        onClick={() => handleViewApplicantDocument(doc)}
-        title="Click to view document"
-      >
-        📄 {doc.name}
-      </button>
+        doc={doc}
+        titleId={selectedProject.id}
+        studentId={selectedStudent.id}
+        onOpen={handleViewApplicantDocument}
+      />
     ))
   : <span>-</span>}
   </div>
@@ -1164,17 +1211,14 @@ async function handleViewApplicantDocument(doc) {
 
           <Card className="ai-review-card">
             <div className="ai-review-top">
-              <div>
-                <Badge tone="purple">Suggested Allocation Analysis</Badge>
-                <h2>{selectedStudent.allocationScore}% allocation score</h2>
-                <p>{selectedStudent.comparisonSummary || 'Compared with applicants for the same title.'}</p>
+              <div className="ai-review-score-summary">
+                <ProgressBar value={selectedStudent.allocationScore} label="Allocation score" />
               </div>
-              <ScoreRing value={selectedStudent.allocationScore} />
             </div>
 
             <div className="allocation-score-meta">
               <div>
-                <span>Title rank</span>
+                <span>Applicant rank</span>
                 <strong>
                   {selectedStudent.titleApplicantRank && selectedStudent.titleApplicantCount
                     ? `${selectedStudent.titleApplicantRank}/${selectedStudent.titleApplicantCount}`
@@ -1186,42 +1230,37 @@ async function handleViewApplicantDocument(doc) {
                 <strong>{selectedStudent.gaConfidence}%</strong>
               </div>
               <div>
-                <span>Suitability</span>
-                <strong>{selectedStudent.suitability}%</strong>
+                <span>Student choice</span>
+                <strong>Choice {selectedStudent.choiceNo} ({selectedStudent.choiceMargin} points)</strong>
               </div>
             </div>
 
-            <div className="ai-reason-list">
-              {selectedStudent.aiReasons.map((reason, index) => (
-                <div key={reason}>
-                  <span>{index + 1}</span>
-                  <p>{reason}</p>
-                </div>
-              ))}
+            <div className="allocation-analysis-section-label">
+              <Badge tone="purple">Suggested Allocation Analysis</Badge>
             </div>
 
             {selectedStudent.scoreComponents.length > 0 && (
               <div className="allocation-breakdown-grid">
                 {selectedStudent.scoreComponents.map((component) => (
                   <div key={component.key}>
-                    <span>{component.label}</span>
-                    <strong>{component.comparison_score}%</strong>
-                    <small>{component.weight}% EWM weight</small>
+                    <div className="allocation-breakdown-value">
+                      <span>{component.label}</span>
+                      <strong>
+                        {component.raw_score == null && component.comparison_score == null
+                          ? 'Not assessed'
+                          : `${component.raw_score ?? component.comparison_score}%`}
+                      </strong>
+                    </div>
+                    <small>EWM weight: {component.weight}%</small>
                   </div>
                 ))}
               </div>
             )}
 
-            <div className="student-review-block caution-block">
-              <strong>Review note</strong>
-              <p>{selectedStudent.aiRisks}</p>
-            </div>
-
-            <div className="ai-project-summary-box">
-              <span>Applied project</span>
-              <strong>{selectedProject.title}</strong>
-              <p>Quota {selectedForProject.length}/{selectedProject.quota} • {currentApplicants.length} applicants</p>
-            </div>
+            <p className="allocation-weight-hint">
+              <span aria-hidden="true">?</span>
+              <span>Criteria that better separate applicants receive more weight, student choice only helps resolve close scores.</span>
+            </p>
 
             <div className="sticky-actions align-right">
               <button className="primary-btn" disabled={disableApprove} onClick={() => approveStudent(selectedStudent)}>{assigned ? 'Assigned' : isQuotaFull ? 'Quota Full' : 'Approve'}</button>
@@ -1237,8 +1276,8 @@ async function handleViewApplicantDocument(doc) {
       <div className="page-stack lecturer-applicant-page">
         <PageHeader
           eyebrow="Lecturer Project Applicants"
-          title="Recommended Students for This Project"
-          description="⌂ FYP Project • FYP Project List"
+          title="Applicant List"
+          description="⌂ FYP Project • Project List"
           backAction={<button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={backToProjectList}>←</button>}
         />
 
@@ -1247,9 +1286,16 @@ async function handleViewApplicantDocument(doc) {
             <div>
               <h2>{selectedProject.title}</h2>
             </div>
-            <Badge tone="blue">{selectedForProject.length}/{selectedProject.quota} selected</Badge>
+            {!isLoadingApplicants && (
+              <Badge tone="blue">{selectedForProject.length}/{selectedProject.quota}</Badge>
+            )}
           </div>
-          {selectedForProject.length > 0 ? (
+          {isLoadingApplicants ? (
+            <p className="empty-note applicant-assignment-loading" role="status" aria-live="polite">
+              <span className="applicant-loading-spinner compact" aria-hidden="true" />
+              Loading assigned student…
+            </p>
+          ) : selectedForProject.length > 0 ? (
             <div className="selected-student-list compact-selected-list">
               {selectedForProject.map((student) => (
                 <button key={student.id} type="button" onClick={() => setSelectedStudent(student)}>
@@ -1268,12 +1314,40 @@ async function handleViewApplicantDocument(doc) {
             <div>
               <h2>Applicant List</h2>
             </div>
-            <Badge tone="blue">{currentApplicants.length}</Badge>
+            {!isLoadingApplicants && (
+              <Badge tone="blue">{currentApplicants.length}</Badge>
+            )}
           </div>
 
-          <Table
-            columns={['Student', 'Choice No.', 'Technical skills', 'Tools', 'Suggested Allocation', 'Action', '']}
-            rows={currentApplicants}
+          {isLoadingApplicants ? (
+            <div className="applicant-loading-state" role="status" aria-live="polite">
+              <span className="applicant-loading-spinner" aria-hidden="true" />
+              <strong>Loading applicants…</strong>
+            </div>
+          ) : (
+            <Table
+            columns={[
+              'Student',
+              {
+                key: 'choice-number',
+                label: renderApplicantSortHeader('Choice No.', 'choice-first', 'choice-last', '↑', '↓'),
+              },
+              {
+                key: 'cgpa',
+                label: renderApplicantSortHeader('CGPA', 'cgpa-highest', 'cgpa-lowest', '↓', '↑'),
+              },
+              {
+                key: 'suggested-allocation',
+                label: renderApplicantSortHeader('Suggested Allocation', 'allocation-highest', 'allocation-lowest', '↓', '↑'),
+              },
+              {
+                key: 'submitted-at',
+                label: renderApplicantSortHeader('Date & Time', 'submitted-oldest', 'submitted-newest', '↑', '↓'),
+              },
+              'Action',
+              '',
+            ]}
+            rows={sortedApplicants}
             renderRow={(student) => {
               const assigned = selectedForProject.some((item) => item.id === student.id);
               const disableApprove = assigned || (!assigned && isQuotaFull);
@@ -1283,18 +1357,11 @@ async function handleViewApplicantDocument(doc) {
                     <button type="button" className="table-link-name applicant-name-normal-link" onClick={() => setSelectedStudent(student)}>
                       {student.name}
                     </button>
-                    <span className="table-subtext">CGPA {student.cgpa}</span>
                   </td>
                   <td><span className="choice-normal-text">Choice {student.choiceNo}</span></td>
-                  <td><div className="tag-row compact-tags">{student.skills.map((skill) => <span key={skill}>{skill}</span>)}</div></td>
-                  <td>
-  <div className="tag-row compact-tags">
-    {student.tools && student.tools.length > 0
-      ? student.tools.map((tool) => <span key={tool}>{tool}</span>)
-      : <span>-</span>}
-  </div>
-</td>
-                  <td><ScoreRing value={student.allocationScore} /></td>
+                  <td>{student.cgpa}</td>
+                  <td className="applicant-allocation-cell"><ProgressBar value={student.allocationScore} /></td>
+                  <td className="applicant-submitted-cell">{formatApplicantSubmittedAt(student.submittedAt)}</td>
                   <td>
                     <button className="primary-btn small" disabled={disableApprove} onClick={() => approveStudent(student)}>
                       {assigned ? 'Assigned' : isQuotaFull ? 'Quota Full' : 'Approve'}
@@ -1313,7 +1380,8 @@ async function handleViewApplicantDocument(doc) {
                 </tr>
               );
             }}
-          />
+            />
+          )}
         </Card>
       </div>
     );
@@ -1323,13 +1391,13 @@ async function handleViewApplicantDocument(doc) {
     <div className="page-stack lecturer-project-list-page">
       <PageHeader
         title="FYP Project"
-        description="⌂ FYP Project • FYP Project List"
+        description="⌂ FYP Project • Project List"
       />
 
       <Card className="lecturer-created-project-card lecturer-title-directory-card">
         <div className="lecturer-card-heading-row">
           <div>
-            <h2>FYP Project List</h2>
+            <h2>Project List</h2>
           </div>
           <button
   type="button"
@@ -1347,7 +1415,7 @@ async function handleViewApplicantDocument(doc) {
         </div>
 
         <Table
-  columns={['No.', 'Project Title', 'Status', 'Applicants', 'No of Student', 'Name of Student', '']}
+  columns={['No.', 'Title', 'Applicants', 'Assigned / Quota', 'Student', 'Status', '']}
           rows={sortedProjects}
           renderRow={(project, index) => {
             const isApproved = project.status === 'Approved';
@@ -1359,7 +1427,6 @@ async function handleViewApplicantDocument(doc) {
                     {project.title}
                   </button>
                 </td>
-                <td><StatusPill status={getProjectStatusLabel(project.status)} /></td>
                 <td>{isApproved ? project.applicants : '—'}</td>
                 <td>{project.allocated}/{project.quota}</td>
                 <td>
@@ -1374,27 +1441,31 @@ async function handleViewApplicantDocument(doc) {
   </span>
 </td>
 
+                <td><StatusPill status={getProjectStatusLabel(project.status)} /></td>
+
 <td className="project-row-action-cell">
-  {project.status !== 'Approved' && (
+  <div className="project-row-actions">
+    {project.status !== 'Approved' && (
+      <button
+        type="button"
+        className="delete-title-icon-btn"
+        onClick={() => handleDeleteTitle(project)}
+        title="Delete title"
+        aria-label="Delete title"
+      >
+        🗑
+      </button>
+    )}
+
     <button
       type="button"
-      className="delete-title-icon-btn"
-      onClick={() => handleDeleteTitle(project)}
-      title="Delete title"
-      aria-label="Delete title"
+      className="row-arrow-btn"
+      aria-label={`View applicants for ${project.title}`}
+      onClick={() => openApplicants(project)}
     >
-      🗑
+      ›
     </button>
-  )}
-
-  <button
-    type="button"
-    className="row-arrow-btn"
-    aria-label={`View applicants for ${project.title}`}
-    onClick={() => openApplicants(project)}
-  >
-    ›
-  </button>
+  </div>
 </td>
               </tr>
             );
@@ -1408,11 +1479,10 @@ async function handleViewApplicantDocument(doc) {
             <h2>Draft</h2>
 
           </div>
-          <Badge tone="purple">Draft</Badge>
         </div>
 
         <Table
-          columns={['No', 'Project Title', 'Status', 'Last Edited', '']}
+          columns={['No', 'Title', 'Last Edited', 'Status', '']}
           rows={backendDrafts}
           renderRow={(project, index) => (
             <tr key={project.id}>
@@ -1420,19 +1490,29 @@ async function handleViewApplicantDocument(doc) {
               <td>
                 <button type="button" className="table-link-name project-title-normal-link" onClick={() => openDraft(project)}>{project.title}</button>
               </td>
-              <td><StatusPill status={getProjectStatusLabel(project.status)} /></td>
               <td>{project.lastEdited}</td>
-              <td className="draft-row-arrow-cell">
-  <button
-  type="button"
-  className="delete-title-icon-btn"
-  onClick={() => handleDeleteTitle(project)}
-  title="Delete draft"
-  aria-label="Delete draft"
->
-  🗑
-</button>
-</td>
+              <td><StatusPill status={getProjectStatusLabel(project.status)} /></td>
+              <td className="project-row-action-cell draft-row-arrow-cell">
+                <div className="project-row-actions">
+                  <button
+                    type="button"
+                    className="delete-title-icon-btn"
+                    onClick={() => handleDeleteTitle(project)}
+                    title="Delete draft"
+                    aria-label="Delete draft"
+                  >
+                    🗑
+                  </button>
+                  <button
+                    type="button"
+                    className="row-arrow-btn"
+                    aria-label={`Edit draft ${project.title}`}
+                    onClick={() => openDraft(project)}
+                  >
+                    ›
+                  </button>
+                </div>
+              </td>
             </tr>
           )}
         />
@@ -1474,22 +1554,6 @@ function getOwnProposalReviewOutcome(status) {
   return 'Pending';
 }
 
-function estimateOwnProposalFitScore(proposal) {
-  let score = 68;
-  if (proposal.title) score += 7;
-  if (proposal.area) score += 5;
-  if (proposal.description) score += 8;
-  if (proposal.outcome) score += 6;
-  if (proposal.tools || proposal.student_tools_proficiency) score += 4;
-  return Math.min(score, 92);
-}
-
-function getOwnProposalScopeStatus(score) {
-  if (score >= 85) return 'Good scope fit';
-  if (score >= 76) return 'Moderate scope fit';
-  return 'Needs lecturer review';
-}
-
 function getOwnProposalInitials(name) {
   const initials = String(name || '')
     .split(' ')
@@ -1507,8 +1571,6 @@ function convertLecturerOwnProposal(proposal) {
   const tools = splitProposalTextList(proposal.tools || proposal.student_tools_proficiency);
   const skills = splitProposalTextList(proposal.student_technical_skills);
   const courses = splitProposalTextList(proposal.student_completed_courses);
-  const fitScore = estimateOwnProposalFitScore(proposal);
-  const scopeStatus = getOwnProposalScopeStatus(fitScore);
 
   return {
     id: proposal.id,
@@ -1531,17 +1593,15 @@ function convertLecturerOwnProposal(proposal) {
     documents: [],
     lecturerDecision: proposal.lecturer_response || (reviewOutcome === 'Pending' ? 'Pending' : `${reviewOutcome} by Lecturer`),
     reviewOutcome,
+    similarityReview: proposal.similarity_review,
     approvedOn: reviewOutcome === 'Approved' ? formatLecturerProposalDate(proposal.reviewed_at) : '',
-    fitScore,
-    duplicateStatus: 'Pending duplicate review',
-    scopeStatus,
     aiSummary: proposal.student_ai_summary || 'This proposal is stored in the backend and is ready for lecturer review.',
     aiReasons: [
       proposal.description ? 'The student provided a project description for lecturer review.' : 'The proposal does not include a detailed project description yet.',
       proposal.outcome ? 'The expected outcome is available for checking against FYP scope.' : 'The expected outcome should be clarified before approval.',
       tools.length ? `Declared tools include ${tools.slice(0, 3).join(', ')}.` : 'No tools were declared by the student.',
     ],
-    duplicateFindings: ['Duplicate checking has not been run yet for this backend submission.'],
+    duplicateFindings: [],
     lecturerDirectionAnalysis: 'Review this proposal against your preferred scope, supervision capacity, and title originality before approving.',
     aiConcerns: 'Confirm that the title is original, feasible for one FYP cycle, and aligned with the lecturer supervision direction.',
   };
@@ -1553,31 +1613,13 @@ export function LecturerApplicants() {
   const [proposalError, setProposalError] = useState('');
   const [proposalAction, setProposalAction] = useState({ id: null, decision: '' });
 
-  useEffect(() => {
-    let isActive = true;
-
-    async function loadLecturerOwnProposals() {
-      try {
-        setProposalLoading(true);
-        setProposalError('');
-        const proposals = await applicationApi.getLecturerOwnProposals();
-        if (!isActive) return;
-        setProposalRows((proposals || []).map(convertLecturerOwnProposal));
-      } catch (error) {
-        if (!isActive) return;
-        setProposalRows([]);
-        setProposalError(error.message || 'Failed to load student own-proposed titles.');
-      } finally {
-        if (isActive) setProposalLoading(false);
-      }
-    }
-
-    loadLecturerOwnProposals();
-
-    return () => {
-      isActive = false;
-    };
-  }, []);
+  async function loadLecturerOwnProposals() {
+    setProposalLoading(true);
+    try { const proposals = await applicationApi.getLecturerOwnProposals(); setProposalRows((proposals || []).map(convertLecturerOwnProposal)); }
+    catch (error) { setProposalRows([]); setProposalError(error.message || 'Failed to load proposals.'); }
+    finally { setProposalLoading(false); }
+  }
+  useEffect(() => { loadLecturerOwnProposals(); }, []);
 
   const selectedSubmission = proposalRows.find((item) => item.id === selectedSubmissionId) || null;
   const approvedSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Approved');
@@ -1587,13 +1629,16 @@ export function LecturerApplicants() {
     try {
       setProposalError('');
       setProposalAction({ id: submissionId, decision });
-      const updatedProposal = await applicationApi.reviewOwnProposal(submissionId, {
+      const item = proposalRows.find(row => row.id === submissionId);
+      await applicationApi.reviewOwnProposal(submissionId, {
         status: decision,
-        lecturer_response: decision === 'Approved' ? 'Approved by Lecturer' : 'Rejected by Lecturer',
+        content_hash: item?.similarityReview?.content_hash,
+        review_token: item?.similarityReview?.review_token,
+        lecturer_response: decision === 'Approved' ? 'Approved by lecturer after reviewing project scope and similarity matches.' : 'Rejected by Lecturer',
       });
-      const updatedRow = convertLecturerOwnProposal(updatedProposal);
-      setProposalRows((current) => current.map((item) => (item.id === submissionId ? updatedRow : item)));
+      await loadLecturerOwnProposals();
     } catch (error) {
+      await loadLecturerOwnProposals();
       setProposalError(error.message || `Failed to ${decision.toLowerCase()} this proposal.`);
     } finally {
       setProposalAction({ id: null, decision: '' });
@@ -1675,60 +1720,17 @@ export function LecturerApplicants() {
           </div>
 
           <Card className="ai-review-card">
-            <div className="ai-review-top">
-              <div>
-                <Badge tone="purple">AI Review Summary</Badge>
-                <h2>{selectedSubmission.fitScore}% fit</h2>
-                <p>AI checks whether the student proposal suits the lecturer's direction and whether similar titles already exist.</p>
-              </div>
-              <ScoreRing value={selectedSubmission.fitScore} />
-            </div>
-
-            <div className="review-info-grid proposal-ai-metrics">
-              <div>
-                <span>Scope alignment</span>
-                <strong>{selectedSubmission.scopeStatus}</strong>
-              </div>
-              <div>
-                <span>Duplicate check</span>
-                <strong>{selectedSubmission.duplicateStatus}</strong>
-              </div>
-            </div>
-
-            <div className="student-review-block">
-              <strong>AI overall conclusion</strong>
-              <p>{selectedSubmission.aiSummary}</p>
-            </div>
-
-            <div className="ai-reason-list">
-              {selectedSubmission.aiReasons.map((reason, index) => (
-                <div key={reason}>
-                  <span>{index + 1}</span>
-                  <p>{reason}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="student-review-block">
-              <strong>Duplicate and senior title checking</strong>
-              <ul>{selectedSubmission.duplicateFindings.map((item) => <li key={item}>{item}</li>)}</ul>
-            </div>
-            <div className="student-review-block">
-              <strong>Fit with lecturer expectation</strong>
-              <p>{selectedSubmission.lecturerDirectionAnalysis}</p>
-            </div>
-            <div className="student-review-block caution-block">
-              <strong>AI caution / refinement note</strong>
-              <p>{selectedSubmission.aiConcerns}</p>
-            </div>
-
+            <h2>Topic similarity review</h2>
+            <p>Compare this scope with published lecturer topics and approved student projects across all lecturers. Matches support your approval decision.</p>
+            {selectedSubmission.reviewOutcome === 'Approved' ? <p>This proposal is approved and confirmed as the student's project.</p> : <SimilarityMatches review={selectedSubmission.similarityReview} student />}
+            <p className="topic-owner">Approval confirms this proposal as the student's FYP project.</p>
             {selectedSubmission.reviewOutcome !== 'Approved' && (
               <div className="sticky-actions align-right">
                 <button className="ghost-btn" disabled={isSelectedActionSaving} onClick={() => handleProposalDecision(selectedSubmission.id, 'Rejected')}>
                   {isSelectedActionSaving && proposalAction.decision === 'Rejected' ? 'Rejecting...' : 'Reject Proposal'}
                 </button>
-                <button className="primary-btn" disabled={isSelectedActionSaving} onClick={() => handleProposalDecision(selectedSubmission.id, 'Approved')}>
-                  {isSelectedActionSaving && proposalAction.decision === 'Approved' ? 'Accepting...' : 'Accept Proposal'}
+                <button className="primary-btn" disabled={isSelectedActionSaving || proposalLoading || !selectedSubmission.similarityReview?.screening_available || !selectedSubmission.similarityReview?.review_token} onClick={() => handleProposalDecision(selectedSubmission.id, 'Approved')}>
+                  {isSelectedActionSaving && proposalAction.decision === 'Approved' ? 'Approving...' : 'Approve Proposal'}
                 </button>
               </div>
             )}
@@ -1769,6 +1771,7 @@ export function LecturerApplicants() {
                 </td>
                 <td>
                   <button type="button" className="table-link-name proposal-title-normal-link" onClick={() => setSelectedSubmissionId(item.id)}>{item.proposedTitle}</button>
+                    <SimilarityMatches review={item.similarityReview} student />
                 </td>
                 <td>
                   <div className="proposal-time-arrow-cell">
@@ -1795,6 +1798,7 @@ export function LecturerApplicants() {
         <div className="lecturer-card-heading-row">
           <div>
             <h2>Submission List</h2>
+            <button className="secondary-btn small" disabled={proposalLoading || proposalAction.id !== null} onClick={loadLecturerOwnProposals}>Refresh proposals</button>
           </div>
           <Badge tone="blue">{pendingSubmissions.length} pending</Badge>
         </div>
@@ -1803,7 +1807,7 @@ export function LecturerApplicants() {
           <p className="empty-note">Loading pending student own-proposed titles...</p>
         ) : pendingSubmissions.length > 0 ? (
           <Table
-            columns={['Student', 'Submitted title', 'Submitted on', 'AI recommendation', 'Action']}
+            columns={['Student', 'Submitted title', 'Submitted on', 'Status', 'Action']}
             rows={pendingSubmissions}
             renderRow={(item) => {
               const isActionSaving = proposalAction.id === item.id;
@@ -1816,22 +1820,17 @@ export function LecturerApplicants() {
                   </td>
                   <td>
                     <button type="button" className="table-link-name proposal-title-normal-link" onClick={() => setSelectedSubmissionId(item.id)}>{item.proposedTitle}</button>
+                    <SimilarityMatches review={item.similarityReview} student />
                   </td>
                   <td>{item.submittedOn}</td>
                   <td>
-                    <div className="proposal-recommendation-cell">
-                      <ScoreRing value={item.fitScore} />
-                      <div>
-                        <span className="scope-status-normal">{item.scopeStatus}</span>
-                        <span className="table-subtext">{item.lecturerDecision}</span>
-                      </div>
-                    </div>
+                    <span className="table-subtext">Awaiting lecturer review</span>
                   </td>
                   <td>
                     <div className="proposal-action-row">
                       <button
                         className={`primary-btn small ${item.reviewOutcome === 'Approved' ? 'is-active' : ''}`}
-                        disabled={isActionSaving}
+                        disabled={isActionSaving || proposalLoading || !item.similarityReview?.screening_available || !item.similarityReview?.review_token}
                         onClick={() => handleProposalDecision(item.id, 'Approved')}
                       >
                         {isActionSaving && proposalAction.decision === 'Approved' ? 'Approving...' : 'Approve'}
@@ -1865,8 +1864,8 @@ export function LecturerApplicants() {
   );
 }
 
-export function LecturerProfile({ setCurrentPage }) {
-  
+export function LecturerProfile({ setCurrentPage, currentUser }) {
+  const profilePictureInputRef = useRef(null);
 
   const [profileForm, setProfileForm] = useState({
   full_name: '',
@@ -1882,6 +1881,12 @@ export function LecturerProfile({ setCurrentPage }) {
 });
 
 const [isSavingProfile, setIsSavingProfile] = useState(false);
+const [profilePictureUrl, setProfilePictureUrl] = useState(currentUser?.profile_picture_url || '');
+const [selectedProfilePicture, setSelectedProfilePicture] = useState(null);
+const [profilePicturePreview, setProfilePicturePreview] = useState('');
+const [isProfilePictureViewerOpen, setIsProfilePictureViewerOpen] = useState(false);
+const [isUploadingProfilePicture, setIsUploadingProfilePicture] = useState(false);
+const [isRemovingProfilePicture, setIsRemovingProfilePicture] = useState(false);
 const [profileMessage, setProfileMessage] = useState('');
 const [profileError, setProfileError] = useState('');
 
@@ -1910,6 +1915,16 @@ function fillProfileFromBackend(profile) {
 useEffect(() => {
   loadLecturerProfile();
 }, []);
+
+useEffect(() => {
+  if (!selectedProfilePicture) {
+    setProfilePictureUrl(currentUser?.profile_picture_url || '');
+  }
+}, [currentUser?.profile_picture_url, selectedProfilePicture]);
+
+useEffect(() => () => {
+  if (profilePicturePreview) URL.revokeObjectURL(profilePicturePreview);
+}, [profilePicturePreview]);
 
 async function loadLecturerProfile() {
   try {
@@ -1972,148 +1987,274 @@ setProfileMessage('Lecturer profile saved successfully.');
   }
 }
 
+function handleProfilePictureSelection(event) {
+  const file = event.target.files?.[0] || null;
+  setProfileError('');
+  setProfileMessage('');
+
+  if (!file) return;
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    setProfileError('Please choose a PNG, JPG, JPEG, or WEBP image.');
+    event.target.value = '';
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    setProfileError('Profile picture size cannot exceed 5 MB.');
+    event.target.value = '';
+    return;
+  }
+
+  if (profilePicturePreview) URL.revokeObjectURL(profilePicturePreview);
+  setSelectedProfilePicture(file);
+  setProfilePicturePreview(URL.createObjectURL(file));
+}
+
+async function handleUploadProfilePicture() {
+  if (!selectedProfilePicture) return;
+
+  setProfileError('');
+  setProfileMessage('');
+  setIsUploadingProfilePicture(true);
+  try {
+    const updatedUser = await lecturerProfileApi.uploadProfilePicture(selectedProfilePicture);
+    authStorage.updateUser(updatedUser);
+    setProfilePictureUrl(updatedUser.profile_picture_url || '');
+    setSelectedProfilePicture(null);
+    setProfilePicturePreview('');
+    setIsProfilePictureViewerOpen(false);
+    if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
+    setProfileMessage('Profile picture updated everywhere successfully.');
+  } catch (error) {
+    setProfileError(error.message || 'Failed to upload profile picture.');
+  } finally {
+    setIsUploadingProfilePicture(false);
+  }
+}
+
+async function handleRemoveProfilePicture() {
+  if (!window.confirm('Remove your current profile picture?')) return;
+
+  setProfileError('');
+  setProfileMessage('');
+  setIsRemovingProfilePicture(true);
+  try {
+    const updatedUser = await lecturerProfileApi.deleteProfilePicture();
+    authStorage.updateUser(updatedUser);
+    setProfilePictureUrl('');
+    setSelectedProfilePicture(null);
+    setProfilePicturePreview('');
+    setIsProfilePictureViewerOpen(false);
+    if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
+    setProfileMessage('Profile picture removed. Your initials are now shown as the fallback.');
+  } catch (error) {
+    setProfileError(error.message || 'Failed to remove profile picture.');
+  } finally {
+    setIsRemovingProfilePicture(false);
+  }
+}
+
   return (
-    <div className="page-stack lecturer-profile-page">
+    <div className="page-stack lecturer-profile-student-layout">
       <PageHeader
-        eyebrow="Lecturer Profile"
         title="My Profile"
-                backAction={<button className="secondary-btn back-inline-btn back-only-btn" onClick={() => setCurrentPage('lecturerDashboard')}>←</button>}
+        action={
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={handleSaveLecturerProfile}
+            disabled={isSavingProfile}
+          >
+            {isSavingProfile ? 'Saving...' : 'Save Profile'}
+          </button>
+        }
       />
 
-      <div className="lecturer-profile-grid">
-        <Card className="lecturer-profile-summary-card">
-  <div className="lecturer-profile-avatar">
-    {profileForm.full_name
-      ? profileForm.full_name
-          .split(' ')
-          .map((name) => name[0])
-          .join('')
-          .slice(0, 2)
-          .toUpperCase()
-      : 'LA'}
-  </div>
+      {profileError && <div className="form-alert error">{profileError}</div>}
+      {profileMessage && <div className="form-alert success">{profileMessage}</div>}
 
-  <h2>{profileForm.full_name || 'Lecturer'}</h2>
-  <p>{profileForm.department || 'Department'}</p>
-
-  <div className="profile-mini-list">
-    <span>{profileForm.email || '-'}</span>
-    <span>{profileForm.office_location || '-'}</span>
-  </div>
-</Card>
-
-        <div className="lecturer-profile-content-grid">
-          <Card className="lecturer-profile-form-card">
-            <div className="lecturer-card-heading-row">
-              <div>
-                <h2>Supervisor Information</h2>
-              </div>
-              <button
-  type="button"
-  className="primary-btn"
-  onClick={handleSaveLecturerProfile}
-  disabled={isSavingProfile}
->
-  {isSavingProfile ? 'Saving...' : 'Save Profile'}
-</button>
-            </div>
-{profileError && <div className="form-alert error">{profileError}</div>}
-{profileMessage && <div className="form-alert success">{profileMessage}</div>}
-            <div className="form-grid two lecturer-profile-form-grid">
+      <div className="two-column wide-left student-profile-form-layout lecturer-profile-form-layout">
+        <div className="lecturer-profile-left-column">
+          <Card className="lecturer-profile-main-card">
+            <div className="form-grid lecturer-profile-form-grid">
               <Field label="Full name">
                 <input
-  value={profileForm.full_name}
-  onChange={(event) => updateProfileField('full_name', event.target.value)}
-/>
+                  value={profileForm.full_name}
+                  onChange={(event) => updateProfileField('full_name', event.target.value)}
+                />
               </Field>
               <Field label="Staff ID">
                 <input
-  value={profileForm.staff_id}
-  onChange={(event) => updateProfileField('staff_id', event.target.value)}
-/>
+                  value={profileForm.staff_id}
+                  onChange={(event) => updateProfileField('staff_id', event.target.value)}
+                />
               </Field>
               <Field label="Email address">
-               <input
-  type="email"
-  value={profileForm.email}
-  onChange={(event) => updateProfileField('email', event.target.value)}
-/>
+                <input
+                  type="email"
+                  value={profileForm.email}
+                  onChange={(event) => updateProfileField('email', event.target.value)}
+                />
               </Field>
               <Field label="Phone number">
                 <input
-  value={profileForm.phone_number}
-  onChange={(event) => updateProfileField('phone_number', event.target.value)}
-/>
+                  value={profileForm.phone_number}
+                  onChange={(event) => updateProfileField('phone_number', event.target.value)}
+                />
               </Field>
               <Field label="Department">
-  <select
-    value={profileForm.department}
-    onChange={(event) => updateProfileField('department', event.target.value)}
-  >
-    <option value="">Select department</option>
-    <option value="Software Engineering">Software Engineering</option>
-    <option value="Computer System & Network">Computer System & Network</option>
-    <option value="Artificial Intelligence">Artificial Intelligence</option>
-    <option value="Information System">Information System</option>
-    <option value="Multimedia">Multimedia</option>
-  </select>
-</Field>
+                <select
+                  value={profileForm.department}
+                  onChange={(event) => updateProfileField('department', event.target.value)}
+                >
+                  <option value="">Select department</option>
+                  <option value="Software Engineering">Software Engineering</option>
+                  <option value="Computer System & Network">Computer System & Network</option>
+                  <option value="Artificial Intelligence">Artificial Intelligence</option>
+                  <option value="Information System">Information System</option>
+                  <option value="Multimedia">Multimedia</option>
+                </select>
+              </Field>
               <Field label="Office location">
-               <input
-  value={profileForm.office_location}
-  onChange={(event) => updateProfileField('office_location', event.target.value)}
-/>
+                <input
+                  value={profileForm.office_location}
+                  onChange={(event) => updateProfileField('office_location', event.target.value)}
+                />
               </Field>
               <Field label="Consultation hours">
                 <input
-  value={profileForm.consultation_hours}
-  onChange={(event) => updateProfileField('consultation_hours', event.target.value)}
-/>
+                  value={profileForm.consultation_hours}
+                  onChange={(event) => updateProfileField('consultation_hours', event.target.value)}
+                />
               </Field>
             </div>
 
             <Field label="Expertise / Research area">
-             <textarea
-  value={profileForm.expertise_research_area}
-  onChange={(event) => updateProfileField('expertise_research_area', event.target.value)}
-/>
+              <textarea
+                className="organized-textarea"
+                rows={4}
+                value={profileForm.expertise_research_area}
+                onChange={(event) => updateProfileField('expertise_research_area', event.target.value)}
+              />
             </Field>
           </Card>
 
-          <Card className="lecturer-profile-form-card lecturer-own-proposal-card">
-            <div className="lecturer-card-heading-row lecturer-card-heading-single">
-              <div>
-                <h2>Student Own-proposed Titles</h2>
-              </div>
+          <Card className="lecturer-profile-main-card lecturer-profile-proposal-card">
+            <SectionTitle title="Student Own-proposed Titles" />
+
+            <div className="profile-two-textarea-row lecturer-proposal-textarea-row">
+              <Field label="Preferred scope">
+                <textarea
+                  className="organized-textarea"
+                  value={profileForm.preferred_scope}
+                  onChange={(event) => updateProfileField('preferred_scope', event.target.value)}
+                />
+              </Field>
+              <Field label="Expected FYP level">
+                <textarea
+                  className="organized-textarea"
+                  value={profileForm.expected_fyp_level}
+                  onChange={(event) => updateProfileField('expected_fyp_level', event.target.value)}
+                />
+              </Field>
             </div>
 
-            <Field label="Preferred scope">
-             <textarea
-  value={profileForm.preferred_scope}
-  onChange={(event) => updateProfileField('preferred_scope', event.target.value)}
-/>
-            </Field>
-            <Field label="Expected FYP level">
-             <textarea
-  value={profileForm.expected_fyp_level}
-  onChange={(event) => updateProfileField('expected_fyp_level', event.target.value)}
-/>
-            </Field>
+            <div className="sticky-actions align-right lecturer-profile-actions">
+              <button className="secondary-btn" onClick={() => setCurrentPage('lecturerDashboard')}>Cancel</button>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={handleSaveLecturerProfile}
+                disabled={isSavingProfile}
+              >
+                {isSavingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
+            </div>
           </Card>
-
-          <div className="sticky-actions align-right lecturer-profile-actions">
-            <button className="secondary-btn" onClick={() => setCurrentPage('lecturerDashboard')}>Cancel</button>
-            <button
-  type="button"
-  className="primary-btn"
-  onClick={handleSaveLecturerProfile}
-  disabled={isSavingProfile}
->
-  {isSavingProfile ? 'Saving...' : 'Save Profile'}
-</button>
-          </div>
         </div>
+
+        <aside className="student-profile-sidebar lecturer-profile-sidebar">
+          <div className="profile-picture-standalone lecturer-profile-picture-standalone">
+            <input
+              ref={profilePictureInputRef}
+              type="file"
+              hidden
+              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+              onChange={handleProfilePictureSelection}
+            />
+            <div className="profile-picture-trigger">
+              <button
+                type="button"
+                className="profile-picture-view-button"
+                onClick={() => {
+                  if (profilePicturePreview || profilePictureUrl) {
+                    setIsProfilePictureViewerOpen(true);
+                  } else {
+                    profilePictureInputRef.current?.click();
+                  }
+                }}
+                disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                aria-label={profilePicturePreview || profilePictureUrl ? 'View profile picture' : 'Choose a profile picture'}
+                title={profilePicturePreview || profilePictureUrl ? 'View profile picture' : 'Choose a profile picture'}
+              >
+                <Avatar
+                  name={profileForm.full_name || `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`}
+                  imageUrl={profilePicturePreview || profilePictureUrl}
+                  className="profile-picture-preview"
+                />
+              </button>
+              <button
+                type="button"
+                className="profile-picture-camera"
+                onClick={() => profilePictureInputRef.current?.click()}
+                disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                aria-label="Choose a new profile picture"
+                title="Choose a new profile picture"
+              >
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M8.5 6.5 10 4.75h4l1.5 1.75H18A2.5 2.5 0 0 1 20.5 9v7A2.5 2.5 0 0 1 18 18.5H6A2.5 2.5 0 0 1 3.5 16V9A2.5 2.5 0 0 1 6 6.5h2.5Z" />
+                  <circle cx="12" cy="12.5" r="3" />
+                  <path d="M18.5 2.75v4M16.5 4.75h4" />
+                </svg>
+              </button>
+            </div>
+
+            {selectedProfilePicture && (
+              <span className="profile-picture-hint">{selectedProfilePicture.name}</span>
+            )}
+
+            <div className="profile-picture-actions">
+              {selectedProfilePicture && (
+                <button
+                  type="button"
+                  className="primary-btn small"
+                  onClick={handleUploadProfilePicture}
+                  disabled={!selectedProfilePicture || isUploadingProfilePicture || isRemovingProfilePicture}
+                >
+                  {isUploadingProfilePicture ? 'Uploading...' : 'Upload photo'}
+                </button>
+              )}
+              {profilePictureUrl && (
+                <button
+                  type="button"
+                  className="profile-picture-remove-btn"
+                  onClick={handleRemoveProfilePicture}
+                  disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                >
+                  {isRemovingProfilePicture ? 'Removing...' : 'Remove'}
+                </button>
+              )}
+            </div>
+          </div>
+        </aside>
       </div>
+
+      {isProfilePictureViewerOpen && (
+        <ProfilePictureViewer
+          name={profileForm.full_name || `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim()}
+          imageUrl={profilePicturePreview || profilePictureUrl}
+          onClose={() => setIsProfilePictureViewerOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -2150,8 +2291,8 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
     <div className="academic-project-page lecturer-academic-project-page">
       <section className="project-browser-hero academic-hero">
         <div className="project-browser-hero-inner">
-          <h1>Academic Project 1</h1>
-          <span>⌂ Academic Project 1 • Student Submissions</span>
+          <h1>Submission</h1>
+          <span><Breadcrumb>Submission • Student Submissions</Breadcrumb></span>
         </div>
       </section>
 
@@ -2324,8 +2465,8 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
     <div className="academic-project-page lecturer-evaluation-page">
       <section className="project-browser-hero academic-hero">
         <div className="project-browser-hero-inner">
-          <h1>Academic Project 1</h1>
-          <span>⌂ Academic Project 1 • Evaluation</span>
+          <h1>Submission</h1>
+          <span><Breadcrumb>Submission • Evaluation</Breadcrumb></span>
         </div>
       </section>
 

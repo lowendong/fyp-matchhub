@@ -1,14 +1,19 @@
+from datetime import datetime, timezone
+from io import BytesIO
 from fastapi.responses import FileResponse
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.student_profile import StudentDocument, StudentProfile
+from app.models.application import StudentFypRanking, StudentOwnProposal
 from app.models.user import User
 from app.routers.auth import get_current_user
+from app.schemas.auth import UserOut
 from app.schemas.student_profile import (
     DocumentExtractResponse,
     StudentDocumentOut,
@@ -16,12 +21,17 @@ from app.schemas.student_profile import (
     StudentProfileUpdate,
 )
 from app.services.document_ai import extract_student_profile, extract_text_from_file
+from app.services.profile_completion import missing_submission_profile_fields
 
 router = APIRouter(prefix="/student", tags=["Student Profile"])
 
 UPLOAD_DIR = Path("uploads/student_documents")
 MAX_FILE_SIZE = 10 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+PROFILE_PICTURE_DIR = BACKEND_DIR / "uploads" / "profile_pictures"
+MAX_PROFILE_PICTURE_SIZE = 5 * 1024 * 1024
+ALLOWED_PROFILE_PICTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def require_student(user: User):
@@ -48,6 +58,13 @@ def get_or_create_profile(db: Session, user: User) -> StudentProfile:
     db.flush()
 
     return profile
+
+
+def has_submitted_application(db: Session, user_id: int) -> bool:
+    return bool(
+        db.query(StudentFypRanking.id).filter(StudentFypRanking.student_id == user_id).first()
+        or db.query(StudentOwnProposal.id).filter(StudentOwnProposal.student_id == user_id).first()
+    )
 
 
 def split_full_name(full_name: str | None) -> tuple[str | None, str | None]:
@@ -148,6 +165,105 @@ Document type: {document.document_type}
     return "\n\n".join(parts).strip()
 
 
+def remove_stored_profile_picture(file_path_value: str | None) -> None:
+    if not file_path_value:
+        return
+
+    try:
+        file_path = Path(file_path_value).resolve()
+        file_path.relative_to(PROFILE_PICTURE_DIR.resolve())
+    except (OSError, ValueError):
+        return
+
+    if file_path.is_file():
+        file_path.unlink()
+
+
+def prepare_profile_picture(file_bytes: bytes) -> tuple[Image.Image, str, str]:
+    try:
+        with Image.open(BytesIO(file_bytes)) as source_image:
+            source_image.seek(0)
+            image = ImageOps.exif_transpose(source_image).copy()
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The selected file is not a valid profile picture.",
+        ) from exc
+
+    image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+    has_transparency = image.mode in {"RGBA", "LA"} or (
+        image.mode == "P" and "transparency" in image.info
+    )
+
+    if has_transparency:
+        return image.convert("RGBA"), ".png", "PNG"
+    return image.convert("RGB"), ".jpg", "JPEG"
+
+
+@router.post("/me/profile-picture", response_model=UserOut)
+async def upload_my_profile_picture(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_student(current_user)
+
+    original_filename = Path(file.filename or "").name
+    extension = Path(original_filename).suffix.lower()
+    if extension not in ALLOWED_PROFILE_PICTURE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload a PNG, JPG, JPEG, or WEBP image.",
+        )
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please choose an image.")
+    if len(file_bytes) > MAX_PROFILE_PICTURE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile picture size cannot exceed 5 MB.",
+        )
+
+    image, stored_extension, image_format = prepare_profile_picture(file_bytes)
+    user_folder = PROFILE_PICTURE_DIR / f"user_{current_user.id}"
+    user_folder.mkdir(parents=True, exist_ok=True)
+    file_path = user_folder / f"{uuid4().hex}{stored_extension}"
+
+    save_options = {"optimize": True}
+    if image_format == "JPEG":
+        save_options["quality"] = 88
+    image.save(file_path, format=image_format, **save_options)
+
+    previous_path = current_user.profile_picture_path
+    current_user.profile_picture_path = str(file_path.resolve())
+    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(current_user)
+
+    if previous_path != current_user.profile_picture_path:
+        remove_stored_profile_picture(previous_path)
+
+    return UserOut.model_validate(current_user)
+
+
+@router.delete("/me/profile-picture", response_model=UserOut)
+def delete_my_profile_picture(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_student(current_user)
+
+    previous_path = current_user.profile_picture_path
+    current_user.profile_picture_path = None
+    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(current_user)
+    remove_stored_profile_picture(previous_path)
+
+    return UserOut.model_validate(current_user)
+
+
 @router.get("/me/profile", response_model=StudentProfileOut)
 def get_my_student_profile(
     current_user: User = Depends(get_current_user),
@@ -177,6 +293,15 @@ def update_my_student_profile(
 
     for field, value in update_data.items():
         setattr(profile, field, value)
+
+    if has_submitted_application(db, current_user.id):
+        missing = missing_submission_profile_fields(profile)
+        if missing:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Keep your submitted application profile complete: " + ", ".join(missing) + ".",
+            )
 
     sync_user_name_from_profile(current_user, profile)
 
@@ -333,7 +458,19 @@ def delete_my_document(
 
     profile = get_or_create_profile(db, current_user)
 
-    # Clear old AI-filled data first
+    if has_submitted_application(db, current_user.id):
+        # An application has already been scored from these profile fields.
+        # Removing an uploaded document must not erase its scoring inputs.
+        profile.ai_summary = None
+        profile.extracted_text_preview = None
+        db.commit()
+        db.refresh(profile)
+        return {
+            "message": "Document deleted successfully. Submitted profile information was preserved.",
+            "profile": profile,
+        }
+
+    # Clear old AI-filled data first when no application depends on the profile.
     reset_profile_ai_fields(profile, current_user)
 
     # Get remaining uploaded documents after deletion

@@ -16,18 +16,20 @@ from app.services.suitability_engine import (
 RANKING_SLOT_COUNT = 5
 
 CRITERIA = (
-    "suitability_score",
-    "skill_match_score",
+    "required_skill_match_score",
+    "preferred_skill_match_score",
     "tool_match_score",
     "course_match_score",
+    "project_experience_score",
     "cgpa_score",
 )
 
 CRITERION_LABELS = {
-    "suitability_score": "Semantic suitability",
-    "skill_match_score": "Skill match",
-    "tool_match_score": "Tool match",
-    "course_match_score": "Course match",
+    "required_skill_match_score": "Required skills",
+    "preferred_skill_match_score": "Preferred skills",
+    "tool_match_score": "Tools",
+    "course_match_score": "Courses",
+    "project_experience_score": "Project experience relevance",
     "cgpa_score": "CGPA",
     "choice_score": "Student choice",
 }
@@ -196,6 +198,7 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
             sp.technical_skills,
             sp.tools_proficiency,
             sp.completed_courses,
+            sp.project_experience,
             sp.ai_summary,
 
             ft.description,
@@ -311,6 +314,7 @@ def build_pair_scores(rows: list[dict]) -> dict[tuple[int, int], dict]:
             technical_skills=row.get("technical_skills"),
             tools_proficiency=row.get("tools_proficiency"),
             completed_courses=row.get("completed_courses"),
+            project_experience=row.get("project_experience"),
             ai_summary=row.get("ai_summary"),
         )
 
@@ -354,17 +358,23 @@ def build_pair_scores(rows: list[dict]) -> dict[tuple[int, int], dict]:
         )
         cgpa_score = cgpa_to_score(row.get("cgpa"))
         choice_score = choice_to_score(row.get("rank_position"), max_rank_position)
+        project_experience_score = suitability_result.get("semantic_score")
+        if project_experience_score is not None:
+            project_experience_score = clamp_score(project_experience_score)
 
         criteria = {
-            "suitability_score": clamp_score(
-                suitability_result.get("suitability_score", 0)
-            ),
-            "skill_match_score": skill_score,
+            "required_skill_match_score": required_skill_score,
+            "preferred_skill_match_score": preferred_skill_score,
             "tool_match_score": tool_score,
             "course_match_score": course_score,
+            "project_experience_score": project_experience_score,
             "cgpa_score": cgpa_score,
             "choice_score": choice_score,
         }
+
+        suitability_score = clamp_score(
+            suitability_result.get("suitability_score", 0)
+        )
 
         pair_scores[(row["student_id"], row["fyp_title_id"])] = {
             "student_id": row["student_id"],
@@ -372,10 +382,13 @@ def build_pair_scores(rows: list[dict]) -> dict[tuple[int, int], dict]:
             "rank_position": row["rank_position"],
             "criteria": criteria,
             "requirement_counts": requirement_counts,
-            "suitability_score": criteria["suitability_score"],
+            "suitability_score": suitability_score,
+            "required_skill_match_score": required_skill_score,
+            "preferred_skill_match_score": preferred_skill_score,
             "skill_match_score": skill_score,
             "tool_match_score": tool_score,
             "course_match_score": course_score,
+            "project_experience_score": project_experience_score,
             "cgpa_score": cgpa_score,
             "choice_score": choice_score,
             "allocation_score": 0,
@@ -401,7 +414,7 @@ def calculate_dynamic_weights(group_pairs: list[dict]) -> dict[str, float]:
     ]
 
     if not active_criteria:
-        return {"suitability_score": 1}
+        return {}
 
     if len(group_pairs) < 2:
         equal_weight = 1 / len(active_criteria)
@@ -451,33 +464,6 @@ def calculate_dynamic_weights(group_pairs: list[dict]) -> dict[str, float]:
     }
 
 
-def adaptive_relative_score(value: Any, group_values: list[Any]) -> int:
-    absolute_score = clamp_score(value)
-    valid_values = [
-        clamp_score(item)
-        for item in group_values
-        if item is not None
-    ]
-
-    if len(valid_values) < 2:
-        return absolute_score
-
-    lowest = min(valid_values)
-    highest = max(valid_values)
-    spread = highest - lowest
-
-    if spread <= 0:
-        return absolute_score
-
-    relative_score = ((absolute_score - lowest) / spread) * 100
-    relative_influence = min(1, spread / 100)
-
-    return clamp_score(
-        (absolute_score * (1 - relative_influence))
-        + (relative_score * relative_influence)
-    )
-
-
 def add_title_specific_allocation_scores(pair_scores: dict[tuple[int, int], dict]) -> None:
     title_groups = defaultdict(list)
 
@@ -487,14 +473,6 @@ def add_title_specific_allocation_scores(pair_scores: dict[tuple[int, int], dict
     for applicant_keys in title_groups.values():
         group_pairs = [pair_scores[key] for key in applicant_keys]
         dynamic_weights = calculate_dynamic_weights(group_pairs)
-        group_values = {
-            criterion: [
-                pair["criteria"].get(criterion)
-                for pair in group_pairs
-                if pair["criteria"].get(criterion) is not None
-            ]
-            for criterion in dynamic_weights
-        }
 
         for key in applicant_keys:
             pair = pair_scores[key]
@@ -502,24 +480,26 @@ def add_title_specific_allocation_scores(pair_scores: dict[tuple[int, int], dict
             used_weight = 0
             components = []
 
-            for criterion, weight in dynamic_weights.items():
+            for criterion in CRITERIA:
+                weight = dynamic_weights.get(criterion, 0)
                 raw_value = pair["criteria"].get(criterion)
-
-                if raw_value is None:
-                    continue
-
-                comparison_score = adaptive_relative_score(
-                    raw_value,
-                    group_values.get(criterion, []),
+                raw_score = (
+                    clamp_score(raw_value)
+                    if raw_value is not None
+                    else None
                 )
-                weighted_total += comparison_score * weight
-                used_weight += weight
+
+                if raw_score is not None and weight > 0:
+                    weighted_total += raw_score * weight
+                    used_weight += weight
 
                 components.append({
                     "key": criterion,
                     "label": CRITERION_LABELS[criterion],
-                    "raw_score": clamp_score(raw_value),
-                    "comparison_score": comparison_score,
+                    "raw_score": raw_score,
+                    # Retained for compatibility with existing API consumers.
+                    # EWM now uses the raw criterion score directly.
+                    "comparison_score": raw_score,
                     "weight": clamp_score(weight * 100),
                 })
 
@@ -530,8 +510,10 @@ def add_title_specific_allocation_scores(pair_scores: dict[tuple[int, int], dict
             )
             pair["score_components"] = components
             pair["dynamic_weights"] = {
-                CRITERION_LABELS[criterion]: clamp_score(weight * 100)
-                for criterion, weight in dynamic_weights.items()
+                CRITERION_LABELS[criterion]: clamp_score(
+                    dynamic_weights.get(criterion, 0) * 100
+                )
+                for criterion in CRITERIA
             }
 
         component_uncertainties = []
@@ -539,15 +521,24 @@ def add_title_specific_allocation_scores(pair_scores: dict[tuple[int, int], dict
         for key in applicant_keys:
             pair = pair_scores[key]
             components = pair.get("score_components", [])
-            total_weight = sum(component.get("weight", 0) for component in components)
+            scored_components = [
+                component
+                for component in components
+                if component.get("raw_score") is not None
+                and component.get("weight", 0) > 0
+            ]
+            total_weight = sum(
+                component.get("weight", 0)
+                for component in scored_components
+            )
 
             if total_weight <= 0:
                 continue
 
             variance = sum(
                 (component.get("weight", 0) / total_weight)
-                * ((component.get("comparison_score", 0) - pair["allocation_score"]) ** 2)
-                for component in components
+                * ((component.get("raw_score", 0) - pair["allocation_score"]) ** 2)
+                for component in scored_components
             )
             component_uncertainties.append(math.sqrt(variance))
 
@@ -617,7 +608,7 @@ def prepare_ga_input(rows: list[dict]) -> tuple[list[dict], dict[int, dict]]:
             projects[title_id] = {
                 "fyp_title_id": title_id,
                 "project_title": row["project_title"],
-                "quota": max(1, safe_int(row.get("quota"), 1)),
+                "quota": max(1, min(6, safe_int(row.get("quota"), 1))),
                 "lecturer_user_id": row["lecturer_user_id"],
                 "lecturer_name": row.get("lecturer_name") or "Unknown Lecturer",
             }
@@ -1032,8 +1023,11 @@ def build_candidate_record(
         "ga_selection_confidence": confidence,
 
         "skill_match_score": pair.get("skill_match_score"),
+        "required_skill_match_score": pair.get("required_skill_match_score"),
+        "preferred_skill_match_score": pair.get("preferred_skill_match_score"),
         "tool_match_score": pair.get("tool_match_score"),
         "course_match_score": pair.get("course_match_score"),
+        "project_experience_score": pair.get("project_experience_score"),
         "cgpa_score": pair.get("cgpa_score"),
         "choice_score": pair.get("choice_score"),
 

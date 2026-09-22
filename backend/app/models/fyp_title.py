@@ -11,6 +11,7 @@ class FypTitleStatus(str, Enum):
     pending = "pending"
     approved = "approved"
     rejected = "rejected"
+    revision_requested = "revision_requested"
 
 
 class FypTitle(Base):
@@ -29,7 +30,7 @@ class FypTitle(Base):
     description = Column(Text, nullable=True)
     expected_outcome = Column(Text, nullable=True)
 
-    quota = Column(Integer, nullable=False, default=2)
+    quota = Column(Integer, nullable=False, default=1)
     allocated_count = Column(Integer, nullable=False, default=0)
 
     status = Column(SqlEnum(FypTitleStatus), nullable=False, default=FypTitleStatus.draft)

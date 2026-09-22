@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 
 class RankingSubmitRequest(BaseModel):
-    ranked_title_ids: List[int] = Field(..., min_length=5, max_length=5)
+    ranked_title_ids: List[int] = Field(..., min_length=1, max_length=5)
 
 
 class RankingItemResponse(BaseModel):
@@ -36,7 +36,9 @@ class OwnProposalCreateRequest(BaseModel):
 
 class OwnProposalReviewRequest(BaseModel):
     status: str = Field(..., min_length=1, max_length=50)
-    lecturer_response: str | None = None
+    lecturer_response: str | None = Field(default=None, max_length=4000)
+    content_hash: str | None = None
+    review_token: str | None = None
 
 
 class OwnProposalResponse(BaseModel):
@@ -64,6 +66,26 @@ class OwnProposalResponse(BaseModel):
     lecturer_response: str | None = None
     submitted_at: datetime
     reviewed_at: datetime | None = None
+    coordinator_response: str | None = None
+    originality_status: str = "pending"
+    similarity_review: dict | None = None
+
+
+class ApprovedOwnProposalResponse(BaseModel):
+    id: int
+    student_name: str
+    allocated_count: int = 0
+    quota: int = 1
+    lecturer_user_id: int
+    lecturer_name: str
+    department: str
+    field: str
+    title: str
+    area: str | None = None
+    collaborator: str | None = None
+    tools: str | None = None
+    description: str | None = None
+    outcome: str | None = None
 
 
 class ProposalLecturerSubmissionResponse(BaseModel):

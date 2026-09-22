@@ -1,5 +1,7 @@
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from app.services.profile_completion import missing_submission_profile_fields
 
 
 class StudentProfileUpdate(BaseModel):
@@ -12,6 +14,7 @@ class StudentProfileUpdate(BaseModel):
     tools_proficiency: str | None = None
     technical_skills: str | None = None
     completed_courses: str | None = None
+    project_experience: str | None = None
 
 
 class StudentProfileOut(BaseModel):
@@ -27,6 +30,7 @@ class StudentProfileOut(BaseModel):
     tools_proficiency: str | None
     technical_skills: str | None
     completed_courses: str | None
+    project_experience: str | None = None
 
     ai_summary: str | None
     extracted_text_preview: str | None
@@ -35,6 +39,11 @@ class StudentProfileOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def submission_missing_fields(self) -> list[str]:
+        return missing_submission_profile_fields(self)
 
 
 class StudentDocumentOut(BaseModel):

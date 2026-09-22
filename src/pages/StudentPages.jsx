@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { authStorage, studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
 import { applications, projects } from '../data/mockData.js';
-import { Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+
+const NO_PROJECT_EXPERIENCE = 'No prior project, internship, or research experience';
 
 function getCurrentUserDisplayName(currentUser, fallback = 'Student') {
   const fullName = currentUser?.full_name || currentUser?.name;
@@ -11,7 +14,7 @@ function getCurrentUserDisplayName(currentUser, fallback = 'Student') {
 }
 
 export function StudentDashboard({ setCurrentPage, currentUser }) {
-  const simpleMatches = projects.slice(0, 4);
+  const simpleMatches = projects.slice(0, 2);
   const welcomeName = getCurrentUserDisplayName(currentUser);
   const [latestAnnouncements, setLatestAnnouncements] = useState([]);
   const [announcementsLoading, setAnnouncementsLoading] = useState(true);
@@ -75,20 +78,17 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
     loadDeadlines();
   }, [currentUser?.id]);
 
-  function formatAnnouncementDate(value) {
+  function formatAnnouncementDate(value, timeOnly = false) {
     if (!value) return '-';
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? '-'
-      : date.toLocaleString('en-MY', {
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
+      : new Intl.DateTimeFormat('en-MY', {
+          ...(timeOnly
+            ? { hour: '2-digit', minute: '2-digit', hour12: false }
+            : { day: 'numeric', month: 'short', year: 'numeric' }),
           timeZone: 'Asia/Kuala_Lumpur',
-        });
+        }).format(date);
   }
 
   function formatDeadlineDate(value) {
@@ -119,11 +119,13 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
 
   return (
     <div className="student-dashboard-page">
-      <section className="student-dashboard-hero">
+      <section className="student-dashboard-hero student-dashboard-image-hero">
         <div className="dashboard-hero-inner">
           <div className="dashboard-hero-text">
             <h1>Welcome {welcomeName}!</h1>
-            <p className="hero-breadcrumb">⌂ Dashboard • Latest Updated</p>
+            <p className="hero-breadcrumb dashboard-breadcrumb">
+              <Breadcrumb>Dashboard • Latest Updated</Breadcrumb>
+            </p>
           </div>
         </div>
       </section>
@@ -133,7 +135,9 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
           <Card className="project-info-panel dashboard-floating-card">
             <div className="project-info-header">
               <h2>Project Information</h2>
-              <span>▣</span>
+              <svg className="project-info-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M9 3a2 2 0 0 0-2 2v2H5a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-9a3 3 0 0 0-3-3h-2V5a2 2 0 0 0-2-2H9Zm0 2h6v2H9V5Z" />
+              </svg>
             </div>
             <div className="project-info-body compact-info-body">
               {projectLoading && <p className="empty-note">Loading project information...</p>}
@@ -181,7 +185,7 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
           <Card className="deadline-panel dashboard-floating-card">
             <div className="deadline-panel-header">
               <h2>Important Deadlines</h2>
-              <span>Semester 2, 2025/2026</span>
+             
             </div>
             <div className="dashboard-deadline-list">
               {deadlineEvents.map((deadline) => (
@@ -236,11 +240,22 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
               {announcementsError && <div className="form-alert error">{announcementsError}</div>}
               {latestAnnouncements.map((announcement) => (
                 <div className="announcement-list-row" key={announcement.id}>
-                  <time>
-                    <span>{formatAnnouncementDate(announcement.created_at)}</span>
-                    <small>{announcement.audience}</small>
+                  <time className="announcement-date-card" dateTime={announcement.created_at || undefined}>
+                    <span className="announcement-date-label">{formatAnnouncementDate(announcement.created_at)}</span>
+                    <span className="announcement-clock-line">
+                      {formatAnnouncementDate(announcement.created_at, true)}
+                    </span>
                   </time>
                   <article className="announcement-message">
+                    <span className="announcement-audience-badge">
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="12" cy="7" r="3" />
+                        <circle cx="5" cy="8" r="2.5" />
+                        <circle cx="19" cy="8" r="2.5" />
+                        <path d="M7 20v-3a5 5 0 0 1 10 0v3H7ZM1 18v-2a4 4 0 0 1 5.6-3.7A7 7 0 0 0 5 17v1H1Zm18 0v-1a7 7 0 0 0-1.6-4.7A4 4 0 0 1 23 16v2h-4Z" />
+                      </svg>
+                      {announcement.audience}
+                    </span>
                     <h3>{announcement.title}</h3>
                     <p>{announcement.message}</p>
                   </article>
@@ -304,6 +319,16 @@ function ProjectCard({ project, setCurrentPage }) {
   );
 }
 
+function ProjectCategoryIcon({ category }) {
+  const icons = {
+    'Software Engineering': <><rect x="5" y="3" width="5" height="26" rx="1.5" /><rect x="13" y="3" width="5" height="26" rx="1.5" /><rect x="22" y="3" width="5" height="26" rx="1.5" transform="rotate(-18 24.5 16)" opacity="0.45" /></>,
+    'Computer System & Network': <><rect x="4" y="4" width="11" height="11" rx="2.5" /><rect x="18" y="4" width="11" height="11" rx="2.5" opacity="0.35" /><rect x="4" y="18" width="11" height="11" rx="2.5" opacity="0.35" /><rect x="18" y="18" width="11" height="11" rx="2.5" /></>,
+    'Artificial Intelligence': <><rect x="3" y="17" width="4.5" height="12" rx="2.25" /><rect x="10.5" y="10" width="4.5" height="19" rx="2.25" /><rect x="18" y="3" width="4.5" height="26" rx="2.25" opacity="0.35" /><rect x="25.5" y="13" width="4.5" height="16" rx="2.25" /></>,
+    'Information System': <><path d="M16 2 29 5v10c0 8-6 12-13 16C9 27 3 23 3 15V5Z" opacity="0.3" /><path d="m11 15 3.5 3.5 7-7" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></>,
+    'Multimedia': <><rect x="3" y="2" width="26" height="28" rx="3" opacity="0.3" /><path d="m13 11 7 5-7 5Z" /><g fill="white"><rect x="5.5" y="5" width="3" height="3" rx="0.7" /><rect x="5.5" y="11.5" width="3" height="3" rx="0.7" /><rect x="5.5" y="18" width="3" height="3" rx="0.7" /><rect x="5.5" y="24.5" width="3" height="3" rx="0.7" /><rect x="23.5" y="5" width="3" height="3" rx="0.7" /><rect x="23.5" y="11.5" width="3" height="3" rx="0.7" /><rect x="23.5" y="18" width="3" height="3" rx="0.7" /><rect x="23.5" y="24.5" width="3" height="3" rx="0.7" /></g></>,
+  };
+  return <svg className="project-category-symbol" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true" focusable="false">{icons[category]}</svg>;
+}
 const projectCategories = [
   'Software Engineering',
   'Computer System & Network',
@@ -313,7 +338,7 @@ const projectCategories = [
 ];
 
 const APPROVED_TITLES_CACHE_KEY = 'studentApprovedTitlesCache';
-const SUITABILITY_CACHE_KEY = 'studentSuitabilityCache';
+const SUITABILITY_CACHE_KEY = 'studentSuitabilityCacheExperienceV1';
 const RANKINGS_CACHE_KEY = 'studentRankingsCache';
 const RANKING_DRAFT_CACHE_KEY = 'studentRankingDraftCache';
 const PENDING_RANKING_CHOICE_CACHE_KEY = 'studentPendingRankingChoice';
@@ -417,7 +442,7 @@ function buildChoicesFromRankings(rankings, titles) {
 }
 
 function getPendingRankingMessage(choice) {
-  return `Topic added to Choice ${choice.choice}. Review and submit your ranking.`;
+  return `Title added to Choice ${choice.choice}!`;
 }
 
 function buildSuitabilityMap(data) {
@@ -480,6 +505,8 @@ function getSuitabilityComponentList(componentScores) {
 
 export function BrowseProjects({ setCurrentPage }) {
   const [query, setQuery] = useState('');
+  const [entriesPerPage, setEntriesPerPage] = useState(25);
+  const [projectPage, setProjectPage] = useState(1);
   const [selectedCategory, setSelectedCategory] = useState('Software Engineering');
   const [selectedSupervisor, setSelectedSupervisor] = useState('All');
   const [detailProject, setDetailProject] = useState(null);
@@ -501,18 +528,29 @@ export function BrowseProjects({ setCurrentPage }) {
 }), [approvedProjects, suitabilityResults]);
 
 const supervisors = useMemo(
-  () => ['All', ...Array.from(new Set(projectsWithSuitability.map((project) => project.supervisor)))],
-  [projectsWithSuitability]
+  () => ['All', ...Array.from(new Set(projectsWithSuitability
+    .filter((project) => getProjectCategory(project) === selectedCategory)
+    .map((project) => project.supervisor)))],
+  [projectsWithSuitability, selectedCategory]
 );
 
 const filtered = useMemo(() => projectsWithSuitability.filter((project) => {
   const category = getProjectCategory(project);
-  const searchText = `${project.title} ${project.supervisor} ${project.area} ${project.requiredSkills.join(' ')} ${project.tools.join(' ')}`.toLowerCase();
+  const searchText = `${project.title} ${project.supervisor} ${project.requiredSkills.join(' ')} ${project.preferredSkills.join(' ')} ${project.prerequisites.join(' ')} ${project.tools.join(' ')}`.toLowerCase();
   const matchesQuery = searchText.includes(query.toLowerCase().trim());
   const matchesSupervisor = selectedSupervisor === 'All' || project.supervisor === selectedSupervisor;
 
   return category === selectedCategory && matchesQuery && matchesSupervisor;
 }), [projectsWithSuitability, query, selectedCategory, selectedSupervisor]);
+
+const projectPageCount = Math.max(1, Math.ceil(filtered.length / entriesPerPage));
+const activeProjectPage = Math.min(projectPage, projectPageCount);
+const projectPageStart = (activeProjectPage - 1) * entriesPerPage;
+const visibleProjects = filtered.slice(projectPageStart, projectPageStart + entriesPerPage);
+
+useEffect(() => {
+  setProjectPage(1);
+}, [query, selectedCategory, selectedSupervisor, entriesPerPage]);
 
   function convertApprovedTitle(title) {
   return {
@@ -526,6 +564,7 @@ const filtered = useMemo(() => projectsWithSuitability.filter((project) => {
 
     status: title.allocated_count >= title.quota ? 'Full' : 'Open',
     allocated: title.allocated_count || 0,
+    studentNames: title.student_names || [],
     quota: title.quota || 2,
 
     requiredSkills: title.required_skills
@@ -647,6 +686,8 @@ useEffect(() => {
   if (detailProject) {
     const collaborators = getPotentialCollaborators(detailProject);
     const canAddDetailProjectToRanking = isProjectAllowedForRanking(detailProject);
+    const titleWords = detailProject.title.trim().split(/\s+/);
+    const lastTitleWord = titleWords.pop();
 
     return (
       <div className="project-browser-page student-project-detail-page">
@@ -655,7 +696,7 @@ useEffect(() => {
             <div className="hero-title-inline">
               <h1>Project Details</h1>
             </div>
-            <span>⌂ Project • Project Details</span>
+            <span><Breadcrumb>Project • Project Details</Breadcrumb></span>
             <div className="hero-back-row">
               <button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={() => setDetailProject(null)}>←</button>
             </div>
@@ -664,22 +705,23 @@ useEffect(() => {
 
         <section className="project-details-wrap">
           <Card className="project-details-card">
-            <div className="details-topbar">
-              <StatusPill status={detailProject.status} />
-            </div>
-
-            <div className="card-topline project-detail-titleline">
-              <span>{detailProject.id}</span>
-            </div>
-
             <div className="project-detail-title-row">
-  <h2>{detailProject.title}</h2>
-  <span className="project-match-badge">{detailProject.suitability}% match</span>
-</div>
+              <h2>
+                {titleWords.length > 0 && `${titleWords.join(' ')} `}
+                <span className="project-detail-title-end">
+                  {lastTitleWord}
+                  <span className="project-detail-badges">
+                    <StatusPill status={detailProject.status} />
+                    <span className="project-match-badge">{detailProject.suitability}% match</span>
+                  </span>
+                </span>
+              </h2>
+            </div>
 
             <div className="detail-grid clean-detail-grid student-project-detail-grid">
               <div className="supervisor-detail-row"><span>Supervisor</span><strong>{detailProject.supervisor}</strong></div>
-              <div><span>No of Student</span><strong>{detailProject.allocated}/{detailProject.quota} allocated</strong></div>
+              <div><span>No of Student</span><strong>{detailProject.allocated}/{detailProject.quota}</strong></div>
+              <div><span>Student Name</span><strong>{detailProject.studentNames.length ? detailProject.studentNames.join(', ') : 'Not assigned'}</strong></div>
               <div><span>Potential Collaborators</span><strong>{collaborators.join(', ')}</strong></div>
             </div>
 
@@ -702,35 +744,34 @@ useEffect(() => {
               </div>
             </div>
 
-            {(detailProject.matchExplanation?.length > 0 || getSuitabilityComponentList(detailProject.componentScores).length > 0) && (
+            {getSuitabilityComponentList(detailProject.componentScores).length > 0 && (
               <div className="student-detail-suitability-section">
-                {detailProject.matchExplanation?.length > 0 && (
-                  <div className="ai-summary-box project-match-explanation">
-                    <Badge tone="purple">Suitability Engine</Badge>
-                    <ul>
-                      {detailProject.matchExplanation.map((reason) => (
-                        <li key={reason}>{reason}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
                 {getSuitabilityComponentList(detailProject.componentScores).length > 0 && (
                   <div className="student-suitability-components">
                     {getSuitabilityComponentList(detailProject.componentScores).map((component) => (
                       <div key={component.label}>
-                        <span>{component.label}</span>
-                        <strong>{component.score}%</strong>
+                        <div className="suitability-score-summary">
+                          {component.label === 'Final suitability' ? (
+                            <strong className="final-suitability-line">Final suitability: {component.score}%</strong>
+                          ) : (
+                            <>
+                              <span>{component.label}</span>
+                              <strong>{component.score == null ? 'Not assessed' : `${component.score}%`}</strong>
+                            </>
+                          )}
+                        </div>
+                        <div className="suitability-score-meta">
                         {'total_count' in component && (
                           <small>
                             {component.total_count > 0
-                              ? `${component.matched_count}/${component.total_count} requirement items`
+                              ? `Requirement items: ${component.matched_count}/${component.total_count}`
                               : 'No requirement listed'}
                           </small>
                         )}
                         {'dynamic_weight' in component && component.label !== 'Final suitability' && (
-                          <small>{component.dynamic_weight}% dynamic weight</small>
+                          <small>Dynamic weight: {component.dynamic_weight}%</small>
                         )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -745,7 +786,7 @@ useEffect(() => {
             )}
             {!canAddDetailProjectToRanking && (
               <div className="form-alert info">
-                View only. You can rank FYP titles from your programme department only.
+                View only. You can rank FYP titles from your own department only.
               </div>
             )}
           </Card>
@@ -762,8 +803,8 @@ useEffect(() => {
             >
               <button type="button" className="ranking-choice-close" aria-label="Close" onClick={closeRankingChoiceDialog}>X</button>
               <span className="ranking-choice-eyebrow">Add to ranking</span>
-              <h2 id="ranking-choice-modal-title">Do you want to add this topic to which choice in your list?</h2>
-              <p>{rankingDialogProject.title}</p>
+              <h2 id="ranking-choice-modal-title">{rankingDialogProject.title}</h2>
+              <p>Do you want to add this title to which choice in your list?</p>
               <div className="ranking-choice-buttons">
                 {[1, 2, 3, 4, 5].map((choice) => (
                   <button
@@ -785,10 +826,10 @@ useEffect(() => {
 
   return (
     <div className="project-browser-page">
-      <section className="project-browser-hero">
+      <section className="project-browser-hero student-projects-image-hero">
         <div className="project-browser-hero-inner">
           <h1>Project</h1>
-          <span>⌂ Project • Project List</span>
+          <span><Breadcrumb>Project • Project List</Breadcrumb></span>
         </div>
       </section>
 
@@ -799,39 +840,40 @@ useEffect(() => {
               type="button"
               key={category}
               className={selectedCategory === category ? 'project-category-item active' : 'project-category-item'}
-              onClick={() => setSelectedCategory(category)}
+              onClick={() => {
+                setSelectedCategory(category);
+                setSelectedSupervisor('All');
+              }}
             >
-              <span className="category-icon">{category === 'Software Engineering' ? '▥' : category === 'Artificial Intelligence' ? '▥' : category === 'Information System' ? '▣' : category === 'Multimedia' ? '▤' : '▦'}</span>
+              <span className="category-icon project-category-icon"><ProjectCategoryIcon category={category} /></span>
               <strong>{category}</strong>
             </button>
           ))}
         </Card>
 
         <Card className="project-title-list-card">
-          <div className="project-list-heading with-filter">
+          <div className="project-list-heading">
             <div>
               <h2>Project Title List</h2>
             </div>
+          </div>
 
-            <div className="project-list-filter-bar inline-filter-bar">
-              <Field label="Search title or skill">
+          <div className="project-table-toolbar project-browse-toolbar">
+            <div className="entries-control">Show <select value={entriesPerPage} onChange={(event) => setEntriesPerPage(Number(event.target.value))} aria-label="Entries per page"><option>10</option><option>25</option><option>50</option><option>100</option></select> entries</div>
+            <div className="project-list-filter-bar inline-filter-bar project-toolbar-filters">
+              <Field label="Search: ">
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Example: React, AI, matching"
+                  placeholder="title, skills, tools"
                 />
               </Field>
-              <Field label="Supervisor">
+              <Field label="Supervisor: ">
                 <select value={selectedSupervisor} onChange={(event) => setSelectedSupervisor(event.target.value)}>
                   {supervisors.map((supervisor) => <option key={supervisor}>{supervisor}</option>)}
                 </select>
               </Field>
             </div>
-          </div>
-
-          <div className="project-table-toolbar">
-            <div className="entries-control">Show <select><option>100</option><option>50</option><option>25</option></select> entries</div>
-            <div className="active-filter-label">{selectedCategory} • {filtered.length} project{filtered.length === 1 ? '' : 's'}</div>
           </div>
 
           <div className="project-table-wrap">
@@ -847,12 +889,12 @@ useEffect(() => {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((project, index) => (
+                {visibleProjects.map((project, index) => (
                   <tr key={project.id} onClick={() => setDetailProject(project)}>
-                    <td>{index + 1}</td>
-                    <td>{project.title}</td>
+                    <td>{projectPageStart + index + 1}</td>
+                    <td className="project-list-title-cell">{project.title}{project.status === 'Full' && <> <Badge tone="purple">Full</Badge></>}</td>
                     <td>{project.supervisor}</td>
-                    <td>{project.allocated} of {project.quota} student{project.quota > 1 ? 's' : ''} {project.status === 'Full' && <Badge tone="purple">Full</Badge>}</td>
+                    <td>{project.allocated} of {project.quota} student{project.quota > 1 ? 's' : ''}</td>
                     <td><span className="table-score-pill">{project.suitability}%</span></td>
                     <td>
                       <button type="button" className="table-icon-btn" onClick={(event) => { event.stopPropagation(); setDetailProject(project); }}>View</button>
@@ -867,12 +909,39 @@ useEffect(() => {
               </tbody>
             </table>
           </div>
+          {filtered.length > 0 && (
+            <div className="project-pagination">
+              <span>Showing {projectPageStart + 1}–{projectPageStart + visibleProjects.length} of {filtered.length} projects</span>
+              {projectPageCount > 1 && (
+                <nav aria-label="Project list pages">
+                  <button type="button" className="secondary-btn small" disabled={activeProjectPage === 1} onClick={() => setProjectPage(activeProjectPage - 1)}>Previous</button>
+                  <span>Page {activeProjectPage} of {projectPageCount}</span>
+                  <button type="button" className="secondary-btn small" disabled={activeProjectPage === projectPageCount} onClick={() => setProjectPage(activeProjectPage + 1)}>Next</button>
+                </nav>
+              )}
+            </div>
+          )}
         </Card>
       </section>
     </div>
   );
 }
 
+
+function PathwayLockOverlay() {
+  return (
+    <div className="pathway-lock-overlay">
+      <div className="pathway-lock-badge">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Locked">
+          <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+          <rect x="5" y="10" width="14" height="11" rx="3" fill="#e2e8f0" />
+          <circle cx="12" cy="15" r="1" fill="currentColor" stroke="none" />
+          <path d="M12 16v2" />
+        </svg>
+      </div>
+    </div>
+  );
+}
 
 export function ApplicationPathwayPage({ setCurrentPage }) {
   const [pathwayLoading, setPathwayLoading] = useState(true);
@@ -900,10 +969,10 @@ export function ApplicationPathwayPage({ setCurrentPage }) {
           setPathwayMessage('Both pathways currently have submitted records. Please contact the coordinator before changing pathway.');
         } else if (hasRanking) {
           setPathwayLock('ranking');
-          setPathwayMessage('You already submitted Lecturer-Posted Title ranking. Submit Own FYP Title is locked.');
+          setPathwayMessage('');
         } else if (hasProposal) {
           setPathwayLock('proposal');
-          setPathwayMessage('You already submitted Submit Own FYP Title. Lecturer-Posted Title ranking is locked.');
+          setPathwayMessage('');
         } else {
           setPathwayLock('');
           setPathwayMessage('');
@@ -928,13 +997,14 @@ export function ApplicationPathwayPage({ setCurrentPage }) {
       <section className="project-browser-hero">
         <div className="project-browser-hero-inner">
           <h1>FYP Application</h1>
-          <span>⌂ Application • Choose Pathway</span>
+          <span><Breadcrumb>Application • Choose Pathway</Breadcrumb></span>
         </div>
       </section>
 
       <section className="portal-hero-content">
         <div className="section-intro">
           <h2>Choose your application pathway</h2>
+          <p className="pathway-submission-note">Each student can only submit one pathway.</p>
         </div>
 
         {pathwayLoading && <div className="form-alert info">Checking submitted pathway...</div>}
@@ -947,9 +1017,10 @@ export function ApplicationPathwayPage({ setCurrentPage }) {
             disabled={rankingBlocked}
             onClick={() => setCurrentPage('ranking')}
           >
-            <span>Select Lecturer-Posted Title</span>
-            <strong>Rank 5 preferred FYP titles</strong>
-            <small>{rankingBlocked && !pathwayLoading ? 'Locked because another pathway has been submitted.' : 'Choose from approved projects published by lecturers.'}</small>
+            <span>Lecturer Titles</span>
+            <strong>Rank up to 5 preferred FYP titles</strong>
+            <small>Choose from approved projects published by lecturers.</small>
+            {rankingBlocked && !pathwayLoading && <PathwayLockOverlay />}
           </button>
 
           <button
@@ -960,7 +1031,8 @@ export function ApplicationPathwayPage({ setCurrentPage }) {
           >
             <span>Propose Own Title</span>
             <strong>Submit your own FYP title</strong>
-            <small>{proposalBlocked && !pathwayLoading ? 'Locked because another pathway has been submitted.' : 'Choose up to five different lecturers and submit one title to each lecturer.'}</small>
+            <small>Choose up to five different lecturers and submit one title to each lecturer.</small>
+            {proposalBlocked && !pathwayLoading && <PathwayLockOverlay />}
           </button>
         </div>
       </section>
@@ -982,7 +1054,7 @@ function normalizeDepartment(value) {
   return normalized;
 }
 
-function filterTitlesByProgramme(titles, programme) {
+function filterAvailableTitlesByProgramme(titles, programme) {
   const studentProgramme = normalizeDepartment(programme);
 
   if (!studentProgramme) {
@@ -996,8 +1068,10 @@ function filterTitlesByProgramme(titles, programme) {
       title.project_area ||
       title.area
     );
+    const allocatedCount = Number(title.allocated_count ?? 0);
+    const quota = Number(title.quota ?? 1);
 
-    return titleDepartment === studentProgramme;
+    return titleDepartment === studentProgramme && allocatedCount < quota;
   });
 }
 
@@ -1052,6 +1126,7 @@ function convertProposalLecturer(lecturer) {
       studentId: submission.student_id,
       studentName: submission.student_name,
       title: submission.title,
+      submittedAt: submission.submitted_at,
       submittedOn: formatProposalDisplayDate(submission.submitted_at),
       status: submission.status || 'Submitted',
     })),
@@ -1069,6 +1144,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   const [rankingError, setRankingError] = useState('');
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankingBlockedByProposal, setRankingBlockedByProposal] = useState(false);
+  const [profileMissingFields, setProfileMissingFields] = useState(null);
   const rankingDraftCacheKey = getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser);
 
   function getBlankRankingChoices() {
@@ -1188,6 +1264,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       setRankingBlockedByProposal(false);
 
       const profile = await studentProfileApi.getMyProfile();
+      setProfileMissingFields(profile.submission_missing_fields || []);
       const studentProgramme = profile.programme || '';
 
       if (!studentProgramme) {
@@ -1206,7 +1283,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       );
 
       if (cachedTitles.length > 0) {
-        const filteredCachedTitles = filterTitlesByProgramme(cachedTitles, studentProgramme);
+        const filteredCachedTitles = filterAvailableTitlesByProgramme(cachedTitles, studentProgramme);
         const convertedCachedTitles = filteredCachedTitles.map((title) =>
           convertRankingTitle(title, cachedSuitabilityMap)
         );
@@ -1237,7 +1314,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       const approvedTitles = await fypTitleApi.getApprovedTitlesForStudent();
       writeSessionCache(APPROVED_TITLES_CACHE_KEY, approvedTitles);
 
-      const filteredApprovedTitles = filterTitlesByProgramme(approvedTitles, studentProgramme);
+      const filteredApprovedTitles = filterAvailableTitlesByProgramme(approvedTitles, studentProgramme);
       const convertedTitles = filteredApprovedTitles.map((title) =>
         convertRankingTitle(title, cachedSuitabilityMap)
       );
@@ -1278,6 +1355,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
           console.error('Failed to load suitability scores:', error);
         });
     } catch (error) {
+      setProfileMissingFields(null);
       setRankingError(error.message || 'Failed to load ranking page data.');
     } finally {
       if (hasPendingChoice) {
@@ -1292,7 +1370,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
 
   const selectedTitles = choices.filter(Boolean);
   const hasDuplicate = new Set(selectedTitles).size !== selectedTitles.length;
-  const isComplete = choices.every(Boolean) && !hasDuplicate;
+  const canSubmit = selectedTitles.length >= 1 && !hasDuplicate && profileMissingFields?.length === 0;
 
   function updateChoice(index, title) {
     setRankingPopupMessage('');
@@ -1334,12 +1412,14 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         return;
       }
 
-      if (!isComplete) {
-        setRankingError('Please select exactly 5 different FYP titles.');
+      if (!canSubmit) {
+        setRankingError(profileMissingFields?.length
+          ? `Complete My Profile before submitting: ${profileMissingFields.join(', ')}.`
+          : 'Please select at least 1 FYP title.');
         return;
       }
 
-      const rankedTitleIds = choices.map((title) => {
+      const rankedTitleIds = choices.filter(Boolean).map((title) => {
         const project = rankingTitles.find((item) => item.title === title);
         return project ? Number(project.id) : null;
       });
@@ -1349,12 +1429,20 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         return;
       }
 
-      if (new Set(rankedTitleIds).size !== 5) {
+      if (new Set(rankedTitleIds).size !== rankedTitleIds.length) {
         setRankingError('Duplicate FYP titles are not allowed.');
         return;
       }
 
       setRankingLoading(true);
+
+      const currentProfile = await studentProfileApi.getMyProfile();
+      const missingFields = currentProfile.submission_missing_fields || [];
+      setProfileMissingFields(missingFields);
+      if (missingFields.length) {
+        setRankingError(`Complete My Profile before submitting: ${missingFields.join(', ')}.`);
+        return;
+      }
 
       await applicationApi.submitMyRankings(rankedTitleIds);
       removeLocalCache(rankingDraftCacheKey);
@@ -1378,7 +1466,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
             <h1>Rank your preferred FYP titles</h1>
           </div>
 
-          <span>⌂ Application • Ranking</span>
+          <span><Breadcrumb>Application • Ranking</Breadcrumb></span>
 
 
           <div className="hero-back-row">
@@ -1393,29 +1481,34 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         </div>
       </section>
 
-      <section className="portal-hero-content ranking-page-content">
+      <section className={`portal-hero-content ranking-page-content${rankingBlockedByProposal ? ' ranking-page-content-locked' : ''}`}>
         {rankingError && (
           <div className="form-alert error">
             {rankingError}
           </div>
         )}
 
+        {profileMissingFields?.length > 0 && !rankingBlockedByProposal && (
+          <div className="form-alert error">
+            Complete My Profile before submitting: {profileMissingFields.join(', ')}.{' '}
+            <button type="button" className="ghost-btn small" onClick={() => setCurrentPage('profile')}>Open My Profile</button>
+          </div>
+        )}
 
-        <Card className="preference-card">
+        {!rankingBlockedByProposal && <Card className="preference-card">
           <div className="preference-heading">
             <div>
               <h2>Preference list</h2>
             </div>
 
-            <Badge tone={isComplete ? 'green' : 'amber'}>
-              {isComplete ? 'Ready to submit' : 'Incomplete'}
+            <Badge tone={canSubmit ? 'green' : 'amber'}>
+              {canSubmit ? 'Ready to submit' : 'Incomplete'}
             </Badge>
           </div>
 
-          {rankingBlockedByProposal ? (
-            <p className="empty-note">Lecturer-posted title ranking is locked because you already submitted the Submit Own FYP Title pathway.</p>
-          ) : (
-            [0, 1, 2, 3, 4].map((index) => (
+          <>
+            <div className="preference-choice-heading"><span>Choice</span><span>Title</span></div>
+            {[0, 1, 2, 3, 4].map((index) => (
               <PreferenceSelect
                 key={index}
                 label={`Choice ${index + 1}`}
@@ -1424,8 +1517,8 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
                 selectedTitles={selectedTitles}
                 onChange={(title) => updateChoice(index, title)}
               />
-            ))
-          )}
+            ))}
+          </>
 
           <div className="sticky-actions align-right">
             <button
@@ -1439,13 +1532,13 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
             <button
               type="button"
               className="primary-btn"
-              disabled={!isComplete || rankingLoading || rankingBlockedByProposal}
+              disabled={!canSubmit || rankingLoading || rankingBlockedByProposal}
               onClick={handleSubmitFinalRanking}
             >
               {rankingLoading ? 'Submitting...' : 'Submit'}
             </button>
           </div>
-        </Card>
+        </Card>}
       </section>
 
       {rankingPopupMessage && (
@@ -1457,9 +1550,18 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
             aria-labelledby="ranking-feedback-modal-title"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <button type="button" className="ranking-choice-close" aria-label="Close" onClick={() => setRankingPopupMessage('')}>X</button>
-            <span className="ranking-choice-eyebrow">Success</span>
+            <button type="button" className="ranking-choice-close" aria-label="Close" onClick={() => setRankingPopupMessage('')}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+            <svg className="ranking-success-icon" viewBox="0 0 160 100" fill="none" aria-hidden="true">
+              <circle cx="80" cy="50" r="38" fill="#e4f8e9" />
+              <path d="m66 50 10 10 22-22" stroke="#25bf5b" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m22 33 8 6M17 54h9m-3 22 8-6m99-31 8-6m-4 21h9m-13 16 8 6" stroke="#25bf5b" strokeWidth="4" strokeLinecap="round" />
+            </svg>
             <h2 id="ranking-feedback-modal-title">{rankingPopupMessage}</h2>
+            {rankingPopupMessage.startsWith('Title added to Choice ') && (
+              <p>Review and submit your ranking to confirm the changes.</p>
+            )}
             <div className="ranking-feedback-actions">
               <button type="button" className="primary-btn" onClick={() => setRankingPopupMessage('')}>OK</button>
             </div>
@@ -1477,7 +1579,7 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange }) {
   const selectedProject = options.find((project) => project.title === value);
 
   const filteredOptions = options.filter((project) => {
-    const text = `${project.title} ${project.supervisor} ${project.area} ${project.requiredSkills.join(' ')} ${project.preferredSkills.join(' ')}`.toLowerCase();
+    const text = `${project.title} ${project.supervisor}`.toLowerCase();
     return text.includes(search.toLowerCase().trim());
   });
 
@@ -1507,17 +1609,21 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange }) {
 
   return (
     <div className="preference-field" ref={dropdownRef}>
-      <label>{label}</label>
+      <label>{label.replace('Choice ', '')}</label>
 
       <button
         type="button"
         className={isOpen ? 'preference-control open' : 'preference-control'}
+        aria-label={`${label}: ${value || 'Select project title'}`}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
       >
-        <span>{value || 'Select project title'}</span>
+        <div className="preference-title-line">
+          <span>{value || 'Select project title'}</span>
+          {selectedProject && <span className="preference-score-tag">{selectedProject.suitability}%</span>}
+        </div>
         <small>
           {selectedProject
-            ? `${selectedProject.supervisor} • ${selectedProject.area} • ${selectedProject.suitability}% suitability`
+            ? selectedProject.supervisor
             : 'Click to search and choose a project'}
         </small>
         <b>▾</b>
@@ -1530,7 +1636,7 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange }) {
               autoFocus
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search project title, supervisor, area, or skill..."
+              placeholder="Search project title or supervisor..."
               aria-label={`Search ${label}`}
             />
             <span>{filteredOptions.length} topic{filteredOptions.length === 1 ? '' : 's'} found</span>
@@ -1548,8 +1654,11 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange }) {
                   disabled={isUsed}
                   onClick={() => selectProject(project.title)}
                 >
-                  <span>{project.title}</span>
-                  <small>{project.supervisor} • {project.area} • {project.suitability}% suitability</small>
+                  <div className="preference-title-line">
+                    <span>{project.title}</span>
+                    <span className="preference-score-tag">{project.suitability}%</span>
+                  </div>
+                  <small>{project.supervisor}</small>
                   {isUsed && <em>Already selected in another choice</em>}
                 </button>
               );
@@ -1561,8 +1670,9 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange }) {
   );
 }
 
-export function ProfileDocuments() {
+export function ProfileDocuments({ currentUser }) {
   const fileInputRef = useRef(null);
+  const profilePictureInputRef = useRef(null);
   const technicalSkillsRef = useRef(null);
   const completedCoursesRef = useRef(null);
 
@@ -1613,21 +1723,39 @@ function autoResizeTextarea(textarea) {
     tools_proficiency: '',
     technical_skills: '',
     completed_courses: '',
+    project_experience: '',
   });
 
   const [aiSummary, setAiSummary] = useState('');
   const [documents, setDocuments] = useState([]);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [profilePictureUrl, setProfilePictureUrl] = useState(currentUser?.profile_picture_url || '');
+  const [selectedProfilePicture, setSelectedProfilePicture] = useState(null);
+  const [profilePicturePreview, setProfilePicturePreview] = useState('');
+  const [isProfilePictureViewerOpen, setIsProfilePictureViewerOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isUploadingProfilePicture, setIsUploadingProfilePicture] = useState(false);
+  const [isRemovingProfilePicture, setIsRemovingProfilePicture] = useState(false);
   const [deletingDocumentId, setDeletingDocumentId] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [profileMissingFields, setProfileMissingFields] = useState([]);
 
   useEffect(() => {
     loadProfile();
     loadDocuments();
   }, []);
+
+  useEffect(() => {
+    if (!selectedProfilePicture) {
+      setProfilePictureUrl(currentUser?.profile_picture_url || '');
+    }
+  }, [currentUser?.profile_picture_url, selectedProfilePicture]);
+
+  useEffect(() => () => {
+    if (profilePicturePreview) URL.revokeObjectURL(profilePicturePreview);
+  }, [profilePicturePreview]);
 
   useEffect(() => {
   autoResizeTextarea(technicalSkillsRef.current);
@@ -1642,6 +1770,7 @@ function autoResizeTextarea(textarea) {
   }
 
   function fillProfileFromBackend(profile) {
+  setProfileMissingFields(profile.submission_missing_fields || []);
   setProfileForm({
     full_name: profile.full_name || '',
     matric_number: profile.matric_number || '',
@@ -1651,6 +1780,7 @@ function autoResizeTextarea(textarea) {
     tools_proficiency: profile.tools_proficiency || '',
     technical_skills: formatCommaTextToLines(profile.technical_skills || ''),
     completed_courses: formatCommaTextToLines(profile.completed_courses || ''),
+    project_experience: profile.project_experience || '',
   });
 
   setAiSummary(profile.ai_summary || '');
@@ -1707,6 +1837,7 @@ function autoResizeTextarea(textarea) {
       tools_proficiency: profileForm.tools_proficiency,
       technical_skills: formatLinesToCommaText(profileForm.technical_skills),
       completed_courses: formatLinesToCommaText(profileForm.completed_courses),
+      project_experience: profileForm.project_experience,
     });
 
     fillProfileFromBackend(updatedProfile);
@@ -1729,9 +1860,7 @@ function autoResizeTextarea(textarea) {
         email: updatedProfile.email || storedUser.email,
       };
 
-      sessionStorage.setItem('fypAuthUser', JSON.stringify(updatedUser));
-
-      window.dispatchEvent(new Event('fypUserUpdated'));
+      authStorage.updateUser(updatedUser);
     }
 
     setMessage('Profile saved successfully.');
@@ -1741,6 +1870,72 @@ function autoResizeTextarea(textarea) {
     setIsSaving(false);
   }
 }
+
+  function handleProfilePictureSelection(event) {
+    const file = event.target.files?.[0] || null;
+    setError('');
+    setMessage('');
+
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setError('Please choose a PNG, JPG, JPEG, or WEBP image.');
+      event.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Profile picture size cannot exceed 5 MB.');
+      event.target.value = '';
+      return;
+    }
+
+    if (profilePicturePreview) URL.revokeObjectURL(profilePicturePreview);
+    setSelectedProfilePicture(file);
+    setProfilePicturePreview(URL.createObjectURL(file));
+  }
+
+  async function handleUploadProfilePicture() {
+    if (!selectedProfilePicture) return;
+
+    setError('');
+    setMessage('');
+    setIsUploadingProfilePicture(true);
+    try {
+      const updatedUser = await studentProfileApi.uploadProfilePicture(selectedProfilePicture);
+      authStorage.updateUser(updatedUser);
+      setProfilePictureUrl(updatedUser.profile_picture_url || '');
+      setSelectedProfilePicture(null);
+      setProfilePicturePreview('');
+      setIsProfilePictureViewerOpen(false);
+      if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
+      setMessage('Profile picture updated everywhere successfully.');
+    } catch (uploadError) {
+      setError(uploadError.message || 'Failed to upload profile picture.');
+    } finally {
+      setIsUploadingProfilePicture(false);
+    }
+  }
+
+  async function handleRemoveProfilePicture() {
+    if (!window.confirm('Remove your current profile picture?')) return;
+
+    setError('');
+    setMessage('');
+    setIsRemovingProfilePicture(true);
+    try {
+      const updatedUser = await studentProfileApi.deleteProfilePicture();
+      authStorage.updateUser(updatedUser);
+      setProfilePictureUrl('');
+      setSelectedProfilePicture(null);
+      setProfilePicturePreview('');
+      setIsProfilePictureViewerOpen(false);
+      if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
+      setMessage('Profile picture removed. Your initials are now shown as the fallback.');
+    } catch (removeError) {
+      setError(removeError.message || 'Failed to remove profile picture.');
+    } finally {
+      setIsRemovingProfilePicture(false);
+    }
+  }
 
   async function handleUploadDocument() {
     setError('');
@@ -1843,11 +2038,14 @@ function autoResizeTextarea(textarea) {
 
       {error && <div className="form-alert error">{error}</div>}
       {message && <div className="form-alert success">{message}</div>}
+      {profileMissingFields.length > 0 && (
+        <div className="form-alert error">
+          Complete these fields and save your profile before submitting an application: {profileMissingFields.join(', ')}.
+        </div>
+      )}
 
-      <div className="two-column wide-left">
+      <div className="two-column wide-left student-profile-form-layout">
         <Card>
-          <SectionTitle title="Student information" />
-
           <div className="form-grid">
             <Field label="Full name">
               <input
@@ -1933,6 +2131,26 @@ function autoResizeTextarea(textarea) {
   </Field>
 </div>
 
+<div className="field project-experience-field">
+  <span>Previous projects, internship tasks, or research experience</span>
+  <textarea
+    className="organized-textarea"
+    rows={5}
+    value={profileForm.project_experience === NO_PROJECT_EXPERIENCE ? '' : profileForm.project_experience}
+    onChange={(event) => updateProfileField('project_experience', event.target.value)}
+    disabled={profileForm.project_experience === NO_PROJECT_EXPERIENCE}
+    placeholder="Describe what you did, the tools you used, and the outcome."
+  />
+  <label className="profile-no-experience-choice">
+    <input
+      type="checkbox"
+      checked={profileForm.project_experience === NO_PROJECT_EXPERIENCE}
+      onChange={(event) => updateProfileField('project_experience', event.target.checked ? NO_PROJECT_EXPERIENCE : '')}
+    />
+    I have no previous project, internship, or research experience
+  </label>
+</div>
+
 <Field label="Upload Documents">
   <div className="upload-documents-layout">
     <div className="upload-documents-column">
@@ -1991,30 +2209,125 @@ function autoResizeTextarea(textarea) {
 </Field>
         </Card>
 
-        <Card>
-          <SectionTitle title="AI extracted summary" subtitle="Student can verify and edit before final submission." />
+        <aside className="student-profile-sidebar">
+          <div className="profile-picture-standalone">
+            <input
+              ref={profilePictureInputRef}
+              type="file"
+              hidden
+              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+              onChange={handleProfilePictureSelection}
+            />
+            <div className="profile-picture-trigger">
+              <button
+                type="button"
+                className="profile-picture-view-button"
+                onClick={() => {
+                  if (profilePicturePreview || profilePictureUrl) {
+                    setIsProfilePictureViewerOpen(true);
+                  } else {
+                    profilePictureInputRef.current?.click();
+                  }
+                }}
+                disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                aria-label={profilePicturePreview || profilePictureUrl ? 'View profile picture' : 'Choose a profile picture'}
+                title={profilePicturePreview || profilePictureUrl ? 'View profile picture' : 'Choose a profile picture'}
+              >
+                <Avatar
+                  name={profileForm.full_name || `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`}
+                  imageUrl={profilePicturePreview || profilePictureUrl}
+                  className="profile-picture-preview"
+                />
+              </button>
+              <button
+                type="button"
+                className="profile-picture-camera"
+                onClick={() => profilePictureInputRef.current?.click()}
+                disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                aria-label="Choose a new profile picture"
+                title="Choose a new profile picture"
+              >
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M8.5 6.5 10 4.75h4l1.5 1.75H18A2.5 2.5 0 0 1 20.5 9v7A2.5 2.5 0 0 1 18 18.5H6A2.5 2.5 0 0 1 3.5 16V9A2.5 2.5 0 0 1 6 6.5h2.5Z" />
+                  <circle cx="12" cy="12.5" r="3" />
+                  <path d="M18.5 2.75v4M16.5 4.75h4" />
+                </svg>
+              </button>
+            </div>
 
-          <div className="ai-summary-box">
-            <Badge tone="purple">AI Agent Draft</Badge>
-            <p>
-              {aiSummary || 'No AI summary yet. Upload your CV or transcript to generate a summary.'}
-            </p>
+            {selectedProfilePicture && (
+              <span className="profile-picture-hint">{selectedProfilePicture.name}</span>
+            )}
+
+            <div className="profile-picture-actions">
+              {selectedProfilePicture && (
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    onClick={handleUploadProfilePicture}
+                    disabled={!selectedProfilePicture || isUploadingProfilePicture || isRemovingProfilePicture}
+                  >
+                    {isUploadingProfilePicture ? 'Uploading...' : 'Upload photo'}
+                  </button>
+              )}
+              {profilePictureUrl && (
+                <button
+                  type="button"
+                  className="profile-picture-remove-btn"
+                  onClick={handleRemoveProfilePicture}
+                  disabled={isUploadingProfilePicture || isRemovingProfilePicture}
+                >
+                  {isRemovingProfilePicture ? 'Removing...' : 'Remove'}
+                </button>
+              )}
+            </div>
           </div>
-        </Card>
+
+          <Card>
+            <SectionTitle title="AI extracted summary"  />
+
+            <div className="ai-summary-box">
+              <Badge tone="purple">AI Agent Draft</Badge>
+              <p>
+                {aiSummary || 'No AI summary yet. Upload your CV or transcript to generate a summary.'}
+              </p>
+            </div>
+          </Card>
+        </aside>
       </div>
+
+      {isProfilePictureViewerOpen && (
+        <ProfilePictureViewer
+          name={profileForm.full_name || `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim()}
+          imageUrl={profilePicturePreview || profilePictureUrl}
+          onClose={() => setIsProfilePictureViewerOpen(false)}
+        />
+      )}
     </div>
   );
 }
 
-export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
+export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, routeParams = {}, proposalView = 'list' }) {
+  const navigate = useNavigate();
+  const mode = ['detail', 'form', 'approved-detail'].includes(proposalView) ? proposalView : 'list';
+  const proposalListView = proposalView.startsWith('approved') ? 'approved' : 'lecturers';
+  const proposalBasePath = '/student/application/proposal';
   const majorFields = ['Software Engineering', 'Computer System & Network', 'Artificial Intelligence', 'Information System', 'Multimedia'];
   const [selectedField, setSelectedField] = useState(majorFields[0]);
   const [proposalLecturerList, setProposalLecturerList] = useState([]);
-  const [selectedLecturer, setSelectedLecturer] = useState(null);
-  const [mode, setMode] = useState('list');
+  const [approvedProposals, setApprovedProposals] = useState([]);
+  const [approvedTitlesLoading, setApprovedTitlesLoading] = useState(true);
+  const [approvedTitlesError, setApprovedTitlesError] = useState('');
+  const [approvedTitleQuery, setApprovedTitleQuery] = useState('');
+  const [approvedSupervisor, setApprovedSupervisor] = useState('');
+  const [approvedEntriesPerPage, setApprovedEntriesPerPage] = useState(25);
+  const [approvedPage, setApprovedPage] = useState(1);
+  const selectedApprovedProposal = approvedProposals.find((proposal) => String(proposal.id) === routeParams.proposalId);
+  const selectedLecturer = proposalLecturerList.find((lecturer) => String(lecturer.id) === routeParams.lecturerId);
   const [proposalLoading, setProposalLoading] = useState(true);
   const [proposalSubmitting, setProposalSubmitting] = useState(false);
   const [proposalError, setProposalError] = useState('');
+  const [profileMissingFields, setProfileMissingFields] = useState(null);
   const [proposalBlockedByRanking, setProposalBlockedByRanking] = useState(false);
   const [studentProposalField, setStudentProposalField] = useState('');
   const [formData, setFormData] = useState({
@@ -2040,7 +2353,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
     return Boolean(studentProposalField) && normalizeDepartment(lecturer?.field) === normalizeDepartment(studentProposalField);
   }
 
-  async function loadProposalData(nextSelectedLecturerId = selectedLecturer?.id) {
+  async function loadProposalData() {
     try {
       setProposalError('');
       setProposalLoading(true);
@@ -2051,12 +2364,11 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
         setProposalBlockedByRanking(true);
         setProposalError('You already submitted the Lecturer-Posted Title pathway. Submit Own FYP Title is locked.');
         setProposalLecturerList([]);
-        setSelectedLecturer(null);
-        setMode('list');
         return;
       }
 
       const profile = await studentProfileApi.getMyProfile();
+      setProfileMissingFields(profile.submission_missing_fields || []);
       const resolvedField = resolveProposalField(profile.programme);
       setStudentProposalField(resolvedField);
 
@@ -2071,13 +2383,8 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
         setProposalError('Update your programme in My Profile before submitting. You can still browse every lecturer.');
       }
 
-      if (nextSelectedLecturerId) {
-        const refreshedLecturer = convertedLecturers.find((lecturer) => lecturer.id === nextSelectedLecturerId);
-        if (refreshedLecturer) {
-          setSelectedLecturer(refreshedLecturer);
-        }
-      }
     } catch (error) {
+      setProfileMissingFields(null);
       setProposalError(error.message || 'Failed to load proposal lecturer list.');
       setProposalLecturerList([]);
     } finally {
@@ -2086,25 +2393,74 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
   }
 
   useEffect(() => {
-    loadProposalData(null);
+    loadProposalData();
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    let active = true;
+    setApprovedTitlesLoading(true);
+    setApprovedTitlesError('');
+    applicationApi.getApprovedOwnProposals()
+      .then((data) => { if (active) setApprovedProposals(Array.isArray(data) ? data : []); })
+      .catch((error) => { if (active) setApprovedTitlesError(error.message || 'Failed to load approved titles.'); })
+      .finally(() => { if (active) setApprovedTitlesLoading(false); });
+    return () => { active = false; };
+  }, [currentUser?.id, proposalListView]);
+
+  useEffect(() => {
+    setApprovedPage(1);
+  }, [selectedField, approvedTitleQuery, approvedSupervisor, approvedEntriesPerPage]);
+
+  useEffect(() => {
+    const detailField = mode === 'approved-detail' ? selectedApprovedProposal?.field : selectedLecturer?.field;
+    if (detailField) setSelectedField(detailField);
+  }, [mode, selectedApprovedProposal?.field, selectedLecturer?.field]);
+
+  useEffect(() => {
+    if (mode !== 'form' || !selectedLecturer) return;
+    const existingSubmission = selectedLecturer.ownSubmission;
+    setFormData({
+      title: existingSubmission?.title || '',
+      area: studentProposalField || selectedLecturer.field || majorFields[0],
+      collaborator: existingSubmission?.collaborator === 'Not specified' ? '' : existingSubmission?.collaborator || '',
+      tools: existingSubmission?.tools === 'Not specified' ? '' : existingSubmission?.tools || '',
+      description: existingSubmission?.description || '',
+      outcome: existingSubmission?.outcome || '',
+    });
+  }, [mode, selectedLecturer, studentProposalField]);
 
   const visibleMajorFields = majorFields;
   const filteredLecturers = proposalLecturerList.filter((lecturer) => lecturer.field === selectedField);
-  const lecturerSubmissions = selectedLecturer ? selectedLecturer.submissions : [];
+  const departmentApprovedTitles = approvedProposals.filter((proposal) => normalizeDepartment(proposal.field) === normalizeDepartment(selectedField));
+  const approvedSupervisors = [...new Map(departmentApprovedTitles.map((proposal) => [String(proposal.lecturer_user_id), proposal.lecturer_name])).entries()];
+  const filteredApprovedTitles = departmentApprovedTitles.filter((proposal) => {
+    const text = `${proposal.title} ${proposal.lecturer_name} ${proposal.tools || ''}`.toLowerCase();
+    return text.includes(approvedTitleQuery.toLowerCase().trim()) && (!approvedSupervisor || String(proposal.lecturer_user_id) === approvedSupervisor);
+  });
+  const approvedPageCount = Math.max(1, Math.ceil(filteredApprovedTitles.length / approvedEntriesPerPage));
+  const activeApprovedPage = Math.min(approvedPage, approvedPageCount);
+  const approvedStartIndex = (activeApprovedPage - 1) * approvedEntriesPerPage;
+  const visibleApprovedTitles = filteredApprovedTitles.slice(approvedStartIndex, approvedStartIndex + approvedEntriesPerPage);
+  const lecturerSubmissions = [...(selectedLecturer?.submissions || [])].sort((left, right) => {
+    const approvedFirst = Number(right.status === 'Approved') - Number(left.status === 'Approved');
+    if (approvedFirst) return approvedFirst;
+    const leftDate = Date.parse(left.submittedAt) || 0;
+    const rightDate = Date.parse(right.submittedAt) || 0;
+    return rightDate - leftDate || Number(right.id) - Number(left.id);
+  });
   const studentSubmissions = proposalLecturerList
     .map((lecturer) => lecturer.ownSubmission)
     .filter(Boolean);
   const submittedLecturerIds = new Set(studentSubmissions.map((submission) => submission.lecturerId));
   const hasSubmittedToSelectedLecturer = selectedLecturer ? submittedLecturerIds.has(selectedLecturer.id) : false;
+  const canReviseSelectedProposal = ['Revision Requested', 'Rejected'].includes(selectedLecturer?.ownSubmission?.status);
   const submissionLimitReached = submittedLecturerIds.size >= 5;
 
   function openLecturerDetail(lecturer) {
     if (proposalBlockedByRanking) return;
 
-    setSelectedLecturer(lecturer);
     setProposalError('');
-    setMode('detail');
+    navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(lecturer.id)}`);
   }
 
   function openProposalForm() {
@@ -2120,33 +2476,33 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
       return;
     }
 
-    if (existingSubmission) {
+    if (existingSubmission && !canReviseSelectedProposal) {
       setProposalError('You already submitted one own FYP title to this lecturer. Please choose a different lecturer.');
       return;
     }
 
-    setFormData({
-      title: '',
-      area: studentProposalField || selectedLecturer?.field || majorFields[0],
-      collaborator: '',
-      tools: '',
-      description: '',
-      outcome: '',
-    });
     setProposalError('');
-    setMode('form');
+    navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}/submit`);
   }
 
   async function submitToLecturer() {
     if (!selectedLecturer || !formData.title.trim()) return;
     if (proposalBlockedByRanking) return;
     if (!isLecturerInStudentProgramme(selectedLecturer)) return;
-    if (hasSubmittedToSelectedLecturer) return;
-    if (submissionLimitReached) return;
+    if (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) return;
+    if (submissionLimitReached && !canReviseSelectedProposal) return;
 
     try {
       setProposalSubmitting(true);
       setProposalError('');
+
+      const currentProfile = await studentProfileApi.getMyProfile();
+      const missingFields = currentProfile.submission_missing_fields || [];
+      setProfileMissingFields(missingFields);
+      if (missingFields.length) {
+        setProposalError(`Complete My Profile before submitting: ${missingFields.join(', ')}.`);
+        return;
+      }
 
       await applicationApi.submitMyOwnProposal({
         lecturer_user_id: selectedLecturer.id,
@@ -2159,8 +2515,8 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
       });
 
       confirmPathway?.('proposal');
-      await loadProposalData(selectedLecturer.id);
-      setMode('detail');
+      await loadProposalData();
+      navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}`);
     } catch (error) {
       setProposalError(error.message || 'Failed to submit proposal.');
     } finally {
@@ -2175,7 +2531,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
           <div className="hero-title-inline">
             <h1>{title}</h1>
           </div>
-          <span>⌂ Application • {trail}</span>
+          <span><Breadcrumb>Application • {trail}</Breadcrumb></span>
           {onBack && (
             <div className="hero-back-row">
               <button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={onBack}>←</button>
@@ -2186,57 +2542,67 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
     );
   }
 
+  if (mode !== 'list' && (mode === 'approved-detail' ? !selectedApprovedProposal : !selectedLecturer)) {
+    const loading = mode === 'approved-detail' ? approvedTitlesLoading : proposalLoading;
+    const error = mode === 'approved-detail' ? approvedTitlesError : proposalError;
+    return (
+      <div className="proposal-page-shell own-proposal-page">
+        {renderHero(mode === 'approved-detail' ? 'Approved Title Details' : mode === 'form' ? 'Submit Proposed Title' : 'Lecturer Proposal Details', mode === 'approved-detail' ? 'Approved Titles' : 'Supervisor List', () => navigate(`${proposalBasePath}/${mode === 'approved-detail' ? 'approved-titles' : 'supervisors'}`))}
+        <section className="proposal-flow-content">
+          <Card><p>{loading ? 'Loading details...' : error || 'This record was not found.'}</p></Card>
+        </section>
+      </div>
+    );
+  }
+
+  if (mode === 'approved-detail' && selectedApprovedProposal) {
+    return (
+      <div className="proposal-page-shell own-proposal-page">
+        {renderHero('Approved Title Details', 'Approved Titles', () => navigate(`${proposalBasePath}/approved-titles`))}
+        <section className="proposal-flow-content">
+          <Card className="project-details-card approved-proposal-detail-card">
+            <div className="approved-proposal-title"><h2>{selectedApprovedProposal.title}</h2><Badge tone="green">Approved</Badge></div>
+            <div className="detail-grid clean-detail-grid">
+              <div><span>Supervisor</span><strong>{selectedApprovedProposal.lecturer_name}</strong></div>
+              <div><span>No of Student</span><strong>{selectedApprovedProposal.allocated_count ?? 0}/{selectedApprovedProposal.quota ?? 1}</strong></div>
+              <div><span>Student Name</span><strong>{selectedApprovedProposal.student_name || 'Not available'}</strong></div>
+              <div><span>Potential collaborator</span><strong>{selectedApprovedProposal.collaborator || 'Not specified'}</strong></div>
+            </div>
+            <SectionTitle title="Requirements" />
+            <div className="requirement-grid approved-requirement-stack">
+              <div><strong>Tools</strong><p>{selectedApprovedProposal.tools || 'Not specified'}</p></div>
+              <div><strong>Description</strong><p>{selectedApprovedProposal.description || 'Not specified'}</p></div>
+              <div><strong>Expected outcome</strong><p>{selectedApprovedProposal.outcome || 'Not specified'}</p></div>
+            </div>
+          </Card>
+        </section>
+      </div>
+    );
+  }
+
   if (mode === 'detail' && selectedLecturer) {
     const totalReceived = lecturerSubmissions.length;
+    const totalApproved = lecturerSubmissions.filter((submission) => submission.status === 'Approved').length;
     const selectedLecturerAllowed = isLecturerInStudentProgramme(selectedLecturer);
     return (
       <div className="proposal-page-shell own-proposal-page">
-        {renderHero('Lecturer Proposal Details', selectedLecturer.name, () => setMode('list'))}
+        {renderHero('Lecturer Proposal Details', selectedLecturer.name, () => navigate(`${proposalBasePath}/supervisors`))}
 
         <section className="proposal-flow-content lecturer-detail-content">
           {proposalError && <div className="form-alert error">{proposalError}</div>}
           <div className="lecturer-detail-layout">
+            <div className="lecturer-detail-stack lecturer-detail-sidebar">
             <Card className="lecturer-info-card">
               <div className="lecturer-info-top">
                 <div className="lecturer-avatar-large">{selectedLecturer.initials}</div>
                 <div>
                   <h2>{selectedLecturer.name}</h2>
-                  <p>{selectedLecturer.department}</p>
                   <span>{selectedLecturer.email}</span>
                 </div>
               </div>
 
-              <div className="lecturer-quota-grid">
-                <div>
-                  <span>Quota</span>
-                  <strong>{selectedLecturer.proposalQuota} student{selectedLecturer.proposalQuota > 1 ? 's' : ''}</strong>
-                </div>
-                <div>
-                  <span>Received title</span>
-                  <strong>{totalReceived}</strong>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="primary-btn full"
-                onClick={openProposalForm}
-                disabled={!selectedLecturerAllowed || hasSubmittedToSelectedLecturer || submissionLimitReached}
-              >
-                {hasSubmittedToSelectedLecturer ? 'Submitted to this lecturer' : '+ Submit your title here'}
-              </button>
-              {!selectedLecturerAllowed && (
-                <small className="proposal-limit-text">Only lecturers from your programme department can receive your own FYP title.</small>
-              )}
-              {hasSubmittedToSelectedLecturer && (
-                <small className="proposal-limit-text">Only one own FYP title can be submitted to the same lecturer.</small>
-              )}
-              {submissionLimitReached && !hasSubmittedToSelectedLecturer && (
-                <small className="proposal-limit-text">You have reached the maximum of 5 different lecturers.</small>
-              )}
             </Card>
 
-            <div className="lecturer-detail-stack">
               <Card className="lecturer-scope-card">
                 <div className="scope-grid">
                   <div>
@@ -2249,14 +2615,16 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                   </div>
                 </div>
               </Card>
+            </div>
 
+            <div className="lecturer-detail-stack lecturer-detail-main">
               <Card className="lecturer-submission-list-card">
                 <div className="simple-section-heading">
                   <div>
                     <h2>Submitted proposed titles</h2>
                   </div>
-                  <Badge tone={totalReceived > selectedLecturer.proposalQuota ? 'red' : totalReceived >= selectedLecturer.proposalQuota ? 'amber' : 'green'}>
-                    {totalReceived}/{selectedLecturer.proposalQuota} quota
+                  <Badge tone="green">
+                    {totalApproved}/{selectedLecturer.proposalQuota} approved title
                   </Badge>
                 </div>
 
@@ -2278,7 +2646,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                           <td>{submission.studentName}</td>
                           <td>{submission.title}</td>
                           <td>{submission.submittedOn}</td>
-                          <td><StatusPill status={submission.status} /></td>
+                          <td><StatusPill status={submission.status === 'Submitted' ? 'Pending' : submission.status} /></td>
                         </tr>
                       ))}
                       {lecturerSubmissions.length === 0 && (
@@ -2290,6 +2658,37 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                   </table>
                 </div>
               </Card>
+              <div className="lecturer-proposal-footer">
+                <div className="lecturer-quota-grid">
+                  <div>
+                    <span>Received title:</span>
+                    <strong className={totalReceived > selectedLecturer.proposalQuota ? 'received-title-over-quota' : 'received-title-within-quota'}>{totalReceived}</strong>
+                  </div>
+                  <div>
+                    <span>Quota:</span>
+                    <strong>{selectedLecturer.proposalQuota} student{selectedLecturer.proposalQuota > 1 ? 's' : ''}</strong>
+                  </div>
+                </div>
+                <div className="lecturer-proposal-submit-actions">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={openProposalForm}
+                    disabled={!selectedLecturerAllowed || (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) || (submissionLimitReached && !canReviseSelectedProposal)}
+                  >
+                    {canReviseSelectedProposal ? 'Revise and resubmit proposal' : hasSubmittedToSelectedLecturer ? 'Submitted to this lecturer' : '+ Submit your title here'}
+                  </button>
+                  {!selectedLecturerAllowed && (
+                    <small className="proposal-limit-text">Only can submit your own FYP titles to supervisors from your own department.</small>
+                  )}
+                  {hasSubmittedToSelectedLecturer && (
+                    <small className="proposal-limit-text">Only one own FYP title can be submitted to the same lecturer.</small>
+                  )}
+                  {submissionLimitReached && !hasSubmittedToSelectedLecturer && (
+                    <small className="proposal-limit-text">You have reached the maximum of 5 different lecturers.</small>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -2298,19 +2697,22 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
   }
 
   if (mode === 'form' && selectedLecturer) {
-    const canSubmit = Boolean(formData.title.trim()) && !proposalBlockedByRanking && isLecturerInStudentProgramme(selectedLecturer) && !hasSubmittedToSelectedLecturer && !submissionLimitReached && !proposalSubmitting;
+    const canSubmit = Boolean(formData.title.trim() && formData.description.trim() && formData.outcome.trim()) && profileMissingFields?.length === 0 && !proposalBlockedByRanking && isLecturerInStudentProgramme(selectedLecturer) && (!hasSubmittedToSelectedLecturer || canReviseSelectedProposal) && (!submissionLimitReached || canReviseSelectedProposal) && !proposalSubmitting;
     return (
       <div className="proposal-page-shell own-proposal-page">
-        {renderHero('Submit Proposed Title', selectedLecturer.name, () => setMode('detail'))}
+        {renderHero('Submit Proposed Title', selectedLecturer.name, () => navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}`))}
 
         <section className="proposal-flow-content lecturer-form-content">
           {proposalError && <div className="form-alert error">{proposalError}</div>}
+          {profileMissingFields?.length > 0 && (
+            <div className="form-alert error">
+              Complete My Profile before submitting: {profileMissingFields.join(', ')}.{' '}
+              <button type="button" className="ghost-btn small" onClick={() => setCurrentPage('profile')}>Open My Profile</button>
+            </div>
+          )}
           <div className="proposal-form-layout">
             <Card className="proposal-form-card refined-proposal-form-card">
             <div className="form-card-header">
-              <div>
-                <h2>Submit to {selectedLecturer.name}</h2>
-              </div>
               <Badge tone="blue">{studentSubmissions.length + (hasSubmittedToSelectedLecturer ? 0 : 1)} / 5 lecturers</Badge>
             </div>
 
@@ -2322,14 +2724,6 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                   placeholder="Enter your proposed FYP title"
                 />
               </Field>
-              <Field label="Project area">
-                <select
-                  value={formData.area}
-                  onChange={(event) => setFormData((current) => ({ ...current, area: event.target.value }))}
-                >
-                  {(studentProposalField ? [studentProposalField] : majorFields).map((field) => <option key={field}>{field}</option>)}
-                </select>
-              </Field>
               <Field label="Potential collaborator">
                 <input
                   value={formData.collaborator}
@@ -2337,14 +2731,15 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                   placeholder="Optional collaborator name"
                 />
               </Field>
-              <Field label="Tools">
+            </div>
+
+            <Field label="Tools">
                 <input
                   value={formData.tools}
                   onChange={(event) => setFormData((current) => ({ ...current, tools: event.target.value }))}
                   placeholder="Example: React.js, Python, MySQL"
                 />
               </Field>
-            </div>
 
             <Field label="Project description">
               <textarea
@@ -2365,36 +2760,13 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
             </Field>
 
             <div className="proposal-form-actions">
-              <button type="button" className="ghost-btn" onClick={() => setMode('detail')}>Cancel</button>
+              <button type="button" className="ghost-btn" onClick={() => navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}`)}>Cancel</button>
               <button type="button" className="primary-btn" disabled={!canSubmit} onClick={submitToLecturer}>
                 {proposalSubmitting ? 'Submitting...' : 'Submit proposal'}
               </button>
             </div>
           </Card>
 
-          <Card className="proposal-form-side-card">
-            <div className="lecturer-info-top compact-form-summary">
-              <div className="lecturer-avatar-large">{selectedLecturer.initials}</div>
-              <div>
-                <h2>{selectedLecturer.name}</h2>
-                <p>{selectedLecturer.department}</p>
-              </div>
-            </div>
-            <div className="lecturer-quota-grid single-column-quota">
-              <div>
-                <span>Quota</span>
-                <strong>{selectedLecturer.proposalQuota} student{selectedLecturer.proposalQuota > 1 ? 's' : ''}</strong>
-              </div>
-              <div>
-                <span>Received title</span>
-                <strong>{lecturerSubmissions.length}</strong>
-              </div>
-            </div>
-            <div className="proposal-form-guidance">
-              <strong>Expected proposal level</strong>
-              <p>{selectedLecturer.expectedLevel}</p>
-            </div>
-          </Card>
           </div>
         </section>
       </div>
@@ -2409,15 +2781,15 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
         {proposalError && <div className="form-alert error">{proposalError}</div>}
         <Card className="own-proposal-intro-card proposal-intro-card-clean">
           <div className="proposal-intro-text">
-            <h2>Choose up to 5 preferred lecturers</h2>
+            <h2>Choose up to 5 preferred supervisors</h2>
             <p>
-              Browse lecturers from every department and view their requirements. You can submit your own FYP title only to lecturers from your programme department.
+              You can submit your own FYP titles to supervisors from your own department only.
             </p>
           </div>
           <div className="proposal-intro-actions">
             <div className="proposal-count-badge">
               <strong>{submittedLecturerIds.size}/5</strong>
-              <span>lecturers selected</span>
+              <span>titles submitted</span>
             </div>
           </div>
         </Card>
@@ -2428,22 +2800,26 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
               type="button"
               key={field}
               className={selectedField === field ? 'project-category-item active' : 'project-category-item'}
-              onClick={() => setSelectedField(field)}
+              onClick={() => { setSelectedField(field); setApprovedSupervisor(''); }}
             >
-              <span className="category-icon">{field === 'Software Engineering' ? '▥' : field === 'Artificial Intelligence' ? '▥' : field === 'Information System' ? '▣' : field === 'Multimedia' ? '▤' : '▦'}</span>
+              <span className="category-icon project-category-icon"><ProjectCategoryIcon category={field} /></span>
               <strong>{field}</strong>
             </button>
           ))}
         </Card>
 
         <Card className="lecturer-list-card">
-          <div className="project-list-heading">
+          <div className="project-list-heading proposal-list-heading">
             <div>
-              <h2>Lecturer List</h2>
-              <p>{selectedField} • {filteredLecturers.length} lecturer{filteredLecturers.length === 1 ? '' : 's'}</p>
+              <h2>{proposalListView === 'lecturers' ? 'Supervisor List' : 'Approved Titles'}</h2>
+            </div>
+            <div className="proposal-list-tabs" role="group" aria-label="Proposal lists">
+              <button type="button" className={proposalListView === 'lecturers' ? 'primary-btn small' : 'secondary-btn small'} aria-pressed={proposalListView === 'lecturers'} onClick={() => navigate(`${proposalBasePath}/supervisors`)}>Supervisor List</button>
+              <button type="button" className={proposalListView === 'approved' ? 'primary-btn small' : 'secondary-btn small'} aria-pressed={proposalListView === 'approved'} onClick={() => navigate(`${proposalBasePath}/approved-titles`)}>Approved Titles</button>
             </div>
           </div>
 
+          {proposalListView === 'lecturers' ? (
           <div className="proposal-lecturer-table-wrap">
             <table className="proposal-lecturer-table">
               <thead>
@@ -2478,12 +2854,12 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
                       </td>
                       <td>{lecturer.proposalQuota} student{lecturer.proposalQuota > 1 ? 's' : ''}</td>
                       <td>
-                        <Badge tone={isOverQuota ? 'red' : lecturer.submissions.length >= lecturer.proposalQuota ? 'amber' : 'green'}>
+                        <Badge tone={isOverQuota ? 'red' : 'green'}>
                           {lecturer.submissions.length} title
                         </Badge>
                       </td>
                       <td>
-                        <button type="button" className="ghost-btn small" onClick={(event) => { event.stopPropagation(); openLecturerDetail(lecturer); }}>
+                        <button type="button" className="table-icon-btn" onClick={(event) => { event.stopPropagation(); openLecturerDetail(lecturer); }}>
                           {alreadySubmitted ? 'View' : 'View'}
                         </button>
                       </td>
@@ -2498,14 +2874,46 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser }) {
               </tbody>
             </table>
           </div>
+          ) : (
+            <>
+              <div className="project-table-toolbar approved-title-toolbar">
+                <label className="approved-entries-control">Show <select aria-label="Approved titles per page" value={approvedEntriesPerPage} onChange={(event) => setApprovedEntriesPerPage(Number(event.target.value))}>{[10, 25, 50, 100].map((count) => <option key={count} value={count}>{count}</option>)}</select> entries</label>
+                <div className="approved-title-filters">
+                  <label>Search: <input value={approvedTitleQuery} onChange={(event) => setApprovedTitleQuery(event.target.value)} placeholder="title, supervisor, tools" /></label>
+                  <label>Supervisor: <select value={approvedSupervisor} onChange={(event) => setApprovedSupervisor(event.target.value)}><option value="">All</option>{approvedSupervisors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+                </div>
+              </div>
+              {approvedTitlesError && <div className="form-alert error">{approvedTitlesError}</div>}
+              <div className="proposal-lecturer-table-wrap approved-title-table-wrap">
+                <table className="proposal-lecturer-table approved-title-table">
+                  <thead><tr><th>No</th><th>Title</th><th>Supervisor</th><th>No of Students</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {approvedTitlesLoading ? <tr><td colSpan="5" className="empty-table-message">Loading approved titles...</td></tr> : visibleApprovedTitles.map((proposal, index) => (
+                      <tr key={proposal.id}>
+                        <td>{approvedStartIndex + index + 1}</td><td>{proposal.title}</td><td>{proposal.lecturer_name}</td><td>{proposal.allocated_count ?? 0} of {proposal.quota ?? 1} student</td>
+                        <td><button type="button" className="table-icon-btn" onClick={() => navigate(`${proposalBasePath}/approved-titles/${encodeURIComponent(proposal.id)}`)}>View</button></td>
+                      </tr>
+                    ))}
+                    {!approvedTitlesLoading && !approvedTitlesError && filteredApprovedTitles.length === 0 && <tr><td colSpan="5" className="empty-table-message">No approved student-proposed titles found.</td></tr>}
+                  </tbody>
+                </table>
+                {!approvedTitlesLoading && !approvedTitlesError && <div className="approved-title-pagination">
+                  <span>Showing {filteredApprovedTitles.length ? approvedStartIndex + 1 : 0}–{Math.min(approvedStartIndex + approvedEntriesPerPage, filteredApprovedTitles.length)} of {filteredApprovedTitles.length} entries</span>
+                  {approvedPageCount > 1 && <div><button type="button" className="secondary-btn small" disabled={activeApprovedPage === 1} onClick={() => setApprovedPage(activeApprovedPage - 1)}>Previous</button><span>Page {activeApprovedPage} of {approvedPageCount}</span><button type="button" className="secondary-btn small" disabled={activeApprovedPage === approvedPageCount} onClick={() => setApprovedPage(activeApprovedPage + 1)}>Next</button></div>}
+                </div>}
+              </div>
+            </>
+          )}
         </Card>
       </section>
     </div>
   );
 }
-export function ApplicationStatus({ selectedPathway, currentUser }) {
+export function ApplicationStatus({ selectedPathway, currentUser, setCurrentPage }) {
+  const location = useLocation();
+  const restoreApplicationDetails = Boolean(location.state?.showApplicationDetails);
   const item = applications[0];
-  const [showDetails, setShowDetails] = useState(false);
+  const [showDetails, setShowDetails] = useState(restoreApplicationDetails);
   const [statusLoading, setStatusLoading] = useState(true);
   const [hasCurrentApplication, setHasCurrentApplication] = useState(false);
   const [applicationId, setApplicationId] = useState('');
@@ -2515,7 +2923,6 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
   const [rankedChoices, setRankedChoices] = useState([]);
   const [rankingSubmittedOn, setRankingSubmittedOn] = useState('');
   const [ownProposalSubmissions, setOwnProposalSubmissions] = useState([]);
-  const [selectedOwnProposalId, setSelectedOwnProposalId] = useState(null);
 
   function cleanApplicationIdPart(value) {
     return String(value || '').trim().replace(/[^a-z0-9]/gi, '').toUpperCase();
@@ -2591,14 +2998,13 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
     let isActive = true;
 
     setStatusLoading(true);
-    setShowDetails(false);
+    setShowDetails(restoreApplicationDetails);
     setApplicationPathway(preferredPathway);
     setHasCurrentApplication(false);
     setApplicationId('');
     setRankedChoices([]);
     setRankingSubmittedOn('');
     setOwnProposalSubmissions([]);
-    setSelectedOwnProposalId(null);
 
     Promise.all([
       studentProfileApi.getMyProfile().catch((error) => {
@@ -2669,29 +3075,35 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
     return () => {
       isActive = false;
     };
-  }, [selectedPathway, currentUser]);
+  }, [selectedPathway, currentUser, restoreApplicationDetails]);
 
   const isProposalPathway = applicationPathway === 'proposal';
-  const selectedOwnProposal = isProposalPathway
-    ? ownProposalSubmissions.find((submission) => submission.id === selectedOwnProposalId) || null
-    : null;
   const submittedOn = isProposalPathway
     ? getSubmittedDate(ownProposalSubmissions[0]?.submittedOn)
     : rankingSubmittedOn;
   const pathwayLabel = isProposalPathway
-    ? `Submit Own FYP Title (${ownProposalSubmissions.length}/5 lecturers)`
-    : 'Lecturer-Posted Title';
+    ? `Submit Own FYP Title (${ownProposalSubmissions.length}/5 supervisors)`
+    : 'Lecturer-Proposed Title';
   const latestProposal = ownProposalSubmissions[ownProposalSubmissions.length - 1];
-  const latestResponse = isProposalPathway
-    ? latestProposal?.lecturerResponse || `Waiting for lecturer response (${ownProposalSubmissions.length} submitted)`
-    : item.nextStep;
+  const latestResponseStatus = String(isProposalPathway ? latestProposal?.status : item.status).toLowerCase();
+  const latestResponse = latestResponseStatus.includes('approved')
+    ? 'Approved'
+    : latestResponseStatus.includes('rejected')
+      ? 'Rejected'
+      : 'Pending';
+  const getSimpleProposalStatus = (status) => {
+    const value = String(status || '').toLowerCase();
+    if (value.includes('approved')) return 'Approved';
+    if (value.includes('rejected')) return 'Rejected';
+    return 'Pending';
+  };
 
   return (
     <div className="status-page-shell">
       <section className="project-browser-hero compact-project-hero">
         <div className="project-browser-hero-inner">
           <h1>My FYP Application</h1>
-          <span>⌂ Status • Application Tracking</span>
+          <span><Breadcrumb>Status • Application Tracking</Breadcrumb></span>
         </div>
       </section>
 
@@ -2711,7 +3123,7 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
                   <th>Application ID</th>
                   <th>Pathway</th>
                   <th>Submitted on</th>
-                  <th>Latest Response</th>
+                  <th>Status</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -2753,12 +3165,12 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
             {isProposalPathway ? (
               <>
                 <div className="application-detail-table-wrap">
-                  <table className="application-detail-table">
+                  <table className="application-detail-table own-proposal-detail-table">
                     <thead>
                       <tr>
                         <th>No</th>
-                        <th>Lecturer</th>
                         <th>Proposed Title</th>
+                        <th>Supervisor</th>
                         <th>Submitted on</th>
                         <th>Status</th>
                       </tr>
@@ -2767,74 +3179,27 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
                       {ownProposalSubmissions.map((submission, index) => (
                         <tr key={`${submission.lecturerId}-${submission.title}`}>
                           <td>{index + 1}</td>
-                          <td>{submission.lecturerName}</td>
                           <td>
                             <button
                               type="button"
                               className="table-link-name proposal-title-normal-link"
-                              onClick={() => setSelectedOwnProposalId(submission.id)}
+                              onClick={() => setCurrentPage('ownProposalStatusDetail', { proposalId: submission.id })}
                             >
                               {submission.title}
                             </button>
                           </td>
+                          <td>{submission.lecturerName}</td>
                           <td>{submission.submittedOn}</td>
-                          <td><StatusPill status={submission.status || "Submitted"} /></td>
+                          <td><StatusPill status={getSimpleProposalStatus(submission.status)} /></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-
-                {selectedOwnProposal && (
-                  <div className="own-proposal-status-detail-panel">
-                    <div className="own-proposal-status-detail-header">
-                      <div>
-                        <span>Submitted title details</span>
-                        <h3>{selectedOwnProposal.title}</h3>
-                      </div>
-                      <StatusPill status={selectedOwnProposal.status || "Submitted"} />
-                    </div>
-
-                    <div className="own-proposal-status-detail-grid">
-                      <div>
-                        <span>Lecturer</span>
-                        <strong>{selectedOwnProposal.lecturerName}</strong>
-                      </div>
-                      <div>
-                        <span>Submitted on</span>
-                        <strong>{selectedOwnProposal.submittedOn}</strong>
-                      </div>
-                      <div>
-                        <span>Project area</span>
-                        <strong>{selectedOwnProposal.area || 'Not specified'}</strong>
-                      </div>
-                      <div>
-                        <span>Potential collaborator</span>
-                        <strong>{selectedOwnProposal.collaborator || 'Not specified'}</strong>
-                      </div>
-                      <div className="full-span">
-                        <span>Tools</span>
-                        <strong>{selectedOwnProposal.tools || 'Not specified'}</strong>
-                      </div>
-                      <div className="full-span own-proposal-status-long-text">
-                        <span>Project description</span>
-                        <p>{selectedOwnProposal.description || 'No project description submitted.'}</p>
-                      </div>
-                      <div className="full-span own-proposal-status-long-text">
-                        <span>Expected outcome</span>
-                        <p>{selectedOwnProposal.outcome || 'No expected outcome submitted.'}</p>
-                      </div>
-                      <div className="full-span own-proposal-status-long-text">
-                        <span>Latest lecturer response</span>
-                        <p>{selectedOwnProposal.lecturerResponse || 'Waiting for lecturer response'}</p>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </>
             ) : (
               <div className="application-detail-table-wrap">
-                <table className="application-detail-table">
+                <table className="application-detail-table ranked-choice-detail-table">
                   <thead>
                     <tr>
                       <th>Choice</th>
@@ -2862,6 +3227,104 @@ export function ApplicationStatus({ selectedPathway, currentUser }) {
     </div>
   );
 }
+
+export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
+  const [proposal, setProposal] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const proposalId = routeParams?.proposalId;
+  const listItems = (value) => String(value || 'Not specified')
+    .split(/[\n,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  useEffect(() => {
+    let isActive = true;
+    setLoading(true);
+    setError('');
+    setProposal(null);
+
+    applicationApi.getMyOwnProposals()
+      .then((proposals) => {
+        if (!isActive) return;
+        const match = (Array.isArray(proposals) ? proposals : []).find(
+          (item) => String(item.id) === String(proposalId)
+        );
+
+        if (!match) {
+          setError('Proposal details were not found.');
+          return;
+        }
+
+        setProposal(convertOwnProposalSubmission(match));
+      })
+      .catch((loadError) => {
+        if (isActive) setError(loadError.message || 'Failed to load proposal details.');
+      })
+      .finally(() => {
+        if (isActive) setLoading(false);
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [proposalId]);
+
+  return (
+    <div className="status-page-shell own-proposal-status-detail-page">
+      <section className="project-browser-hero compact-project-hero">
+        <div className="project-browser-hero-inner">
+          <h1>Own Proposal Details</h1>
+          <span><Breadcrumb>Status • Own Proposal Details</Breadcrumb></span>
+          <div className="hero-back-row">
+            <button
+              type="button"
+              className="secondary-btn back-inline-btn back-only-btn"
+              onClick={() => setCurrentPage('status', {}, { state: { showApplicationDetails: true } })}
+            >
+              ←
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="portal-hero-content own-proposal-status-detail-content">
+        {loading && <Card className="project-details-card own-proposal-student-input-card"><p className="empty-note">Loading proposal details...</p></Card>}
+        {error && <div className="form-alert error">{error}</div>}
+        {proposal && (
+          <Card className="project-details-card own-proposal-student-input-card">
+            <div className="project-detail-title-row">
+              <h2>{proposal.title}</h2>
+            </div>
+
+            <div className="requirement-grid">
+              <div>
+                <strong>Potential collaborator</strong>
+                <ul>{listItems(proposal.collaborator).map((item) => <li key={item}>{item}</li>)}</ul>
+              </div>
+              <div>
+                <strong>Tools</strong>
+                <ul>{listItems(proposal.tools).map((item) => <li key={item}>{item}</li>)}</ul>
+              </div>
+            </div>
+
+            <div className="project-description-grid">
+              <div className="description-box description-bottom-box">
+                <strong>Description</strong>
+                <p>{proposal.description || 'Not specified'}</p>
+              </div>
+              <div className="description-box description-bottom-box">
+                <strong>Expected outcome</strong>
+                <p>{proposal.outcome || 'Not specified'}</p>
+              </div>
+            </div>
+          </Card>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function AcademicProjectOnePage({ currentUser }) {
   const [activeSession, setActiveSession] = useState('monitoring');
   const [activePanel, setActivePanel] = useState('Panel 1');
@@ -2945,6 +3408,7 @@ export function AcademicProjectOnePage({ currentUser }) {
 
   async function saveSubmission() {
     const linkUrl = links[activeSession].trim();
+    const isUpdatingSubmission = Boolean(submissions[activeSession]);
     if (!linkUrl) {
       setError('Please paste a submission link.');
       setMessage('');
@@ -2956,7 +3420,7 @@ export function AcademicProjectOnePage({ currentUser }) {
       setMessage('');
       const data = await academicProjectApi.saveStudentSubmission(activeSession, linkUrl);
       applySubmissionState(data);
-      setMessage(`${current.label} saved successfully.`);
+      setMessage(isUpdatingSubmission ? 'Link updated successfully.' : 'Link saved successfully.');
     } catch (saveError) {
       setError(saveError.message || 'Failed to save submission.');
     } finally {
@@ -2968,8 +3432,8 @@ export function AcademicProjectOnePage({ currentUser }) {
     <div className="academic-project-page">
       <section className="project-browser-hero academic-hero">
         <div className="project-browser-hero-inner">
-          <h1>Academic Project 1</h1>
-          <span>⌂ Academic Project 1 • {current.label}</span>
+          <h1>Submission</h1>
+          <span><Breadcrumb>Submission • {current.label}</Breadcrumb></span>
         </div>
       </section>
 
@@ -3006,15 +3470,22 @@ export function AcademicProjectOnePage({ currentUser }) {
                 {savingType === activeSession
                   ? 'Saving...'
                   : submissions[activeSession]
-                    ? 'Update Submission'
-                    : 'Save Submission'}
+                    ? 'Update'
+                    : 'Save'}
               </button>
             </div>
 
             <div className="drive-input-row">
               <label htmlFor={`academic-submission-${activeSession}`}>{current.inputLabel}</label>
               <div className="drive-input-box">
-                <span>↗</span>
+                <span className="drive-google-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false">
+                    <path d="M21.6 12.23c0-.71-.06-1.4-.18-2.07H12v3.92h5.38a4.6 4.6 0 0 1-2 3.02v2.55h3.24c1.9-1.75 2.98-4.33 2.98-7.42Z" />
+                    <path d="M12 22c2.7 0 4.98-.9 6.64-2.35l-3.24-2.55c-.9.6-2.05.96-3.4.96-2.61 0-4.82-1.76-5.61-4.13H3.04v2.63A10 10 0 0 0 12 22Z" />
+                    <path d="M6.39 13.93A6.02 6.02 0 0 1 6.08 12c0-.67.12-1.32.31-1.93V7.44H3.04A10 10 0 0 0 2 12c0 1.61.39 3.14 1.04 4.56l3.35-2.63Z" />
+                    <path d="M12 5.94c1.47 0 2.79.5 3.83 1.5l2.87-2.87A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.96 5.44l3.35 2.63C7.18 7.7 9.39 5.94 12 5.94Z" />
+                  </svg>
+                </span>
                 <input
                   id={`academic-submission-${activeSession}`}
                   type="url"
@@ -3027,6 +3498,18 @@ export function AcademicProjectOnePage({ currentUser }) {
                     setMessage('');
                   }}
                 />
+                <a
+                  className={`drive-open-btn${links[activeSession].trim() ? '' : ' disabled'}`}
+                  href={links[activeSession].trim() || undefined}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-disabled={!links[activeSession].trim()}
+                  onClick={(event) => {
+                    if (!links[activeSession].trim()) event.preventDefault();
+                  }}
+                >
+                  Open
+                </a>
               </div>
               {submissions[activeSession]?.updated_at && (
                 <small className="academic-submission-meta">
@@ -3034,7 +3517,6 @@ export function AcademicProjectOnePage({ currentUser }) {
                 </small>
               )}
               {error && <div className="form-alert error">{error}</div>}
-              {message && <div className="form-alert success">{message}</div>}
             </div>
           </Card>
 
@@ -3078,7 +3560,7 @@ export function AcademicProjectOnePage({ currentUser }) {
                           <tr key={criterion.code}>
                             <td>{index + 1}</td>
                             <td>{criterion.label}</td>
-                            <td>{criterion.rating}</td>
+                            <td><span className="student-evaluation-value">{criterion.rating}</span></td>
                           </tr>,
                         ])}
                         <tr className="evaluation-category-row">
@@ -3087,7 +3569,7 @@ export function AcademicProjectOnePage({ currentUser }) {
                         <tr className="evaluation-overall-row">
                           <td />
                           <td><strong>Overall Result</strong></td>
-                          <td>{currentResult.overall_result}</td>
+                          <td><span className="student-evaluation-value">{currentResult.overall_result}</span></td>
                         </tr>
                       </tbody>
                     </table>
@@ -3104,6 +3586,31 @@ export function AcademicProjectOnePage({ currentUser }) {
           )}
         </div>
       </section>
+
+      {message && (
+        <div className="ranking-choice-modal-backdrop" role="presentation" onMouseDown={() => setMessage('')}>
+          <div
+            className="ranking-choice-modal ranking-feedback-modal academic-submission-success-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="academic-submission-success-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button type="button" className="ranking-choice-close" aria-label="Close" onClick={() => setMessage('')}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+            <svg className="ranking-success-icon" viewBox="0 0 160 100" fill="none" aria-hidden="true">
+              <circle cx="80" cy="50" r="38" fill="#e4f8e9" />
+              <path d="m66 50 10 10 22-22" stroke="#25bf5b" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m22 33 8 6M17 54h9m-3 22 8-6m99-31 8-6m-4 21h9m-13 16 8 6" stroke="#25bf5b" strokeWidth="4" strokeLinecap="round" />
+            </svg>
+            <h2 id="academic-submission-success-title">{message}</h2>
+            <div className="ranking-feedback-actions">
+              <button type="button" className="primary-btn" onClick={() => setMessage('')}>OK</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -3202,7 +3709,7 @@ export function TemplatePage() {
       <section className="project-browser-hero template-hero">
         <div className="project-browser-hero-inner">
           <h1>File Template</h1>
-          <span>⌂ Template • Uploaded Files</span>
+          <span><Breadcrumb>Template • Uploaded Files</Breadcrumb></span>
         </div>
       </section>
 
@@ -3210,7 +3717,6 @@ export function TemplatePage() {
         <Card className="template-list-card">
           <div className="template-list-header">
             <h2>List of Uploaded Template</h2>
-            <span>Semester 2, 2025/2026</span>
           </div>
           {error && <div className="form-alert error">{error}</div>}
           <div className="template-table-wrap">

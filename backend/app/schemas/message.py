@@ -9,6 +9,7 @@ class MessageUserOut(BaseModel):
     email: str
     role: str
     initials: str
+    profile_picture_url: str | None = None
 
 
 class ConversationCreate(BaseModel):
@@ -58,6 +59,7 @@ class ConversationOut(BaseModel):
     display_role: str
     display_email: str
     display_initials: str
+    display_profile_picture_url: str | None = None
     last_message: str
     last_message_at: datetime | None
     unread_count: int

@@ -21,6 +21,7 @@ from app.models.panel_assignment import (
     StudentProjectAllocation,
 )
 from app.models.academic_submission import AcademicProjectEvaluation, AcademicProjectSubmission
+from app.models.collaborator_tracking import ProjectCollaboratorAssignment
 
 from app.routers.auth import router as auth_router
 from app.routers.student_profile import router as student_profile_router
@@ -41,14 +42,29 @@ from app.routers.deadlines import router as deadlines_router
 from app.routers.messages import router as messages_router
 from app.routers.panels import router as panels_router
 from app.routers.academic_submissions import router as academic_submissions_router
+from app.routers.collaborator_progress import router as collaborator_progress_router
+from app.routers.collaborator_requests import router as collaborator_requests_router
+from app.services.collaborator_tracking import sync_collaborator_assignments
+from app.models.topic_review import TopicReviewGuard
+from app.routers.topic_review import router as topic_review_router
+from app.services.topic_review_schema import ensure_topic_status_schema
+from app.services.student_profile_schema import ensure_student_experience_schema, ensure_user_profile_picture_schema
+from app.routers.chatbot import router as chatbot_router
 
 settings = get_settings()
 
 Base.metadata.create_all(bind=engine)
+ensure_student_experience_schema(engine)
+ensure_user_profile_picture_schema(engine)
+ensure_topic_status_schema(engine)
 
 with SessionLocal() as db:
+    if db.get(TopicReviewGuard, 1) is None:
+        db.add(TopicReviewGuard(id=1, revision=0))
     seed_demo_users(db)
     seed_default_deadlines(db)
+    sync_collaborator_assignments(db)
+    db.commit()
 
 app = FastAPI(title=settings.app_name)
 
@@ -77,6 +93,10 @@ app.include_router(deadlines_router, prefix="/api")
 app.include_router(messages_router, prefix="/api")
 app.include_router(panels_router, prefix="/api")
 app.include_router(academic_submissions_router, prefix="/api")
+app.include_router(collaborator_progress_router, prefix="/api")
+app.include_router(collaborator_requests_router, prefix="/api")
+app.include_router(topic_review_router, prefix="/api")
+app.include_router(chatbot_router, prefix="/api")
 
 @app.get("/")
 def root():

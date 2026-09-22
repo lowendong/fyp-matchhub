@@ -33,6 +33,8 @@ SHORT_TECH_TERMS = {
     "sql",
 }
 
+NO_PROJECT_EXPERIENCE = "No prior project, internship, or research experience"
+
 
 SUITABILITY_COMPONENT_KEYS = (
     "required_skills",
@@ -184,6 +186,18 @@ def build_project_items(project) -> list[str]:
 
 def build_project_text(project) -> str:
     return clean_text(" ".join(build_project_items(project)))
+
+
+def build_experience_comparison_texts(student_profile, project) -> tuple[str, str]:
+    """Keep experience relevance separate from structured requirement matching."""
+    experience = getattr(student_profile, "project_experience", None)
+    student_text = clean_text(experience) if is_meaningful_item(experience) else ""
+    project_text = clean_text(" ".join(
+        str(value)
+        for value in [project.description, project.expected_outcome]
+        if is_meaningful_item(value)
+    ))
+    return student_text, project_text
 
 
 def has_enough_project_information(project) -> bool:
@@ -371,7 +385,7 @@ def build_component_scores(
     preferred_skill_result: dict,
     tool_result: dict,
     course_result: dict,
-    semantic_score: int,
+    semantic_score: int | None,
     final_score: int,
 ) -> dict:
     return {
@@ -400,8 +414,15 @@ def build_component_scores(
             "total_count": course_result["total_count"],
         },
         "semantic_context": {
-            "label": "Overall semantic context",
+            # Retain the response key for existing consumers; the input scope
+            # is now experience versus description and expected outcome only.
+            "label": "Project experience relevance",
             "score": semantic_score,
+            "assessed": semantic_score is not None,
+            "description": (
+                "Compares previous projects, internship tasks, or research experience "
+                "with the project description and expected outcome."
+            ),
         },
         "final_suitability": {
             "label": "Final suitability",
@@ -423,7 +444,7 @@ def empty_component_scores() -> dict:
         empty_match,
         empty_match,
         empty_match,
-        0,
+        None,
         0,
     )
 
@@ -432,7 +453,6 @@ def count_project_context_sections(project) -> int:
     return len([
         value
         for value in [
-            getattr(project, "title", None),
             getattr(project, "description", None),
             getattr(project, "expected_outcome", None),
         ]
@@ -470,7 +490,7 @@ def calculate_project_component_weights(project) -> dict[str, float]:
         evidence["semantic_context"] = context_count
 
     if not evidence:
-        return {"semantic_context": 1}
+        return {}
 
     total_evidence = sum(evidence.values())
 
@@ -483,6 +503,18 @@ def calculate_project_component_weights(project) -> dict[str, float]:
 def apply_project_component_weights(result: dict, project) -> dict:
     component_scores = result.get("component_scores") or {}
     component_weights = calculate_project_component_weights(project)
+    # Missing experience (or missing project context) is not a zero match.
+    # Redistribute its weight across the components that can be assessed.
+    component_weights = {
+        key: weight
+        for key, weight in component_weights.items()
+        if component_scores.get(key, {}).get("score") is not None
+    }
+    total_weight = sum(component_weights.values())
+    if total_weight:
+        component_weights = {
+            key: weight / total_weight for key, weight in component_weights.items()
+        }
     final_score = 0
 
     for key in SUITABILITY_COMPONENT_KEYS:
@@ -520,14 +552,13 @@ def calculate_suitability(student_profile, project) -> dict:
     student_items = build_student_items(student_profile)
     project_items = build_project_items(project)
 
-    student_text = build_student_text(student_profile)
-    project_text = build_project_text(project)
+    student_text, project_text = build_experience_comparison_texts(student_profile, project)
 
     if not has_enough_project_information(project):
         return {
             "project_id": project.id,
             "project_title": project.title,
-            "semantic_score": 0,
+            "semantic_score": None,
             "item_level_score": 0,
             "required_skill_match": {
                 "percentage": 0,
@@ -569,7 +600,17 @@ def calculate_suitability(student_profile, project) -> dict:
             ],
         }
 
-    semantic_score = calculate_semantic_similarity(student_text, project_text)
+    declared_no_experience = (
+        getattr(student_profile, "project_experience", None) == NO_PROJECT_EXPERIENCE
+    )
+    if not project_text:
+        semantic_score = None
+    elif declared_no_experience:
+        semantic_score = 0
+    elif student_text:
+        semantic_score = calculate_semantic_similarity(student_text, project_text)
+    else:
+        semantic_score = None
 
     item_level_result = calculate_item_level_matches(project_items, student_items)
 
@@ -604,16 +645,38 @@ def calculate_suitability(student_profile, project) -> dict:
 
     explanation = []
 
-    explanation.append(
-        f"Overall semantic similarity between student profile and project requirement is {semantic_score}%."
-    )
+    if declared_no_experience and semantic_score == 0:
+        explanation.append(
+            "Project experience relevance is 0% because you declared no previous projects, "
+            "internship tasks, or research experience."
+        )
+    elif semantic_score is not None:
+        explanation.append(
+            f"Project experience relevance is {semantic_score}%: compares your previous projects, "
+            "internship tasks, or research experience with the project description and expected outcome."
+        )
+    elif not student_text:
+        explanation.append(
+            "Project experience relevance is not assessed: add previous projects, internship tasks, "
+            "or research experience to your profile. This component is excluded from the final score."
+        )
+    else:
+        explanation.append(
+            "Project experience relevance is not assessed: the project needs a description or expected "
+            "outcome. This component is excluded from the final score."
+        )
 
     explanation.append(
         "Final suitability score is calculated using dynamic project-based component weights."
     )
 
-    if item_level_result["matches"]:
-        best_explanations = item_level_result["matches"][:6]
+    category_matches = [
+        match
+        for category in [required_skill_result, preferred_skill_result, tool_result, course_result]
+        for match in category["matches"]
+    ]
+    if category_matches:
+        best_explanations = category_matches[:6]
 
         for match in best_explanations:
             explanation.append(

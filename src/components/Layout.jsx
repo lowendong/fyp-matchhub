@@ -9,15 +9,17 @@ const navItems = {
     ['browse', 'Projects'],
     ['applicationPath', 'Application'],
     ['status', 'Status'],
-    ['academicProject', 'Academic Project 1'],
+    ['studentCollaborator', 'Collaborator'],
+    ['academicProject', 'Submission'],
     ['template', 'Template'],
     ['messages', 'Messages'],
   ],
   lecturer: [
     ['lecturerDashboard', 'Dashboard'],
     ['lecturerProjects', 'FYP Project'],
-    ['lecturerApplicants', 'Student Titles'],
-    ['lecturerAcademicProject', 'Academic Project 1'],
+    ['lecturerApplicants', 'Student Title'],
+    ['lecturerAcademicProject', 'Submission'],
+    ['collaboratorProposals', 'Collaboration'],
     ['template', 'Template'],
     ['messages', 'Messages'],
   ],
@@ -28,6 +30,7 @@ const navItems = {
     ['coordinatorFiles', 'Files Upload'],
     ['coordinatorAnnouncements', 'Announcements'],
     ['panelAssignment', 'Panels'],
+    ['coordinatorCollaborators', 'Collaborators'],
     ['users', 'Users'],
     ['messages', 'Messages'],
   ],
@@ -161,9 +164,9 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
       <header className="portal-topbar">
         <div className="portal-nav-inner">
           <button className="portal-brand" onClick={() => setCurrentPage(getDefaultPage(activeRole))}>
-            <div className="portal-logo">UM</div>
+            <img className="portal-logo" src="/images/um-crest.png" alt="Universiti Malaya crest" />
             <div>
-              <strong>FSKTM, Universiti Malaya</strong>
+              <strong>Universiti Malaya</strong>
               <span>FSKTM Ilmiah</span>
             </div>
           </button>
@@ -181,6 +184,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
             {menu.map(([key, label]) => {
               const isActive = currentPage === key
                 || (key === 'applicationPath' && ['applicationPath', 'ranking', 'proposal'].includes(currentPage))
+                || (key === 'status' && currentPage === 'ownProposalStatusDetail')
                 || (key === 'lecturerAcademicProject' && currentPage === 'lecturerEvaluation');
               const isMessages = key === 'messages';
               return (
@@ -209,7 +213,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
               onClick={openProfile}
               title={['student', 'lecturer', 'collaborator'].includes(activeRole) ? 'Open profile' : roleLabel}
             >
-              <Avatar name={displayName} />
+              <Avatar name={displayName} imageUrl={currentUser?.profile_picture_url} />
               <div>
                 <strong>{displayName}</strong>
                 <span>{roleLabel}</span>
@@ -230,15 +234,15 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
         <div className="content-area portal-content-area">{children}</div>
       </main>
 
-      <button
+      {activeRole === 'student' && currentPage !== 'chatbot' && <button
         type="button"
-        className={currentPage === 'chatbot' ? 'floating-chat-button active' : 'floating-chat-button'}
+        className="floating-chat-button"
         onClick={() => setCurrentPage('chatbot')}
         aria-label="Open Q&A Chatbot Agent"
         title="Q&A Chatbot Agent"
       >
         💬
-      </button>
+      </button>}
     </div>
   );
 }

@@ -25,4 +25,16 @@ class User(Base):
     reset_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     role: Mapped[UserRole] = mapped_column(Enum(UserRole), nullable=False, default=UserRole.student)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    profile_picture_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    profile_picture_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    @property
+    def profile_picture_url(self) -> str | None:
+        if not self.profile_picture_path:
+            return None
+
+        version = ""
+        if self.profile_picture_updated_at:
+            version = f"?v={int(self.profile_picture_updated_at.timestamp() * 1_000_000)}"
+        return f"/auth/users/{self.id}/profile-picture{version}"

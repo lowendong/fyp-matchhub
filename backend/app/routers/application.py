@@ -1,20 +1,25 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import os
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.application import StudentFypRanking, StudentOwnProposal
+from app.models.deadline_event import DeadlineEvent
 from app.models.fyp_title import FypTitle
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
+from app.models.topic_review import TopicClearance
 from app.routers.auth import get_current_user
 from app.schemas.application import (
+    ApprovedOwnProposalResponse,
     OwnProposalCreateRequest,
     OwnProposalResponse,
     OwnProposalReviewRequest,
@@ -23,11 +28,13 @@ from app.schemas.application import (
     RankingSubmitResponse,
 )
 from app.services.allocation_engine import generate_allocation
+from app.services.profile_completion import missing_submission_profile_fields
 from app.services.panel_allocation_engine import (
     PanelAllocationError,
     create_own_proposal_project_allocation,
     create_ranked_project_allocation,
 )
+from app.services.topic_similarity import TopicReviewError, assert_review_current, content_hash, lock_topic_registry, proposal_text, record_proposal_version, screen_topics, unavailable_snapshot
 
 OWN_PROPOSAL_STATUSES = {"Submitted", "Pending", "Under Review", "Approved", "Rejected"}
 OWN_PROPOSAL_LECTURER_LIMIT = 5
@@ -119,6 +126,15 @@ def get_student_programme_field_or_400(student_profile: StudentProfile | None) -
     return department_to_field(student_profile.programme)
 
 
+def require_complete_submission_profile(student_profile: StudentProfile | None) -> None:
+    missing = missing_submission_profile_fields(student_profile)
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail="Complete My Profile before submitting: " + ", ".join(missing) + ".",
+        )
+
+
 def get_student_profile_map(db: Session, student_ids: list[int]) -> dict[int, StudentProfile]:
     if not student_ids:
         return {}
@@ -170,6 +186,8 @@ def build_own_proposal_response(
         "lecturer_response": proposal.lecturer_response,
         "submitted_at": proposal.submitted_at,
         "reviewed_at": proposal.reviewed_at,
+        "coordinator_response": None,
+        "originality_status": "approved" if proposal.status == "Approved" else "pending",
     }
 
 
@@ -204,7 +222,9 @@ def build_ranking_response(ranking: StudentFypRanking):
 
     lecturer_name = None
     if title and title.lecturer:
-        lecturer_name = getattr(title.lecturer, "full_name", None) or getattr(title.lecturer, "email", None)
+        lecturer_name = " ".join(
+            part for part in (title.lecturer.first_name, title.lecturer.last_name) if part
+        ).strip() or title.lecturer.email
 
     return {
         "id": ranking.id,
@@ -254,16 +274,32 @@ def submit_my_rankings(
 
     ranked_title_ids = payload.ranked_title_ids
 
-    if len(ranked_title_ids) != 5:
+    if not 1 <= len(ranked_title_ids) <= 5:
         raise HTTPException(
             status_code=400,
-            detail="You must select exactly 5 FYP titles.",
+            detail="You must select between 1 and 5 FYP titles.",
         )
 
-    if len(set(ranked_title_ids)) != 5:
+    if len(set(ranked_title_ids)) != len(ranked_title_ids):
         raise HTTPException(
             status_code=400,
             detail="Duplicate FYP titles are not allowed in ranking.",
+        )
+
+    ranking_deadline = (
+        db.query(DeadlineEvent)
+        .filter(
+            DeadlineEvent.deadline_date.is_not(None),
+            DeadlineEvent.title.ilike("%ranking%"),
+        )
+        .order_by(DeadlineEvent.deadline_date.desc())
+        .first()
+    )
+    malaysia_today = datetime.now(timezone(timedelta(hours=8))).date()
+    if ranking_deadline and malaysia_today > ranking_deadline.deadline_date:
+        raise HTTPException(
+            status_code=400,
+            detail="The student ranking deadline has passed. Rankings can no longer be submitted or changed.",
         )
 
     approved_titles = (
@@ -275,7 +311,7 @@ def submit_my_rankings(
         .all()
     )
 
-    if len(approved_titles) != 5:
+    if len(approved_titles) != len(ranked_title_ids):
         raise HTTPException(
             status_code=400,
             detail="All selected FYP titles must be approved titles.",
@@ -286,6 +322,7 @@ def submit_my_rankings(
         .filter(StudentProfile.user_id == current_user.id)
         .first()
     )
+    require_complete_submission_profile(student_profile)
     student_field = get_student_programme_field_or_400(student_profile)
     lecturer_ids = [title.lecturer_user_id for title in approved_titles]
     lecturer_profiles = get_lecturer_profile_map(db, lecturer_ids)
@@ -441,6 +478,54 @@ def get_proposal_lecturers(
     return response
 
 
+@router.get("/student/own-proposals/approved", response_model=list[ApprovedOwnProposalResponse])
+def get_approved_own_proposals(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_student(current_user)
+    rows = (
+        db.query(StudentOwnProposal, User)
+        .join(User, User.id == StudentOwnProposal.lecturer_user_id)
+        .filter(StudentOwnProposal.status == "Approved")
+        .order_by(StudentOwnProposal.reviewed_at.desc(), StudentOwnProposal.id.desc())
+        .all()
+    )
+    profiles = get_lecturer_profile_map(db, [lecturer.id for _, lecturer in rows])
+    student_ids = {proposal.student_id for proposal, _ in rows}
+    students = {student.id: student for student in db.query(User).filter(User.id.in_(student_ids)).all()} if student_ids else {}
+    student_profiles = get_student_profile_map(db, list(student_ids))
+    proposal_ids = [proposal.id for proposal, _ in rows]
+    allocated_proposal_ids = {
+        allocation.own_proposal_id
+        for allocation in db.query(StudentProjectAllocation).filter(
+            StudentProjectAllocation.own_proposal_id.in_(proposal_ids),
+            StudentProjectAllocation.is_active.is_(True),
+        ).all()
+    } if proposal_ids else set()
+    response = []
+    for proposal, lecturer in rows:
+        profile = profiles.get(lecturer.id)
+        department = profile.department if profile and profile.department else "Department of Software Engineering"
+        response.append({
+            "id": proposal.id,
+            "lecturer_user_id": lecturer.id,
+            "lecturer_name": get_user_display_name(lecturer, profile),
+            "department": department,
+            "field": department_to_field(department),
+            "title": proposal.title,
+            "student_name": get_user_display_name(students.get(proposal.student_id), student_profiles.get(proposal.student_id)),
+            "allocated_count": 1 if proposal.id in allocated_proposal_ids else 0,
+            "quota": 1,
+            "area": proposal.area,
+            "collaborator": proposal.potential_collaborator,
+            "tools": proposal.tools,
+            "description": proposal.description,
+            "outcome": proposal.expected_outcome,
+        })
+    return response
+
+
 @router.get("/student/own-proposals", response_model=list[OwnProposalResponse])
 def get_my_own_proposals(
     db: Session = Depends(get_db),
@@ -485,6 +570,7 @@ def submit_my_own_proposal(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
+    lock_topic_registry(db)
 
     existing_ranking_count = (
         db.query(StudentFypRanking)
@@ -503,6 +589,7 @@ def submit_my_own_proposal(
         .filter(StudentProfile.user_id == current_user.id)
         .first()
     )
+    require_complete_submission_profile(student_profile)
     lecturer_profile = (
         db.query(LecturerProfile)
         .filter(LecturerProfile.user_id == lecturer.id)
@@ -526,7 +613,7 @@ def submit_my_own_proposal(
         .first()
     )
 
-    if existing_proposal:
+    if existing_proposal and existing_proposal.status not in {"Revision Requested", "Rejected"}:
         raise HTTPException(
             status_code=400,
             detail="You already submitted one own FYP title to this lecturer. Please choose a different lecturer.",
@@ -538,17 +625,18 @@ def submit_my_own_proposal(
         .count()
     )
 
-    if submitted_lecturer_count >= OWN_PROPOSAL_LECTURER_LIMIT:
+    if not existing_proposal and submitted_lecturer_count >= OWN_PROPOSAL_LECTURER_LIMIT:
         raise HTTPException(
             status_code=400,
             detail="You can submit own FYP proposals to at most 5 different lecturers.",
         )
 
-    existing_proposal = StudentOwnProposal(
-        student_id=current_user.id,
-        lecturer_user_id=payload.lecturer_user_id,
-    )
-    db.add(existing_proposal)
+    if not existing_proposal:
+        existing_proposal = StudentOwnProposal(
+            student_id=current_user.id,
+            lecturer_user_id=payload.lecturer_user_id,
+        )
+        db.add(existing_proposal)
 
     existing_proposal.title = payload.title.strip()
     existing_proposal.area = (payload.area or "").strip() or None
@@ -560,6 +648,7 @@ def submit_my_own_proposal(
     existing_proposal.lecturer_response = None
     existing_proposal.submitted_at = datetime.utcnow()
     existing_proposal.reviewed_at = None
+    record_proposal_version(db, "student", existing_proposal)
 
     db.commit()
     db.refresh(existing_proposal)
@@ -598,16 +687,27 @@ def get_lecturer_own_proposals(
         .first()
     )
 
-    return [
-        build_own_proposal_response(
-            proposal,
-            students.get(proposal.student_id),
-            current_user,
-            student_profiles.get(proposal.student_id),
-            lecturer_profile,
-        )
-        for proposal in proposals
-    ]
+    lock_topic_registry(db)
+    try:
+        snapshot = screen_topics(db, "student", current_user.id)
+        db.commit()
+    except TopicReviewError as exc:
+        db.rollback()
+        snapshot = unavailable_snapshot(db, "student", current_user.id, exc)
+    by_key = {t["key"]: t for t in snapshot["topics"]}
+    result = []
+    for proposal in proposals:
+        item = build_own_proposal_response(proposal, students.get(proposal.student_id), current_user,
+                                           student_profiles.get(proposal.student_id), lecturer_profile)
+        review = by_key.get(f"student:{proposal.id}")
+        item["similarity_review"] = {"screening_available": snapshot["screening_available"],
+                                     "screening_error": snapshot["screening_error"], "threshold": snapshot["threshold"],
+                                     "matches": review["matches"] if review else [],
+                                     "content_hash": review["content_hash"] if review else None,
+                                     "review_token": review["review_token"] if review else None}
+        result.append(item)
+    return result
+
 
 
 @router.patch("/lecturer/own-proposals/{proposal_id}", response_model=OwnProposalResponse)
@@ -618,6 +718,7 @@ def review_own_proposal(
     current_user: User = Depends(get_current_user),
 ):
     ensure_lecturer(current_user)
+    lock_topic_registry(db)
 
     status_value = payload.status.strip()
     if status_value not in OWN_PROPOSAL_STATUSES:
@@ -649,6 +750,12 @@ def review_own_proposal(
             detail="This proposal is already the student's confirmed FYP project and cannot be unapproved.",
         )
 
+    if status_value == "Approved" and not confirmed_allocation:
+        try:
+            assert_review_current(db, f"student:{proposal.id}", payload.content_hash, payload.review_token, "student", current_user.id)
+        except TopicReviewError as exc:
+            db.rollback()
+            raise HTTPException(409, str(exc)) from exc
     proposal.status = status_value
     proposal.lecturer_response = (payload.lecturer_response or "").strip() or None
     proposal.reviewed_at = datetime.utcnow()
@@ -669,6 +776,11 @@ def review_own_proposal(
                     "This student already has another approved own-title proposal."
                 )
             create_own_proposal_project_allocation(db, proposal)
+        if not confirmed_allocation:
+            db.add(TopicClearance(topic_key=f"student:{proposal.id}",
+                                  content_hash=content_hash(proposal_text(proposal.title, proposal.description, proposal.expected_outcome)),
+                                  decision="approved" if status_value == "Approved" else "rejected" if status_value == "Rejected" else "revision",
+                                  reason=proposal.lecturer_response or f"{status_value} by supervising lecturer.", reviewer_user_id=current_user.id))
         db.commit()
     except PanelAllocationError as exc:
         db.rollback()
@@ -740,6 +852,7 @@ def get_lecturer_title_applicants(
             sp.technical_skills,
             sp.tools_proficiency,
             sp.completed_courses,
+            sp.project_experience,
             sp.ai_summary,
 
             GROUP_CONCAT(DISTINCT CONCAT(sd.id, '::', sd.original_filename) SEPARATOR '||') AS uploaded_documents
@@ -767,6 +880,7 @@ def get_lecturer_title_applicants(
             sp.technical_skills,
             sp.tools_proficiency,
             sp.completed_courses,
+            sp.project_experience,
             sp.ai_summary
 
         ORDER BY r.rank_position ASC, r.submitted_at ASC
@@ -934,13 +1048,12 @@ def approve_ranked_title_student(
         "source_type": allocation.source_type,
     }
 
-@router.get("/lecturer/titles/{title_id}/applicants/{student_id}/documents/{document_id}/view")
-def view_applicant_document(
+def get_authorized_applicant_document(
     title_id: int,
     student_id: int,
     document_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session,
+    current_user: User,
 ):
     if get_role_value(current_user) != "lecturer":
         raise HTTPException(status_code=403, detail="Only lecturer can view applicant documents.")
@@ -995,8 +1108,74 @@ def view_applicant_document(
     if not os.path.exists(document["file_path"]):
         raise HTTPException(status_code=404, detail="Document file missing from server.")
 
+    return document
+
+
+@router.get("/lecturer/titles/{title_id}/applicants/{student_id}/documents/{document_id}/view")
+def view_applicant_document(
+    title_id: int,
+    student_id: int,
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    document = get_authorized_applicant_document(
+        title_id, student_id, document_id, db, current_user
+    )
+
     return FileResponse(
         path=document["file_path"],
         filename=document["original_filename"],
         media_type=document["content_type"] or "application/octet-stream",
+    )
+
+
+@router.get("/lecturer/titles/{title_id}/applicants/{student_id}/documents/{document_id}/thumbnail")
+def preview_applicant_document(
+    title_id: int,
+    student_id: int,
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    document = get_authorized_applicant_document(
+        title_id, student_id, document_id, db, current_user
+    )
+    file_path = document["file_path"]
+    extension = os.path.splitext(document["original_filename"])[1].lower()
+
+    try:
+        if extension == ".pdf":
+            import pymupdf
+
+            with pymupdf.open(file_path) as pdf:
+                if not pdf.page_count:
+                    raise ValueError("PDF has no pages")
+                page = pdf[0]
+                scale = min(
+                    1.5,
+                    260 / max(page.rect.width, 1),
+                    360 / max(page.rect.height, 1),
+                )
+                thumbnail = page.get_pixmap(
+                    matrix=pymupdf.Matrix(scale, scale), alpha=False
+                ).tobytes("png")
+        elif extension in {".png", ".jpg", ".jpeg"}:
+            with Image.open(file_path) as source:
+                source.thumbnail((260, 360))
+                preview = source.convert("RGB")
+                buffer = BytesIO()
+                preview.save(buffer, format="PNG")
+                thumbnail = buffer.getvalue()
+        else:
+            raise HTTPException(status_code=415, detail="No image preview for this file type.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Could not preview this document.") from exc
+
+    return Response(
+        content=thumbnail,
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store"},
     )

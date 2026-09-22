@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
-from difflib import SequenceMatcher
 from app.models.lecturer_profile import LecturerProfile
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models.application import StudentFypRanking
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.user import User
+from app.models.student_profile import StudentProfile
+from app.models.panel_assignment import StudentProjectAllocation
 from app.routers.auth import get_current_user
 from app.schemas.fyp_title import (
     FypTitleCreate,
@@ -15,6 +18,8 @@ from app.schemas.fyp_title import (
     FypTitleUpdate,
     RejectTitleRequest,
 )
+from app.services.topic_similarity import lock_topic_registry, record_proposal_version
+from app.routers.topic_review import ProposalDecision, review_proposal
 
 router = APIRouter(prefix="/fyp-titles", tags=["FYP Titles"])
 
@@ -56,30 +61,6 @@ def to_title_out(title: FypTitle) -> FypTitleOut:
     return data
 
 
-def calculate_similarity(new_title: str, existing_titles: list[FypTitle]) -> tuple[int, str]:
-    highest_score = 0
-
-    for existing in existing_titles:
-        score = int(
-            SequenceMatcher(
-                None,
-                new_title.lower().strip(),
-                existing.title.lower().strip(),
-            ).ratio() * 100
-        )
-
-        if score > highest_score:
-            highest_score = score
-
-    if highest_score >= 70:
-        risk = "High"
-    elif highest_score >= 40:
-        risk = "Medium"
-    else:
-        risk = "Low"
-
-    return highest_score, risk
-
 def build_fyp_title_response(title, db: Session):
     lecturer = db.query(User).filter(User.id == title.lecturer_user_id).first()
 
@@ -113,7 +94,7 @@ def build_fyp_title_response(title, db: Session):
         "description": title.description,
         "expected_outcome": title.expected_outcome,
 
-        "quota": title.quota,
+        "quota": getattr(title, "quota", 1) or 1,
         "allocated_count": getattr(title, "allocated_count", 0),
 
         "similarity_score": getattr(title, "similarity_score", 0),
@@ -128,6 +109,43 @@ def build_fyp_title_response(title, db: Session):
     }
 
 
+def get_ranked_title_directory_metadata(titles: list[FypTitle], db: Session):
+    """Return live applicant totals and active assignee names for each title."""
+    title_ids = [title.id for title in titles]
+    if not title_ids:
+        return {}, {}
+
+    applicant_counts = dict(
+        db.query(
+            StudentFypRanking.fyp_title_id,
+            func.count(StudentFypRanking.id),
+        )
+        .filter(StudentFypRanking.fyp_title_id.in_(title_ids))
+        .group_by(StudentFypRanking.fyp_title_id)
+        .all()
+    )
+
+    student_names = {}
+    allocations = (
+        db.query(StudentProjectAllocation.fyp_title_id, User, StudentProfile)
+        .join(User, User.id == StudentProjectAllocation.student_user_id)
+        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+        .filter(
+            StudentProjectAllocation.fyp_title_id.in_(title_ids),
+            StudentProjectAllocation.is_active.is_(True),
+        )
+        .order_by(StudentProjectAllocation.id)
+        .all()
+    )
+    for title_id, student, profile in allocations:
+        name = (profile.full_name if profile else None) or (
+            f"{student.first_name or ''} {student.last_name or ''}".strip()
+        )
+        student_names.setdefault(title_id, []).append(name or "Student")
+
+    return applicant_counts, student_names
+
+
 @router.post("/lecturer", response_model=FypTitleOut)
 def create_fyp_title(
     payload: FypTitleCreate,
@@ -135,9 +153,7 @@ def create_fyp_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
-
-    existing_titles = db.query(FypTitle).filter(FypTitle.id.isnot(None)).all()
-    similarity_score, duplicate_risk = calculate_similarity(payload.title, existing_titles)
+    lock_topic_registry(db)
 
     status_value = FypTitleStatus.pending if payload.submit else FypTitleStatus.draft
 
@@ -153,12 +169,14 @@ def create_fyp_title(
         expected_outcome=payload.expected_outcome,
         quota=payload.quota,
         status=status_value,
-        similarity_score=similarity_score,
-        duplicate_risk=duplicate_risk,
+        similarity_score=0,
+        duplicate_risk="Not screened",
         submitted_at=datetime.now(timezone.utc) if payload.submit else None,
     )
 
     db.add(fyp_title)
+    if payload.submit:
+        record_proposal_version(db, "lecturer", fyp_title)
     db.commit()
     db.refresh(fyp_title)
 
@@ -179,7 +197,17 @@ def get_my_lecturer_titles(
         .all()
     )
 
-    return [build_fyp_title_response(title, db) for title in titles]
+    applicant_counts, student_names = get_ranked_title_directory_metadata(titles, db)
+
+    responses = []
+    for title in titles:
+        response = build_fyp_title_response(title, db)
+        assigned_names = student_names.get(title.id, [])
+        response["applicant_count"] = applicant_counts.get(title.id, 0)
+        response["student_names"] = assigned_names
+        response["allocated_count"] = len(assigned_names)
+        responses.append(response)
+    return responses
 
 
 @router.put("/lecturer/{title_id}", response_model=FypTitleOut)
@@ -190,6 +218,7 @@ def update_my_lecturer_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    lock_topic_registry(db)
 
     fyp_title = (
         db.query(FypTitle)
@@ -203,10 +232,10 @@ def update_my_lecturer_title(
     if not fyp_title:
         raise HTTPException(status_code=404, detail="FYP title not found.")
 
-    if fyp_title.status == FypTitleStatus.approved:
+    if fyp_title.status != FypTitleStatus.draft:
         raise HTTPException(
             status_code=400,
-            detail="Approved title cannot be edited.",
+            detail="A submitted title cannot be edited.",
         )
 
     update_data = payload.model_dump(exclude_unset=True)
@@ -217,19 +246,14 @@ def update_my_lecturer_title(
         setattr(fyp_title, field, value)
 
     if submit:
-        existing_titles = (
-            db.query(FypTitle)
-            .filter(FypTitle.id != fyp_title.id)
-            .all()
-        )
-
-        similarity_score, duplicate_risk = calculate_similarity(fyp_title.title, existing_titles)
-
         fyp_title.status = FypTitleStatus.pending
-        fyp_title.similarity_score = similarity_score
-        fyp_title.duplicate_risk = duplicate_risk
+        fyp_title.similarity_score = 0
+        fyp_title.duplicate_risk = "Not screened"
         fyp_title.submitted_at = datetime.now(timezone.utc)
         fyp_title.rejection_reason = None
+
+    if fyp_title.submitted_at:
+        record_proposal_version(db, "lecturer", fyp_title)
 
     db.commit()
     db.refresh(fyp_title)
@@ -243,6 +267,7 @@ def delete_my_lecturer_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    lock_topic_registry(db)
 
     fyp_title = (
         db.query(FypTitle)
@@ -279,7 +304,7 @@ def get_submitted_titles_for_review(
     titles = (
         db.query(FypTitle)
         .filter(FypTitle.status == FypTitleStatus.pending)
-        .order_by(FypTitle.submitted_at.desc())
+        .order_by(FypTitle.submitted_at.asc(), FypTitle.id.asc())
         .all()
     )
 
@@ -289,10 +314,12 @@ def get_submitted_titles_for_review(
 @router.post("/coordinator/{title_id}/approve", response_model=FypTitleOut)
 def approve_fyp_title(
     title_id: int,
+    review: ProposalDecision | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     require_coordinator(current_user)
+    lock_topic_registry(db)
 
     fyp_title = db.query(FypTitle).filter(FypTitle.id == title_id).first()
 
@@ -305,13 +332,11 @@ def approve_fyp_title(
             detail="Only pending titles can be approved.",
         )
 
-    fyp_title.status = FypTitleStatus.approved
-    fyp_title.reviewed_at = datetime.now(timezone.utc)
-    fyp_title.rejection_reason = None
-
-    db.commit()
+    # Route legacy approval calls through the same stale-review protection.
+    if review is None:
+        raise HTTPException(409, "Open Title Review and refresh similarity matches before approving.")
+    review_proposal(f"lecturer:{title_id}", review.model_copy(update={"decision": "approved"}), current_user, db)
     db.refresh(fyp_title)
-
     return to_title_out(fyp_title)
 
 
@@ -323,6 +348,7 @@ def reject_fyp_title(
     db: Session = Depends(get_db),
 ):
     require_coordinator(current_user)
+    lock_topic_registry(db)
 
     fyp_title = db.query(FypTitle).filter(FypTitle.id == title_id).first()
 
@@ -359,4 +385,26 @@ def get_approved_titles_for_students(
         .all()
     )
 
-    return [build_fyp_title_response(title, db) for title in titles]
+    student_names = {}
+    if titles:
+        allocations = (
+            db.query(StudentProjectAllocation.fyp_title_id, User, StudentProfile)
+            .join(User, User.id == StudentProjectAllocation.student_user_id)
+            .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+            .filter(
+                StudentProjectAllocation.fyp_title_id.in_([title.id for title in titles]),
+                StudentProjectAllocation.is_active.is_(True),
+            )
+            .order_by(StudentProjectAllocation.id)
+            .all()
+        )
+        for title_id, student, profile in allocations:
+            name = (profile.full_name if profile else None) or f"{student.first_name or ''} {student.last_name or ''}".strip()
+            student_names.setdefault(title_id, []).append(name or "Student")
+
+    responses = []
+    for title in titles:
+        response = build_fyp_title_response(title, db)
+        response["student_names"] = student_names.get(title.id, [])
+        responses.append(response)
+    return responses

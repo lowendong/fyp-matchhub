@@ -79,6 +79,7 @@ def user_out(user: User) -> MessageUserOut:
         email=user.email,
         role=role_label(user),
         initials=initials(user),
+        profile_picture_url=user.profile_picture_url,
     )
 
 
@@ -168,12 +169,14 @@ def build_conversation_out(db: Session, conversation: Conversation, current_user
         display_role = f"{len(participant_users)} participants"
         display_email = ""
         display_initials = "".join(part[0] for part in display_name.split()[:2]).upper() or "GC"
+        display_profile_picture_url = None
     else:
         other_user = other_users[0] if other_users else current_user
         display_name = full_name(other_user)
         display_role = role_label(other_user)
         display_email = other_user.email
         display_initials = initials(other_user)
+        display_profile_picture_url = other_user.profile_picture_url
 
     last_text = ""
     if last_message:
@@ -207,6 +210,7 @@ def build_conversation_out(db: Session, conversation: Conversation, current_user
         display_role=display_role,
         display_email=display_email,
         display_initials=display_initials,
+        display_profile_picture_url=display_profile_picture_url,
         last_message=last_text,
         last_message_at=last_message.created_at if last_message else None,
         unread_count=unread_count,

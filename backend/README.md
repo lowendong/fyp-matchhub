@@ -2,6 +2,10 @@
 
 This backend powers the FYP system with FastAPI, MySQL, and JWT authentication.
 
+The student Q&A chatbot backend and free-tier Gemini setup are documented in [CHATBOT.md](CHATBOT.md).
+
+The coordinator and lecturer topic similarity workflows is documented in [TOPIC_REVIEW.md](TOPIC_REVIEW.md).
+
 ## 1. Open backend folder
 ```bash
 cd backend

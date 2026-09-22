@@ -1,6 +1,6 @@
 export const roles = [
   { id: 'student', label: 'Student' },
-  { id: 'lecturer', label: 'Lecturer / Supervisor' },
+  { id: 'lecturer', label: 'Supervisor' },
   { id: 'coordinator', label: 'FYP Coordinator' },
   { id: 'collaborator', label: 'Collaborator' },
   { id: 'admin', label: 'System Administrator' },

@@ -1,10 +1,16 @@
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.lecturer_profile import LecturerProfile
 from app.models.student_profile import StudentProfile
 from app.models.user import User
+from app.models.user import UserRole
+from app.services.collaborator_tracking import link_approved_projects, approved_requests
+from app.services.collaborator_verification import issue_code, verify_registration
 from app.schemas.auth import (
     MessageResponse,
     PasswordResetConfirm,
@@ -75,6 +81,24 @@ def get_user_by_email(db: Session, email: str) -> User | None:
     return db.query(User).filter(User.email == email.lower()).first()
 
 
+@router.get("/users/{user_id}/profile-picture", include_in_schema=False)
+def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+    if not user or not user.profile_picture_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
+
+    file_path = Path(user.profile_picture_path)
+    if not file_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
+
+    media_type = "image/png" if file_path.suffix.lower() == ".png" else "image/jpeg"
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     db: Session = Depends(get_db),
@@ -103,6 +127,11 @@ def register(payload: UserCreate, db: Session = Depends(get_db)):
     if existing_user:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already exists")
 
+    if payload.role == UserRole.collaborator:
+        verify_registration(db, payload.email, payload.verification_code)
+    elif approved_requests(db, payload.email).first():
+        raise HTTPException(403, 'Use Collaborator registration and verify this approved email.')
+
     user = User(
         first_name=payload.first_name.strip(),
         last_name=payload.last_name.strip(),
@@ -111,6 +140,9 @@ def register(payload: UserCreate, db: Session = Depends(get_db)):
         role=payload.role,
     )
     db.add(user)
+    db.flush()
+    if user.role == UserRole.collaborator:
+        link_approved_projects(db, user)
     db.commit()
     db.refresh(user)
 
@@ -121,8 +153,12 @@ def register(payload: UserCreate, db: Session = Depends(get_db)):
 @router.post("/login", response_model=TokenResponse)
 def login(payload: UserLogin, db: Session = Depends(get_db)):
     user = get_user_by_email(db, payload.email)
-    if user is None or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if user is None:
+        detail = "Invalid email or password" if not payload.password.strip() else "Invalid email"
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password")
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated")
@@ -139,6 +175,11 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
 
     access_token = create_access_token(user.email, {"role": user.role.value, "user_id": user.id})
     return TokenResponse(access_token=access_token, user=UserOut.model_validate(user))
+
+
+@router.post("/collaborator-registration-code")
+def collaborator_registration_code(payload: PasswordResetRequest, db: Session = Depends(get_db)):
+    return issue_code(db, payload.email)
 
 
 @router.get("/me", response_model=UserOut)

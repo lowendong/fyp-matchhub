@@ -71,17 +71,30 @@ function EyeOffIcon() {
   );
 }
 
+function AuthFieldIcon({ kind }) {
+  return (
+    <svg className="auth-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {kind === 'person' && <><circle cx="12" cy="7" r="3" /><path d="M5 21v-3a7 7 0 0 1 14 0v3Z" /></>}
+      {kind === 'code' && <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 10h2m-2 4h2m3-4h2m-2 4h2m3-4h0m0 4h0" /></>}
+      {kind === 'email' && <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 6 9 7 9-7" /></>}
+      {kind === 'password' && <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>}
+      {kind === 'role' && <><circle cx="9" cy="7" r="3" /><path d="M3 21v-3a6 6 0 0 1 12 0v3M17 4a3 3 0 0 1 0 6M18 15a5 5 0 0 1 3 4v2" /></>}
+    </svg>
+  );
+}
 function PasswordInput({
   value,
   onChange,
   placeholder,
   minLength,
   required = true,
+  leadingIcon = false,
 }) {
   const [isVisible, setIsVisible] = useState(false);
 
   return (
-    <div className="password-input-wrapper">
+    <div className={`password-input-wrapper${leadingIcon ? ' auth-icon-control' : ''}`}>
+      {leadingIcon && <AuthFieldIcon kind="password" />}
       <input
         type={isVisible ? 'text' : 'password'}
         placeholder={placeholder}
@@ -108,6 +121,18 @@ export default function AuthPages({ onAuthSuccess }) {
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [collaboratorCode, setCollaboratorCode] = useState('');
+  const [sendingCode, setSendingCode] = useState(false);
+
+  async function sendCollaboratorCode() {
+    clearStatus();
+    setSendingCode(true);
+    try {
+      const result = await authApi.requestCollaboratorCode(signupForm.email.trim());
+      setMessage(result.message);
+    } catch (err) { setError(err.message); }
+    finally { setSendingCode(false); }
+  }
 
   const [loginForm, setLoginForm] = useState({
     email: '',
@@ -144,6 +169,7 @@ export default function AuthPages({ onAuthSuccess }) {
   }
 
   function updateSignupField(field, value) {
+    if (field === 'email' || field === 'role') setCollaboratorCode('');
     setSignupForm((current) => ({ ...current, [field]: value }));
   }
 
@@ -181,13 +207,12 @@ function getStrongPasswordMessage() {
   event.preventDefault();
   clearStatus();
 
-  if (!loginForm.email.trim() || !loginForm.password.trim()) {
-    setError('Please fill in your email and password.');
-    return;
-  }
-
-  if (!isValidEmail(loginForm.email)) {
-    setError('Please enter a valid email address.');
+  const invalidEmail = !isValidEmail(loginForm.email.trim());
+  const invalidPassword = !loginForm.password.trim();
+  if (invalidEmail || invalidPassword) {
+    setError(invalidEmail && invalidPassword
+      ? 'Invalid email or password'
+      : invalidEmail ? 'Invalid email' : 'Invalid password');
     return;
   }
 
@@ -258,6 +283,7 @@ function getStrongPasswordMessage() {
       email: signupForm.email,
       password: signupForm.password,
       role: signupForm.role,
+      verification_code: signupForm.role === 'collaborator' ? collaboratorCode : undefined,
     });
 
     setMessage('Account created successfully. Please log in with your email, password, and selected role.');
@@ -372,32 +398,32 @@ if (!isStrongPassword(resetForm.newPassword)) {
 }
 
   return (
-    <div className="auth-page simple-auth-page">
+    <div className={`auth-page simple-auth-page${mode === 'login' ? ' auth-login-page' : ''}`}>
       <section className="auth-visual simple-auth-visual">
         <div className="institution-brand">
-          <div className="um-mark">UM</div>
+          <img className="um-mark" src="/images/um-crest.png" alt="Universiti Malaya crest" width="62" height="74" />
           <div>
             <strong>Universiti Malaya</strong>
-            <span>Faculty of Computer Science and Information Technology</span>
+            <span>Faculty of Computer Science & Information Technology</span>
           </div>
         </div>
 
         <div className="simple-auth-copy">
           <h1>FSKTM Ilmiah</h1>
-          <p>
-            Manage FYP title selection, student preferences, proposal review, and allocation
-            progress in one organized academic platform.
-          </p>
+        
         </div>
 
         <div className="auth-keywords">
-          <span>Title Selection</span>
-          <span>Preference Ranking</span>
-          <span>Allocation Review</span>
+          <span>FYP Title Management</span>
+          <span>Progress Tracking</span>
+          <span>Academic Collaboration</span>
         </div>
+
+       
       </section>
 
       <section className="auth-card simple-auth-card">
+        <div className="auth-content-box">
         <div className="auth-tabs">
           <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); clearStatus(); }}>Login</button>
           <button type="button" className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); clearStatus(); }}>Sign Up</button>
@@ -409,23 +435,23 @@ if (!isStrongPassword(resetForm.newPassword)) {
 
         {mode === 'login' && (
           <form className="form-stack" onSubmit={handleLogin}noValidate>
-            <div>
-           
-             
-            </div>
+            
 
             <Field label="Email address">
-              <input
+              <div className="auth-icon-control">
+                <AuthFieldIcon kind="email" />
+                <input
                 type="email"
-                placeholder="name@um.edu.my"
+                placeholder="name@siswa.um.edu.my"
                 value={loginForm.email}
                 onChange={(event) => updateLoginField('email', event.target.value)}
                 required
               />
+              </div>
             </Field>
 
             <Field label="Password">
-             <PasswordInput
+             <PasswordInput leadingIcon
                placeholder="Enter your password"
                value={loginForm.password}
                onChange={(event) => updateLoginField('password', event.target.value)}
@@ -433,7 +459,9 @@ if (!isStrongPassword(resetForm.newPassword)) {
             </Field>
 
             <Field label="Role">
-             <select
+             <div className="auth-icon-control">
+              <AuthFieldIcon kind="role" />
+              <select
               value={loginForm.role}
               onChange={(event) => {
                updateLoginField('role', event.target.value);
@@ -443,54 +471,69 @@ if (!isStrongPassword(resetForm.newPassword)) {
                <option key={role.value} value={role.value}>{role.label}</option>
               ))}
              </select>
+             </div>
             </Field>
 
             <button type="submit" className="primary-btn full" disabled={isLoading}>
-              {isLoading ? 'Signing in...' : 'Sign in'}
+              {isLoading ? 'Signing in...' : 'Login'}
             </button>
 
             
+                      <div className="auth-signup-prompt">
+              <p>New to FSKTM Ilmiah?</p>
+              <button type="button" onClick={() => { setMode('signup'); clearStatus(); }}>Create an account</button>
+            </div>
           </form>
         )}
 
         {mode === 'signup' && (
           <form className="form-stack" onSubmit={handleRegister}noValidate>
-            <div>
-              
-              
-            </div>
+            <div></div>
+            
 
             <div className="form-grid compact-form-grid">
               <Field label="First name">
-                <input
+                <div className="auth-icon-control">
+<AuthFieldIcon kind="person" />
+<input
                   placeholder="First name"
                   value={signupForm.firstName}
                   onChange={(event) => updateSignupField('firstName', event.target.value)}
                   required
                 />
+</div>
               </Field>
               <Field label="Last name">
-                <input
+                <div className="auth-icon-control">
+<AuthFieldIcon kind="person" />
+<input
                   placeholder="Last name"
                   value={signupForm.lastName}
                   onChange={(event) => updateSignupField('lastName', event.target.value)}
                   required
                 />
+</div>
               </Field>
             </div>
 
-            <Field label="UM email">
-              <input
+            <Field label="Email">
+              <div className="auth-icon-control">
+<AuthFieldIcon kind="email" />
+<input
                 type="email"
                 placeholder="name@siswa.um.edu.my"
                 value={signupForm.email}
+                autoComplete="email"
                 onChange={(event) => updateSignupField('email', event.target.value)}
                 required
               />
+</div>
             </Field>
 
             <Field label="Role">
-              <select
+              <div className="auth-icon-control">
+<AuthFieldIcon kind="role" />
+<select
                 value={signupForm.role}
                 onChange={(event) => updateSignupField('role', event.target.value)}
               >
@@ -498,10 +541,24 @@ if (!isStrongPassword(resetForm.newPassword)) {
                   <option key={role.value} value={role.value}>{role.label}</option>
                 ))}
               </select>
+</div>
             </Field>
 
+            {signupForm.role === 'collaborator' && (
+              <Field label="Email verification code">
+                <small>Use the email approved by the FYP coordinator. Existing account holders should sign in with their current role.</small>
+                <button type="button" className="secondary-btn" disabled={sendingCode || isLoading || !isValidEmail(signupForm.email)} onClick={sendCollaboratorCode}>
+                  {sendingCode ? 'Sending…' : 'Send verification code'}
+                </button>
+                <div className="auth-icon-control">
+<AuthFieldIcon kind="code" />
+<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={collaboratorCode} onChange={e => setCollaboratorCode(e.target.value.replace(/\D/g, ''))} required />
+</div>
+              </Field>
+            )}
+
             <Field label="Password">
-              <PasswordInput
+              <PasswordInput leadingIcon
                  placeholder="Example: Student123!"
                  value={signupForm.password}
                  onChange={(event) => updateSignupField('password', event.target.value)}
@@ -510,7 +567,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
             </Field>
 
             <Field label="Confirm password">
-              <PasswordInput
+              <PasswordInput leadingIcon
                  placeholder="Confirm password"
                  value={signupForm.confirmPassword}
                  onChange={(event) => updateSignupField('confirmPassword', event.target.value)}
@@ -520,7 +577,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
               )}
             </Field>
 
-            <button type="submit" className="primary-btn full" disabled={passwordsDoNotMatch || isLoading}>
+            <button type="submit" className="primary-btn full" disabled={passwordsDoNotMatch || isLoading || sendingCode || (signupForm.role === 'collaborator' && collaboratorCode.length !== 6)}>
               {isLoading ? 'Creating account...' : 'Create account'}
             </button>
           </form>
@@ -528,18 +585,20 @@ if (!isStrongPassword(resetForm.newPassword)) {
 
         {mode === 'reset' && resetStep === 'email' && (
   <form className="form-stack" onSubmit={handlePasswordResetRequest}noValidate>
-    <div>
+            <div></div>
     
-    </div>
 
     <Field label="Registered email">
-      <input
+      <div className="auth-icon-control">
+<AuthFieldIcon kind="email" />
+<input
         type="email"
-        placeholder="name@um.edu.my"
+        placeholder="name@siswa.um.edu.my"
         value={resetForm.email}
         onChange={(event) => updateResetField('email', event.target.value)}
         required
       />
+</div>
     </Field>
 
     <button type="submit" className="primary-btn full" disabled={isLoading}>
@@ -556,20 +615,25 @@ if (!isStrongPassword(resetForm.newPassword)) {
   <form className="form-stack" onSubmit={handlePasswordResetConfirm}noValidate>
     <div>
       <h2>Enter verification code</h2>
-      <p>Key in the 6-digit code sent to your email, then create a new password.</p>
+      
     </div>
 
     <Field label="Email">
-      <input
+      <div className="auth-icon-control">
+<AuthFieldIcon kind="email" />
+<input
         type="email"
         value={resetForm.email}
         onChange={(event) => updateResetField('email', event.target.value)}
         required
       />
+</div>
     </Field>
 
     <Field label="6-digit verification code">
-      <input
+      <div className="auth-icon-control">
+<AuthFieldIcon kind="code" />
+<input
         type="text"
         placeholder="Example: 123456"
         value={resetForm.code}
@@ -577,10 +641,11 @@ if (!isStrongPassword(resetForm.newPassword)) {
         maxLength={6}
         required
       />
+</div>
     </Field>
 
     <Field label="New password">
-      <PasswordInput
+      <PasswordInput leadingIcon
          placeholder="Enter new password"
          value={resetForm.newPassword}
          onChange={(event) => updateResetField('newPassword', event.target.value)}
@@ -589,7 +654,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
     </Field>
 
     <Field label="Confirm new password">
-      <PasswordInput
+      <PasswordInput leadingIcon
         placeholder="Confirm new password"
         value={resetForm.confirmNewPassword}
         onChange={(event) => updateResetField('confirmNewPassword', event.target.value)}
@@ -606,6 +671,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
     </button>
   </form>
 )}
+        </div>
 
       </section>
     </div>

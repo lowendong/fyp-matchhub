@@ -1,245 +1,154 @@
-import { useState } from 'react';
-import { proposals } from '../data/mockData.js';
-import { Avatar, Card, Field, PageHeader, SectionTitle, Table } from '../components/UI.jsx';
+import { useEffect, useState } from 'react';
+import { Breadcrumb, Card, Field, PageHeader, SectionTitle } from '../components/UI.jsx';
+import { collaboratorProgressApi } from '../services/api.js';
 
-const collaboratorSubmissions = [
-  {
-    id: 'SUB-01',
-    proposalId: 'PROP-01',
-    student: 'Low En Dong',
-    matric: '23052865',
-    programme: 'Bachelor of Computer Science (Software Engineering)',
-    projectTitle: 'Smart FYP Collaboration Portal with Industry Feedback',
-    supervisor: 'Dr. Asmiza Abdul Sani',
-    submittedOn: '15 Feb 2026, 10:30 AM',
-    feedback: 'The project is useful, but the collaborator responsibility and expected deliverables should be more clearly defined.',
-    files: [
-      {
-        name: 'Proposal Document (v1.0)',
-        type: 'PDF',
-        size: '1.4 MB',
-        submittedOn: '15 Feb 2026, 10:30 AM',
-        note: 'Initial proposal document with problem statement, scope, methodology, expected deliverables, and collaborator role.',
-        feedback: 'The project direction is useful. Please explain the collaborator responsibility and data access more clearly.',
-      },
-      {
-        name: 'Project Proposal Scope',
-        type: 'Text Summary',
-        size: '3 pages',
-        submittedOn: '15 Feb 2026, 10:35 AM',
-        note: 'Scope summary covering student progress tracking, feedback workflow, and viva panel visibility.',
-        feedback: 'Scope is acceptable, but the workflow between supervisor, collaborator, and viva panel should be clearer.',
-      },
-      {
-        name: 'Expected Outcome Summary',
-        type: 'Document',
-        size: '850 KB',
-        submittedOn: '15 Feb 2026, 10:40 AM',
-        note: 'Expected prototype output, evaluation plan, and final deliverables for collaborator review.',
-        feedback: 'Expected outcome is realistic. Add measurable success criteria for each deliverable.',
-      },
-    ],
-  },
-  {
-    id: 'SUB-02',
-    proposalId: 'PROP-02',
-    student: 'Nur Aina',
-    matric: '23054102',
-    programme: 'Bachelor of Computer Science (Artificial Intelligence)',
-    projectTitle: 'AI Assistant for FYP Requirement Checking',
-    supervisor: 'Dr. Nur Nasuha Binti Mohd Daud',
-    submittedOn: '14 Feb 2026, 09:15 AM',
-    feedback: 'The data source and validation method need to be explained more clearly before collaborator confirmation.',
-    files: [
-      {
-        name: 'Progress Report (v2)',
-        type: 'DOCX',
-        size: '1.1 MB',
-        submittedOn: '14 Feb 2026, 09:15 AM',
-        note: 'Progress report with AI requirement checking workflow and early prototype screenshots.',
-        feedback: 'Please explain the input data source and validation approach more clearly.',
-      },
-      {
-        name: 'Prototype Screenshot Set',
-        type: 'Image Pack',
-        size: '4 files',
-        submittedOn: '14 Feb 2026, 09:20 AM',
-        note: 'Screenshots of the proposed requirement checking interface.',
-        feedback: 'The interface is understandable, but the AI explanation section should be more specific.',
-      },
-      {
-        name: 'Evaluation Plan',
-        type: 'PDF',
-        size: '690 KB',
-        submittedOn: '14 Feb 2026, 09:28 AM',
-        note: 'Planned usability testing and validation criteria.',
-        feedback: 'Add how many testers will be involved and what task success metrics will be measured.',
-      },
-    ],
-  },
-];
-
-export function CollaboratorDashboard({ setCurrentPage }) {
-  return (
-    <div className="page-stack">
-      <PageHeader
-        eyebrow="Collaborator Workspace"
-        title="Track progress and review student submissions"
-        description="Use the progress tracking page to inspect student submissions and provide feedback."
-        action={<button className="primary-btn" onClick={() => setCurrentPage('collaboratorProposals')}>Open Progress Tracking</button>}
-      />
-      <Card>
-        <SectionTitle title="Quick access" subtitle="This dashboard is optional. Use Progress Tracking for the main collaborator workflow." />
-        <button className="primary-btn" onClick={() => setCurrentPage('collaboratorProposals')}>Go to Progress Tracking</button>
-      </Card>
-    </div>
-  );
+function formatProgressDate(value) {
+  if (!value) return 'Pending';
+  return new Intl.DateTimeFormat('en-MY', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(value));
 }
 
 export function CollaboratorProposals() {
-  const [selectedProposalId, setSelectedProposalId] = useState(null);
-  const [selectedFileName, setSelectedFileName] = useState('');
-  const selectedProposal = proposals.find((proposal) => proposal.id === selectedProposalId);
-  const selectedSubmission = collaboratorSubmissions.find((submission) => submission.proposalId === selectedProposalId) || collaboratorSubmissions[0];
-  const selectedFile = selectedSubmission.files.find((file) => file.name === selectedFileName) || selectedSubmission.files[0];
+  const [progress, setProgress] = useState({
+    summary: { total_projects: 0, in_progress: 0, completed: 0, not_started: 0 },
+    projects: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  const openProposal = (proposalId) => {
-    const submission = collaboratorSubmissions.find((item) => item.proposalId === proposalId) || collaboratorSubmissions[0];
-    setSelectedProposalId(proposalId);
-    setSelectedFileName(submission.files[0].name);
-  };
-
-  if (selectedProposal) {
-    return (
-      <div className="project-browser-page collaborator-progress-page">
-        <section className="project-browser-hero compact-project-hero">
-          <div className="project-browser-hero-inner hero-inner-with-action">
-            <div>
-              <div className="hero-title-inline">
-                <h1>Track Progress and Provide Feedback</h1>
-              </div>
-              <p>Semester 2, 2025/2026</p>
-              <span>⌂ Collaborator • Student Submission</span>
-              <div className="hero-back-row">
-                <button className="secondary-btn back-inline-btn back-only-btn" onClick={() => setSelectedProposalId(null)}>←</button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="project-browser-content collaborator-progress-content">
-          <div className="collab-feedback-grid polished-progress-grid">
-            <Card className="submission-list-panel">
-              <SectionTitle title="Student submission" />
-              <div className="submission-student-card compact-submission-card">
-                <Avatar name={selectedSubmission.student} />
-                <div>
-                  <strong>{selectedSubmission.student}</strong>
-                  <span>{selectedSubmission.matric}</span>
-                  <p>{selectedSubmission.programme}</p>
-                </div>
-              </div>
-              <div className="submission-click-list">
-                {selectedSubmission.files.map((file) => (
-                  <button
-                    type="button"
-                    key={file.name}
-                    className={selectedFile.name === file.name ? 'submission-click-row active' : 'submission-click-row'}
-                    onClick={() => setSelectedFileName(file.name)}
-                  >
-                    <div>
-                      <strong>{file.name}</strong>
-                      <span>{selectedSubmission.projectTitle}</span>
-                    </div>
-                    <small>{file.submittedOn}</small>
-                  </button>
-                ))}
-              </div>
-            </Card>
-
-            <Card className="feedback-editor-panel selected-file-feedback-panel">
-              <div className="selected-submission-header selected-file-header">
-                <div className="avatar-soft blue">{selectedSubmission.student.split(' ').map((part) => part[0]).join('').slice(0, 2)}</div>
-                <div>
-                  <strong>{selectedSubmission.student} <span>({selectedSubmission.matric})</span></strong>
-                  <p>{selectedSubmission.projectTitle}</p>
-                </div>
-                <div>
-                  <small>Submitted</small>
-                  <strong>{selectedFile.submittedOn}</strong>
-                </div>
-              </div>
-
-              <div className="file-preview-card">
-                <div>
-                  <small>Selected submission</small>
-                  <h3>{selectedFile.name}</h3>
-                  <p>{selectedFile.note}</p>
-                </div>
-                <div className="file-preview-meta">
-                  <span>{selectedFile.type}</span>
-                  <strong>{selectedFile.size}</strong>
-                  <button className="secondary-btn small">View File</button>
-                </div>
-              </div>
-
-              <Field label="Feedback for this submission">
-                <textarea rows="8" value={selectedFile.feedback} readOnly />
-              </Field>
-              <div className="sticky-actions align-right">
-                <button className="secondary-btn">Save Draft</button>
-                <button className="primary-btn">Submit Feedback</button>
-              </div>
-            </Card>
-          </div>
-
-          <Card className="recent-feedback-card">
-            <SectionTitle title="Recent feedback history" />
-            <div className="feedback-history-row">
-              <div className="avatar-dark">LE</div>
-              <div><strong>You provided feedback</strong><p>Good progress overall. Please clarify collaborator responsibilities and final deliverables.</p></div>
-              <span>10 May 2026, 2:15 PM</span>
-              <button className="secondary-btn small">View</button>
-            </div>
-            <div className="feedback-history-row">
-              <Avatar name={selectedSubmission.student} />
-              <div><strong>{selectedSubmission.student} uploaded revised submission</strong><p>{selectedFile.name}</p></div>
-              <span>08 May 2026, 11:20 AM</span>
-              <button className="secondary-btn small">View</button>
-            </div>
-          </Card>
-        </section>
-      </div>
-    );
-  }
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    collaboratorProgressApi.getMyProjects()
+      .then((data) => {
+        if (active) setProgress(data);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message || 'Unable to load project progress.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="project-browser-page collaborator-progress-page">
       <section className="project-browser-hero compact-project-hero">
         <div className="project-browser-hero-inner">
-          <h1>Track Progress and Provide Feedback</h1>
+          <h1>Project Progress</h1>
           <p>Semester 2, 2025/2026</p>
-          <span>⌂ Collaborator • Submission List</span>
+          <span><Breadcrumb>Collaborator • Progress Tracking</Breadcrumb></span>
         </div>
       </section>
 
       <section className="project-browser-content collaborator-progress-content">
-        <Card>
-          <Table
-            columns={['Proposal', 'Student', 'Supervisor', 'Action']}
-            rows={proposals}
-            renderRow={(proposal) => (
-              <tr key={proposal.id}>
-                <td>
-                  <button type="button" className="table-link-name" onClick={() => openProposal(proposal.id)}>{proposal.title}</button>
-                  <span className="table-subtext">{proposal.id}</span>
-                </td>
-                <td>{proposal.student}</td>
-                <td>{proposal.supervisor}</td>
-                <td><button className="secondary-btn small" onClick={() => openProposal(proposal.id)}>Review</button></td>
-              </tr>
-            )}
+        <div className="collaborator-progress-overview" aria-label="Project progress summary">
+          <Card className="collaborator-progress-stat">
+            <span>Related projects</span>
+            <strong>{progress.summary.total_projects}</strong>
+          </Card>
+          <Card className="collaborator-progress-stat">
+            <span>In progress</span>
+            <strong>{progress.summary.in_progress}</strong>
+          </Card>
+          <Card className="collaborator-progress-stat">
+            <span>Completed</span>
+            <strong>{progress.summary.completed}</strong>
+          </Card>
+        </div>
+
+        <Card className="collaborator-projects-card">
+          <SectionTitle
+            title="My related projects"
+            subtitle="Progress is updated automatically when a student submits a project milestone."
           />
+
+          {loading && <div className="collaborator-progress-state">Loading project progress…</div>}
+          {!loading && error && <div className="collaborator-progress-state error">{error}</div>}
+          {!loading && !error && progress.projects.length === 0 && (
+            <div className="collaborator-progress-state">
+              <strong>No related projects yet</strong>
+              <p>Projects appear here after the coordinator approves a student's request using your account email.</p>
+            </div>
+          )}
+
+          {!loading && !error && progress.projects.length > 0 && (
+            <div className="collaborator-project-list">
+              {progress.projects.map((project) => (
+                <article className="collaborator-project-progress" key={project.project_allocation_id}>
+                  <div className="collaborator-project-heading">
+                    <h3>{project.project_title}</h3>
+                    <span className={'collaborator-project-status ' + project.overall_status.toLowerCase().replace(' ', '-')}>
+                      {project.overall_status}
+                    </span>
+                  </div>
+
+                  <dl className="collaborator-project-contacts" aria-label="Project contacts">
+                    <div className="collaborator-project-contact">
+                      <dt>Student</dt>
+                      <dd>
+                        <span className="collaborator-contact-name">
+                          {project.student_name}
+                          {project.matric_number && <span className="collaborator-contact-matric"> ({project.matric_number})</span>}
+                        </span>
+                        {project.student_email ? <a href={'mailto:' + project.student_email}>{project.student_email}</a> : <span className="collaborator-contact-unavailable">Email not available</span>}
+                      </dd>
+                    </div>
+                    <div className="collaborator-project-contact">
+                      <dt>Supervisor</dt>
+                      <dd>
+                        <span className="collaborator-contact-name">{project.supervisor_name || 'Not assigned'}</span>
+                        {project.supervisor_email ? <a href={'mailto:' + project.supervisor_email}>{project.supervisor_email}</a> : <span className="collaborator-contact-unavailable">Email not available</span>}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="collaborator-progress-line">
+                    <div>
+                      <span>Submission progress</span>
+                      <strong>{project.submitted_count} of {project.total_milestones} submitted</strong>
+                    </div>
+                    <strong>{project.progress_percentage}%</strong>
+                  </div>
+                  <div
+                    className="collaborator-progress-track"
+                    role="progressbar"
+                    aria-label="Submission progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={project.progress_percentage}
+                    aria-valuetext={project.submitted_count + ' of ' + project.total_milestones + ' milestones submitted'}
+                  >
+                    <span style={{ width: project.progress_percentage + '%' }} />
+                  </div>
+
+                  <ul className="collaborator-milestone-list" aria-label="Project milestones">
+                    {project.milestones.map((milestone) => (
+                      <li className={'collaborator-milestone ' + (milestone.is_submitted ? 'submitted' : '')} key={milestone.type}>
+                        <span className="collaborator-milestone-icon" aria-hidden="true">{milestone.is_submitted ? '✓' : '○'}</span>
+                        <div>
+                          <strong>{milestone.label}</strong>
+                          <span>
+                            {milestone.is_submitted && milestone.submitted_at && <span className="sr-only">Submitted </span>}
+                            {milestone.is_submitted ? (milestone.submitted_at ? formatProgressDate(milestone.submitted_at) : 'Submitted') : 'Pending'}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
+            </div>
+          )}
         </Card>
       </section>
     </div>

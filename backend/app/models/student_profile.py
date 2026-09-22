@@ -25,6 +25,7 @@ class StudentProfile(Base):
     tools_proficiency: Mapped[str | None] = mapped_column(Text, nullable=True)
     technical_skills: Mapped[str | None] = mapped_column(Text, nullable=True)
     completed_courses: Mapped[str | None] = mapped_column(Text, nullable=True)
+    project_experience: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_text_preview: Mapped[str | None] = mapped_column(Text, nullable=True)

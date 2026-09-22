@@ -4,6 +4,7 @@ import Layout from './components/Layout.jsx';
 import AuthPages from './pages/AuthPages.jsx';
 import {
   ApplicationStatus,
+  OwnProposalStatusDetail,
   BrowseProjects,
   ProfileDocuments,
   ProposalPage,
@@ -33,8 +34,9 @@ import {
   UserAccountsPage,
 } from './pages/CoordinatorPages.jsx';
 import { CollaboratorProfile, CollaboratorProposals } from './pages/CollaboratorPages.jsx';
+import { StudentCollaboratorPage, CoordinatorCollaboratorsPage } from './pages/CollaboratorRequestPages.jsx';
 import { ChatbotPage, MessagesPage, NotFoundPage } from './pages/CommonPages.jsx';
-import { authStorage } from './services/api.js';
+import { authApi, authStorage } from './services/api.js';
 import { getDefaultPath, getPagePath, resolveAppRoute } from './routes.js';
 
 export default function App() {
@@ -51,7 +53,10 @@ export default function App() {
 
   const setCurrentPage = useCallback((page, params = {}, options = {}) => {
     const role = options.role || currentUser?.role || activeRole;
-    navigate(getPagePath(page, role, params), { replace: Boolean(options.replace) });
+    navigate(getPagePath(page, role, params), {
+      replace: Boolean(options.replace),
+      state: options.state,
+    });
   }, [activeRole, currentUser?.role, navigate]);
 
   useEffect(() => {
@@ -63,6 +68,21 @@ export default function App() {
 
     window.addEventListener('fypUserUpdated', refreshUserFromStorage);
     return () => window.removeEventListener('fypUserUpdated', refreshUserFromStorage);
+  }, []);
+
+  useEffect(() => {
+    if (!authStorage.getToken()) return;
+
+    let cancelled = false;
+    authApi.me()
+      .then((user) => {
+        if (!cancelled) authStorage.updateUser(user);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -110,6 +130,7 @@ export default function App() {
     activeRole,
     currentUser,
     routeParams,
+    proposalView: currentRoute?.proposalView || 'list',
     selectedPathway,
     confirmPathway,
     onAuthSuccess: handleAuthSuccess,
@@ -134,6 +155,8 @@ export default function App() {
         return <ProposalPage {...pageProps} />;
       case 'status':
         return <ApplicationStatus {...pageProps} />;
+      case 'ownProposalStatusDetail':
+        return <OwnProposalStatusDetail {...pageProps} />;
       case 'academicProject':
         return <AcademicProjectOnePage {...pageProps} />;
       case 'template':
@@ -171,6 +194,10 @@ export default function App() {
       case 'collaboratorDashboard':
       case 'collaboratorProposals':
         return <CollaboratorProposals {...pageProps} />;
+      case 'studentCollaborator':
+        return <StudentCollaboratorPage />;
+      case 'coordinatorCollaborators':
+        return <CoordinatorCollaboratorsPage />;
       case 'collaboratorProfile':
         return <CollaboratorProfile {...pageProps} />;
       case 'messages':

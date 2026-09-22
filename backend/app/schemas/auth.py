@@ -8,6 +8,7 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     role: UserRole = UserRole.student
+    verification_code: str | None = Field(default=None, max_length=6)
 
 
 class UserLogin(BaseModel):
@@ -23,6 +24,7 @@ class UserOut(BaseModel):
     email: EmailStr
     role: UserRole
     is_active: bool
+    profile_picture_url: str | None = None
 
     model_config = {"from_attributes": True}
 

@@ -21,6 +21,8 @@ from app.models.panel_assignment import (
 )
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
+from app.services.collaborator_tracking import ensure_collaborator_assignment_for_allocation
+from app.services.topic_similarity import TopicReviewError, assert_allocation_allowed, lock_topic_registry
 
 
 DEFAULT_MAX_PANEL_LOAD = 6
@@ -69,6 +71,7 @@ def create_ranked_project_allocation(
     fyp_title: FypTitle,
     rank_position: int,
 ) -> StudentProjectAllocation:
+    lock_topic_registry(db)
     existing = (
         db.query(StudentProjectAllocation)
         .filter(
@@ -92,8 +95,13 @@ def create_ranked_project_allocation(
         )
         .count()
     )
-    if allocated_count >= fyp_title.quota:
-        raise PanelAllocationError("This FYP title has reached its student quota.")
+    quota = max(1, min(6, int(fyp_title.quota or 1)))
+    if allocated_count >= quota:
+        raise PanelAllocationError("This project has reached its student quota.")
+    try:
+        assert_allocation_allowed(db, "lecturer", fyp_title.id)
+    except TopicReviewError as exc:
+        raise PanelAllocationError(str(exc)) from exc
 
     lecturer_profile = (
         db.query(LecturerProfile)
@@ -116,6 +124,7 @@ def create_ranked_project_allocation(
     )
     db.add(allocation)
     db.flush()
+    ensure_collaborator_assignment_for_allocation(db, allocation)
 
     fyp_title.allocated_count = allocated_count + 1
     return allocation
@@ -125,6 +134,7 @@ def create_own_proposal_project_allocation(
     db: Session,
     proposal: StudentOwnProposal,
 ) -> StudentProjectAllocation:
+    lock_topic_registry(db)
     existing = (
         db.query(StudentProjectAllocation)
         .filter(
@@ -140,6 +150,10 @@ def create_own_proposal_project_allocation(
             "This student already has a confirmed FYP project allocation."
         )
 
+    try:
+        assert_allocation_allowed(db, "student", proposal.id)
+    except TopicReviewError as exc:
+        raise PanelAllocationError(str(exc)) from exc
     allocation = StudentProjectAllocation(
         student_user_id=proposal.student_id,
         source_type="own_proposal",
@@ -154,6 +168,7 @@ def create_own_proposal_project_allocation(
     )
     db.add(allocation)
     db.flush()
+    ensure_collaborator_assignment_for_allocation(db, allocation)
     return allocation
 
 
