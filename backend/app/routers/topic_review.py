@@ -7,9 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.fyp_title import FypTitle, FypTitleStatus
+from app.models.lecturer_profile import LecturerProfile
+from app.models.panel_assignment import StudentProjectAllocation
 from app.models.topic_review import TopicClearance
 from app.models.user import User
 from app.routers.auth import get_current_user
+from app.schemas.fyp_title import FypTitleOut
 from app.services.topic_similarity import (
     TopicReviewError, assert_review_current, load_topics, lock_topic_registry,
     screen_topics, unavailable_snapshot,
@@ -32,16 +35,49 @@ class ProposalDecision(BaseModel):
     reason: str = Field(default="Approved after reviewing project scope.", max_length=4000)
 
 
+def add_review_list_details(db: Session, result: dict) -> dict:
+    approved = (
+        db.query(FypTitle, User).join(User, User.id == FypTitle.lecturer_user_id)
+        .filter(FypTitle.status == FypTitleStatus.approved)
+        .order_by(FypTitle.reviewed_at.desc(), FypTitle.id.desc()).all()
+    )
+    lecturer_ids = {topic["lecturer_user_id"] for topic in result["topics"]}
+    lecturer_ids.update(title.lecturer_user_id for title, _ in approved)
+    profiles = {
+        profile.user_id: profile for profile in db.query(LecturerProfile)
+        .filter(LecturerProfile.user_id.in_(lecturer_ids)).all()
+    }
+
+    def staff_details(user_id):
+        profile = profiles.get(user_id)
+        return {"department": profile.department if profile else None,
+                "staff_id": profile.staff_id if profile else None}
+
+    return {
+        **result,
+        "topics": [{**topic, **staff_details(topic["lecturer_user_id"])} for topic in result["topics"]],
+        "approved_topics": [{
+            "key": f"lecturer:{title.id}", "id": title.id, "source": "lecturer", "status": "approved",
+            "title": title.title, "description": title.description or "",
+            "expected_outcome": title.expected_outcome or "",
+            "lecturer_user_id": title.lecturer_user_id,
+            "lecturer_name": f"{lecturer.first_name} {lecturer.last_name}".strip(),
+            "submitted_at": title.submitted_at, "approved_at": title.reviewed_at,
+            **staff_details(title.lecturer_user_id),
+        } for title, lecturer in approved],
+    }
+
+
 @router.get("/coordinator")
 def review_dashboard(user: User = Depends(coordinator), db: Session = Depends(get_db)):
     lock_topic_registry(db)
     try:
-        result = screen_topics(db)
+        result = add_review_list_details(db, screen_topics(db))
         db.commit()
         return result
     except TopicReviewError as exc:
         db.rollback()
-        return unavailable_snapshot(db, "lecturer", None, exc)
+        return add_review_list_details(db, unavailable_snapshot(db, "lecturer", None, exc))
 
 
 @router.get("/published/{topic_key}")
@@ -56,6 +92,23 @@ def published_details(topic_key: str, user: User = Depends(get_current_user), db
         raise HTTPException(404, "Published project not found.")
     # Share project scope and supervisor, excluding another student's profile or identity.
     return {k: topic[k] for k in ("key", "title", "source", "description", "expected_outcome", "lecturer_name", "status")}
+
+
+@router.get("/coordinator/proposals/{title_id}", response_model=FypTitleOut)
+def submitted_title_details(title_id: int, user: User = Depends(coordinator), db: Session = Depends(get_db)):
+    title = db.get(FypTitle, title_id)
+    if not title or title.status == FypTitleStatus.draft:
+        raise HTTPException(404, "Submitted FYP title not found.")
+    details = FypTitleOut.model_validate(title)
+    lecturer = title.lecturer
+    details.lecturer_name = f"{lecturer.first_name or ''} {lecturer.last_name or ''}".strip() if lecturer else None
+    profile = db.query(LecturerProfile).filter(LecturerProfile.user_id == title.lecturer_user_id).first()
+    details.department = profile.department if profile else None
+    details.allocated_count = db.query(StudentProjectAllocation).filter(
+        StudentProjectAllocation.fyp_title_id == title_id,
+        StudentProjectAllocation.is_active.is_(True),
+    ).count()
+    return details
 
 
 @router.post("/coordinator/proposals/{topic_key}")

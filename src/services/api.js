@@ -92,6 +92,10 @@ function getApiErrorMessage(data) {
       return 'Please enter a valid email address.';
     }
 
+    const policyError = data.detail.find((item) => item.type === 'value_error'
+      || item.loc?.some((field) => ['activity_id', 'opens_at', 'closes_at', 'academic_period_id'].includes(field)));
+    if (policyError?.msg) return policyError.msg.replace(/^Value error, /, '');
+
     return 'Please fill in all required information.';
   }
 
@@ -127,7 +131,11 @@ async function request(path, options = {}) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(getApiErrorMessage(data));
+    const error = new Error(getApiErrorMessage(data));
+    error.status = response.status;
+    error.detail = data.detail;
+    error.issues = data.issues || data.detail?.issues || [];
+    throw error;
   }
 
   return data;
@@ -215,6 +223,7 @@ export const suitabilityApi = {
 
 export const topicReviewApi = {
   getReview() { return request('/topic-review/coordinator'); },
+  getSubmittedTitle(id) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(id)}`); },
   getPublished(key) { return request(`/topic-review/published/${encodeURIComponent(key)}`); },
   reviewProposal(key, payload) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify(payload) }); },
 };
@@ -245,6 +254,12 @@ export const applicationApi = {
 
   approveRankedTitleStudent(titleId, studentId) {
     return request(`/applications/lecturer/titles/${titleId}/allocations/${studentId}`, {
+      method: 'POST',
+    });
+  },
+
+  rejectRankedTitleStudent(titleId, studentId) {
+    return request(`/applications/lecturer/titles/${titleId}/applicants/${studentId}/reject`, {
       method: 'POST',
     });
   },
@@ -282,6 +297,14 @@ export const applicationApi = {
 
   getLecturerOwnProposals() {
     return request('/applications/lecturer/own-proposals');
+  },
+
+  viewOwnProposalDocument(proposalId, documentId) {
+    return requestFile(`/applications/lecturer/own-proposals/${proposalId}/documents/${documentId}/view`);
+  },
+
+  previewOwnProposalDocument(proposalId, documentId) {
+    return requestFile(`/applications/lecturer/own-proposals/${proposalId}/documents/${documentId}/thumbnail`);
   },
 
   reviewOwnProposal(proposalId, payload) {
@@ -358,10 +381,10 @@ export const panelApi = {
     return request('/panels/coordinator/assignments');
   },
 
-  generateAll(randomSeed = null) {
+  generateAll(randomSeed = null, mode = 'missing') {
     return request('/panels/coordinator/generate', {
       method: 'POST',
-      body: JSON.stringify(randomSeed == null ? {} : { random_seed: randomSeed }),
+      body: JSON.stringify({ mode, ...(randomSeed == null ? {} : { random_seed: randomSeed }) }),
     });
   },
 
@@ -382,8 +405,32 @@ export const panelApi = {
     });
   },
 
-  publishAll() {
-    return request('/panels/coordinator/publish', { method: 'POST' });
+  publishAll(assignmentIds = null, expectedAssignments = null) {
+    return request('/panels/coordinator/publish', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(assignmentIds == null ? {} : { assignment_ids: assignmentIds }),
+        ...(expectedAssignments == null ? {} : { expected_assignments: expectedAssignments }),
+      }),
+    });
+  },
+
+  updateLecturerSetting(lecturerUserId, settings) {
+    return request(`/panels/coordinator/lecturers/${lecturerUserId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
+    });
+  },
+
+  createConflict(conflict) {
+    return request('/panels/coordinator/conflicts', {
+      method: 'POST',
+      body: JSON.stringify(conflict),
+    });
+  },
+
+  deleteConflict(conflictId) {
+    return request(`/panels/coordinator/conflicts/${conflictId}`, { method: 'DELETE' });
   },
 
   getMine() {
@@ -438,35 +485,41 @@ export const collaboratorRequestApi = {
 };
 
 
-export const lecturerProfileApi = {
-  getMyProfile() {
-    return request('/lecturer/me/profile');
-  },
+function createStaffProfileApi(role) {
+  const profilePath = `/${role}/me/profile`;
+  return {
+    getMyProfile() {
+      return request(profilePath);
+    },
 
-  updateMyProfile(payload) {
-    return request('/lecturer/me/profile', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
-  },
+    updateMyProfile(payload) {
+      return request(profilePath, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+    },
 
-  uploadProfilePicture(file) {
-    const formData = new FormData();
-    formData.append('file', file);
+    uploadProfilePicture(file) {
+      const formData = new FormData();
+      formData.append('file', file);
 
-    return request('/lecturer/me/profile/picture', {
-      method: 'POST',
-      body: formData,
-      isFormData: true,
-    });
-  },
+      return request(`${profilePath}/picture`, {
+        method: 'POST',
+        body: formData,
+        isFormData: true,
+      });
+    },
 
-  deleteProfilePicture() {
-    return request('/lecturer/me/profile/picture', {
-      method: 'DELETE',
-    });
-  },
-};
+    deleteProfilePicture() {
+      return request(`${profilePath}/picture`, {
+        method: 'DELETE',
+      });
+    },
+  };
+}
+
+export const lecturerProfileApi = createStaffProfileApi('lecturer');
+export const coordinatorProfileApi = createStaffProfileApi('coordinator');
 
 export const studentProfileApi = {
   getMyProfile() {
@@ -580,6 +633,11 @@ export const announcementApi = {
 };
 
 export const deadlineApi = {
+  getMyPolicies() {
+    return request('/deadlines/policies/me');
+  },
+
+
   listForCoordinator() {
     return request('/deadlines/coordinator');
   },
@@ -596,6 +654,10 @@ export const deadlineApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  delete(deadlineId) {
+    return request(`/deadlines/coordinator/${deadlineId}`, { method: 'DELETE' });
   },
 
   listForStudent() {

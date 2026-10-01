@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ProposalMatchList } from './ProposalSimilarity.jsx';
 import { topicReviewApi } from '../services/api.js';
 
-export function SimilarityMatches({ review, student = false }) {
+export function SimilarityMatches({ review, student = false, category, onCategoryChange, getMatchLink }) {
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -14,8 +16,16 @@ export function SimilarityMatches({ review, student = false }) {
     catch (e) { setError(e.message); }
     finally { setLoading(false); }
   }
-  return <div className="similarity-matches">
-    {!review?.screening_available ? <p className="similarity-unavailable" role="alert">{review?.screening_error || 'Similarity screening unavailable. Refresh before approval.'}</p>
+  return <div className={onCategoryChange ? 'proposal-table-similarity' : 'similarity-matches'}>
+    {onCategoryChange ? <ProposalMatchList review={review} category={category}
+      renderCategory={(group, count) => <button key={group.key} type="button" aria-current={category === group.key ? 'page' : undefined}
+        onClick={() => onCategoryChange(group.key)}>{group.label}<span>{count}</span></button>}
+      renderMatch={match => {
+        const link = getMatchLink?.(match);
+        return link ? <Link className="proposal-match-title" to={link.to} state={link.state}>{match.title}</Link>
+          : <button type="button" className="proposal-match-title" onClick={event => open(event, match)}>{match.title}</button>;
+      }} />
+      : !review?.screening_available ? <p className="similarity-unavailable" role="alert">{review?.screening_error || 'Similarity screening unavailable. Refresh before approval.'}</p>
       : review.matches?.length ? <><strong>Similar approved projects</strong><ul>{review.matches.map(match => <li key={match.key}>
         <a href={`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api'}/topic-review/published/${encodeURIComponent(match.key)}`} onClick={event => open(event, match)}>{match.title}</a>
         <span className="similarity-percentage">{(match.score * 100).toFixed(1)}%</span>

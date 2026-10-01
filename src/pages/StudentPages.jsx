@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { authStorage, studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
+import ActivityDeadlineNotice from '../components/ActivityDeadlineNotice.jsx';
+import { formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import { applications, projects } from '../data/mockData.js';
+import { ProjectCategoryIcon } from '../components/DepartmentTabs.jsx';
 import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
 
 const NO_PROJECT_EXPERIENCE = 'No prior project, internship, or research experience';
@@ -14,6 +17,7 @@ function getCurrentUserDisplayName(currentUser, fallback = 'Student') {
 }
 
 export function StudentDashboard({ setCurrentPage, currentUser }) {
+  const { getPolicy } = useActivityPolicies();
   const simpleMatches = projects.slice(0, 2);
   const welcomeName = getCurrentUserDisplayName(currentUser);
   const [latestAnnouncements, setLatestAnnouncements] = useState([]);
@@ -192,9 +196,10 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
                 <div key={deadline.id} className="dashboard-deadline-row">
                   <div>
                     <strong>{deadline.title}</strong>
-                    <span>{formatDeadlineDate(deadline.deadline_date)}</span>
+                    <span>{formatMalaysiaTime(deadline.activity_id === 'general' ? (deadline.closes_at || deadline.deadline_date) : (getPolicy(deadline.activity_id).closes_at || deadline.closes_at || deadline.deadline_date))}</span>
+                    {deadline.submission_status && <small>Your submission: {deadline.submission_status}</small>}
                   </div>
-                  <StatusPill status={getDeadlineStatus(deadline.deadline_date)} />
+                  <StatusPill status={deadline.activity_id === 'general' ? livePolicyState(deadline).status : getPolicy(deadline.activity_id).status} />
                 </div>
               ))}
               {deadlinesLoading && <p className="empty-note">Loading deadlines...</p>}
@@ -319,16 +324,6 @@ function ProjectCard({ project, setCurrentPage }) {
   );
 }
 
-function ProjectCategoryIcon({ category }) {
-  const icons = {
-    'Software Engineering': <><rect x="5" y="3" width="5" height="26" rx="1.5" /><rect x="13" y="3" width="5" height="26" rx="1.5" /><rect x="22" y="3" width="5" height="26" rx="1.5" transform="rotate(-18 24.5 16)" opacity="0.45" /></>,
-    'Computer System & Network': <><rect x="4" y="4" width="11" height="11" rx="2.5" /><rect x="18" y="4" width="11" height="11" rx="2.5" opacity="0.35" /><rect x="4" y="18" width="11" height="11" rx="2.5" opacity="0.35" /><rect x="18" y="18" width="11" height="11" rx="2.5" /></>,
-    'Artificial Intelligence': <><rect x="3" y="17" width="4.5" height="12" rx="2.25" /><rect x="10.5" y="10" width="4.5" height="19" rx="2.25" /><rect x="18" y="3" width="4.5" height="26" rx="2.25" opacity="0.35" /><rect x="25.5" y="13" width="4.5" height="16" rx="2.25" /></>,
-    'Information System': <><path d="M16 2 29 5v10c0 8-6 12-13 16C9 27 3 23 3 15V5Z" opacity="0.3" /><path d="m11 15 3.5 3.5 7-7" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></>,
-    'Multimedia': <><rect x="3" y="2" width="26" height="28" rx="3" opacity="0.3" /><path d="m13 11 7 5-7 5Z" /><g fill="white"><rect x="5.5" y="5" width="3" height="3" rx="0.7" /><rect x="5.5" y="11.5" width="3" height="3" rx="0.7" /><rect x="5.5" y="18" width="3" height="3" rx="0.7" /><rect x="5.5" y="24.5" width="3" height="3" rx="0.7" /><rect x="23.5" y="5" width="3" height="3" rx="0.7" /><rect x="23.5" y="11.5" width="3" height="3" rx="0.7" /><rect x="23.5" y="18" width="3" height="3" rx="0.7" /><rect x="23.5" y="24.5" width="3" height="3" rx="0.7" /></g></>,
-  };
-  return <svg className="project-category-symbol" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true" focusable="false">{icons[category]}</svg>;
-}
 const projectCategories = [
   'Software Engineering',
   'Computer System & Network',
@@ -993,7 +988,7 @@ export function ApplicationPathwayPage({ setCurrentPage }) {
   const proposalBlocked = pathwayLoading || pathwayLock === 'ranking' || pathwayLock === 'both';
 
   return (
-    <div className="application-flow-page">
+    <div className="application-flow-page student-application-pathway-page">
       <section className="project-browser-hero">
         <div className="project-browser-hero-inner">
           <h1>FYP Application</h1>
@@ -1137,6 +1132,9 @@ function convertProposalLecturer(lecturer) {
 }
 
 export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
+  const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
+  const rankingPolicy = getPolicy('student_ranking');
+  const [savedSubmission, setSavedSubmission] = useState(false);
   const [choices, setChoices] = useState(['', '', '', '', '']);
   const [rankingTitles, setRankingTitles] = useState([]);
   const [submitted, setSubmitted] = useState(false);
@@ -1323,6 +1321,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
 
       const serverRankings = await applicationApi.getMyRankings();
       const safeServerRankings = Array.isArray(serverRankings) ? serverRankings : [];
+      setSavedSubmission(safeServerRankings.length > 0);
       const savedRankings = mergeRankingsWithChoice(safeServerRankings, pendingRankingChoice);
       const display = getDisplayChoices({
         serverRankings: savedRankings,
@@ -1370,7 +1369,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
 
   const selectedTitles = choices.filter(Boolean);
   const hasDuplicate = new Set(selectedTitles).size !== selectedTitles.length;
-  const canSubmit = selectedTitles.length >= 1 && !hasDuplicate && profileMissingFields?.length === 0;
+  const canSubmit = selectedTitles.length >= 1 && !hasDuplicate && profileMissingFields?.length === 0 && rankingPolicy.can_submit;
 
   function updateChoice(index, title) {
     setRankingPopupMessage('');
@@ -1453,9 +1452,25 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       setRankingPopupMessage('Submitted successfully.');
     } catch (error) {
       setRankingError(error.message || 'Failed to submit ranking.');
+      await refreshPolicies();
     } finally {
       setRankingLoading(false);
     }
+  }
+
+  async function withdrawRanking() {
+    if (!rankingPolicy.can_submit || !window.confirm('Withdraw your submitted preference list?')) return;
+    setRankingLoading(true);
+    try {
+      await applicationApi.deleteMyRankings();
+      setSavedSubmission(false);
+      setSubmitted(false);
+      writeSessionCache(RANKINGS_CACHE_KEY, []);
+      setRankingPopupMessage('Ranking withdrawn successfully.');
+    } catch (withdrawError) {
+      setRankingError(withdrawError.message || 'Failed to withdraw ranking.');
+      await refreshPolicies();
+    } finally { setRankingLoading(false); }
   }
 
   return (
@@ -1482,6 +1497,8 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       </section>
 
       <section className={`portal-hero-content ranking-page-content${rankingBlockedByProposal ? ' ranking-page-content-locked' : ''}`}>
+        <ActivityDeadlineNotice policy={rankingPolicy} submissionStatus={savedSubmission ? 'Submitted' : 'Not submitted'} />
+        {savedSubmission && <button type="button" className="secondary-btn" disabled={!rankingPolicy.can_submit || rankingLoading} onClick={withdrawRanking}>Withdraw ranking</button>}
         {rankingError && (
           <div className="form-alert error">
             {rankingError}
@@ -2308,6 +2325,8 @@ function autoResizeTextarea(textarea) {
 }
 
 export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, routeParams = {}, proposalView = 'list' }) {
+  const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
+  const proposalPolicy = getPolicy('student_own_title_submission');
   const navigate = useNavigate();
   const mode = ['detail', 'form', 'approved-detail'].includes(proposalView) ? proposalView : 'list';
   const proposalListView = proposalView.startsWith('approved') ? 'approved' : 'lecturers';
@@ -2393,8 +2412,32 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
   }
 
   useEffect(() => {
+    // Preserve edits when entering the form from the lecturer list. A direct form link
+    // still loads the lecturer data once before showing the prefilled proposal.
+    if (mode === 'form' && proposalLecturerList.length) return;
     loadProposalData();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, proposalView, routeParams.lecturerId]);
+
+  useEffect(() => {
+    if (mode === 'form') return undefined;
+    let active = true;
+    let refreshing = false;
+    function refreshDecisions() {
+      if (document.visibilityState === 'hidden' || refreshing) return;
+      refreshing = true;
+      applicationApi.getProposalLecturers()
+        .then((data) => { if (active) setProposalLecturerList(data.map(convertProposalLecturer)); })
+        .catch(() => { /* Keep the current list until the next visit if a refresh fails. */ })
+        .finally(() => { refreshing = false; });
+    }
+    window.addEventListener('focus', refreshDecisions);
+    document.addEventListener('visibilitychange', refreshDecisions);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refreshDecisions);
+      document.removeEventListener('visibilitychange', refreshDecisions);
+    };
+  }, [currentUser?.id, mode]);
 
   useEffect(() => {
     let active = true;
@@ -2451,10 +2494,12 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
   const studentSubmissions = proposalLecturerList
     .map((lecturer) => lecturer.ownSubmission)
     .filter(Boolean);
-  const submittedLecturerIds = new Set(studentSubmissions.map((submission) => submission.lecturerId));
-  const hasSubmittedToSelectedLecturer = selectedLecturer ? submittedLecturerIds.has(selectedLecturer.id) : false;
+  const activeLecturerIds = new Set(studentSubmissions.filter((submission) => submission.status !== 'Rejected').map((submission) => submission.lecturerId));
+  const hasSubmittedToSelectedLecturer = Boolean(selectedLecturer?.ownSubmission);
   const canReviseSelectedProposal = ['Revision Requested', 'Rejected'].includes(selectedLecturer?.ownSubmission?.status);
-  const submissionLimitReached = submittedLecturerIds.size >= 5;
+  const submissionLimitReached = activeLecturerIds.size >= 5;
+  const submissionUsesNewSlot = !hasSubmittedToSelectedLecturer || selectedLecturer?.ownSubmission?.status === 'Rejected';
+  const submissionBlockedByLimit = submissionLimitReached && submissionUsesNewSlot;
 
   function openLecturerDetail(lecturer) {
     if (proposalBlockedByRanking) return;
@@ -2465,6 +2510,11 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
 
   function openProposalForm() {
     const existingSubmission = selectedLecturer?.ownSubmission;
+
+    if (!proposalPolicy.can_submit) {
+      setProposalError(proposalPolicy.reason);
+      return;
+    }
 
     if (proposalBlockedByRanking) {
       setProposalError('You already submitted the Lecturer-Posted Title pathway. Submit Own FYP Title is locked.');
@@ -2481,20 +2531,33 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
       return;
     }
 
+    if (submissionBlockedByLimit) {
+      setProposalError('You have reached the maximum of 5 active proposals. A rejected proposal frees a submission slot.');
+      return;
+    }
+
     setProposalError('');
     navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}/submit`);
   }
 
   async function submitToLecturer() {
     if (!selectedLecturer || !formData.title.trim()) return;
+    if (!proposalPolicy.can_submit) return;
     if (proposalBlockedByRanking) return;
     if (!isLecturerInStudentProgramme(selectedLecturer)) return;
     if (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) return;
-    if (submissionLimitReached && !canReviseSelectedProposal) return;
+    if (submissionBlockedByLimit) return;
 
     try {
       setProposalSubmitting(true);
       setProposalError('');
+
+      const currentPolicies = await refreshPolicies();
+      const currentPolicy = livePolicyState(currentPolicies?.student_own_title_submission);
+      if (!currentPolicy.can_submit) {
+        setProposalError(currentPolicy.reason);
+        return;
+      }
 
       const currentProfile = await studentProfileApi.getMyProfile();
       const missingFields = currentProfile.submission_missing_fields || [];
@@ -2590,6 +2653,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
 
         <section className="proposal-flow-content lecturer-detail-content">
           {proposalError && <div className="form-alert error">{proposalError}</div>}
+          <ActivityDeadlineNotice policy={proposalPolicy} submissionStatus={selectedLecturer.ownSubmission?.status || 'Not submitted'} />
           <div className="lecturer-detail-layout">
             <div className="lecturer-detail-stack lecturer-detail-sidebar">
             <Card className="lecturer-info-card">
@@ -2640,15 +2704,19 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                       </tr>
                     </thead>
                     <tbody>
-                      {lecturerSubmissions.map((submission, index) => (
-                        <tr key={`${submission.studentName}-${submission.title}-${index}`}>
-                          <td>{index + 1}</td>
-                          <td>{submission.studentName}</td>
-                          <td>{submission.title}</td>
-                          <td>{submission.submittedOn}</td>
-                          <td><StatusPill status={submission.status === 'Submitted' ? 'Pending' : submission.status} /></td>
-                        </tr>
-                      ))}
+                      {lecturerSubmissions.map((submission, index) => {
+                        const isOwnSubmission = selectedLecturer.ownSubmission?.id != null
+                          && String(submission.id) === String(selectedLecturer.ownSubmission.id);
+                        return (
+                          <tr key={submission.id ?? `${submission.studentName}-${submission.title}-${index}`} className={isOwnSubmission ? 'proposal-own-submission-row' : undefined}>
+                            <td>{index + 1}</td>
+                            <td>{submission.studentName}</td>
+                            <td>{submission.title}</td>
+                            <td>{submission.submittedOn}</td>
+                            <td><StatusPill status={submission.status === 'Submitted' ? 'Pending' : submission.status} /></td>
+                          </tr>
+                        );
+                      })}
                       {lecturerSubmissions.length === 0 && (
                         <tr>
                           <td colSpan="5" className="empty-table-message">No student proposal has been submitted to this lecturer yet.</td>
@@ -2674,18 +2742,18 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                     type="button"
                     className="primary-btn"
                     onClick={openProposalForm}
-                    disabled={!selectedLecturerAllowed || (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) || (submissionLimitReached && !canReviseSelectedProposal)}
+                    disabled={!proposalPolicy.can_submit || !selectedLecturerAllowed || (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) || submissionBlockedByLimit}
                   >
-                    {canReviseSelectedProposal ? 'Revise and resubmit proposal' : hasSubmittedToSelectedLecturer ? 'Submitted to this lecturer' : '+ Submit your title here'}
+                    {canReviseSelectedProposal ? '+ Resubmit' : hasSubmittedToSelectedLecturer ? 'Submitted' : '+ Submit'}
                   </button>
                   {!selectedLecturerAllowed && (
                     <small className="proposal-limit-text">Only can submit your own FYP titles to supervisors from your own department.</small>
                   )}
-                  {hasSubmittedToSelectedLecturer && (
-                    <small className="proposal-limit-text">Only one own FYP title can be submitted to the same lecturer.</small>
+                  {hasSubmittedToSelectedLecturer && !canReviseSelectedProposal && (
+                    <small className="proposal-limit-text">Only one active own FYP title can be submitted to the same lecturer.</small>
                   )}
-                  {submissionLimitReached && !hasSubmittedToSelectedLecturer && (
-                    <small className="proposal-limit-text">You have reached the maximum of 5 different lecturers.</small>
+                  {submissionBlockedByLimit && (
+                    <small className="proposal-limit-text">You have reached the maximum of 5 active proposals.</small>
                   )}
                 </div>
               </div>
@@ -2697,7 +2765,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
   }
 
   if (mode === 'form' && selectedLecturer) {
-    const canSubmit = Boolean(formData.title.trim() && formData.description.trim() && formData.outcome.trim()) && profileMissingFields?.length === 0 && !proposalBlockedByRanking && isLecturerInStudentProgramme(selectedLecturer) && (!hasSubmittedToSelectedLecturer || canReviseSelectedProposal) && (!submissionLimitReached || canReviseSelectedProposal) && !proposalSubmitting;
+    const canSubmit = proposalPolicy.can_submit && Boolean(formData.title.trim() && formData.description.trim() && formData.outcome.trim()) && profileMissingFields?.length === 0 && !proposalBlockedByRanking && isLecturerInStudentProgramme(selectedLecturer) && (!hasSubmittedToSelectedLecturer || canReviseSelectedProposal) && !submissionBlockedByLimit && !proposalLoading && !proposalSubmitting;
     return (
       <div className="proposal-page-shell own-proposal-page">
         {renderHero('Submit Proposed Title', selectedLecturer.name, () => navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}`))}
@@ -2713,8 +2781,10 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
           <div className="proposal-form-layout">
             <Card className="proposal-form-card refined-proposal-form-card">
             <div className="form-card-header">
-              <Badge tone="blue">{studentSubmissions.length + (hasSubmittedToSelectedLecturer ? 0 : 1)} / 5 lecturers</Badge>
+              <Badge tone="blue">{activeLecturerIds.size}/5 active submissions</Badge>
             </div>
+
+            <ActivityDeadlineNotice policy={proposalPolicy} submissionStatus={selectedLecturer.ownSubmission?.status || 'Not submitted'} />
 
             <div className="form-grid">
               <Field label="Project title">
@@ -2788,11 +2858,13 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
           </div>
           <div className="proposal-intro-actions">
             <div className="proposal-count-badge">
-              <strong>{submittedLecturerIds.size}/5</strong>
-              <span>titles submitted</span>
+              <strong>{activeLecturerIds.size}/5</strong>
+              <span>active submissions</span>
             </div>
           </div>
         </Card>
+
+        {proposalListView === 'lecturers' && <ActivityDeadlineNotice policy={proposalPolicy} submissionStatus={studentSubmissions.length ? 'Submitted' : 'Not submitted'} />}
 
         <Card className="proposal-category-card">
           {visibleMajorFields.map((field) => (
@@ -2838,7 +2910,6 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                   </tr>
                 )}
                 {!proposalLoading && filteredLecturers.map((lecturer, index) => {
-                  const alreadySubmitted = submittedLecturerIds.has(lecturer.id);
                   const isOverQuota = lecturer.submissions.length > lecturer.proposalQuota;
                   return (
                     <tr key={lecturer.id} onClick={() => openLecturerDetail(lecturer)}>
@@ -2860,7 +2931,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                       </td>
                       <td>
                         <button type="button" className="table-icon-btn" onClick={(event) => { event.stopPropagation(); openLecturerDetail(lecturer); }}>
-                          {alreadySubmitted ? 'View' : 'View'}
+                          View
                         </button>
                       </td>
                     </tr>
@@ -3082,7 +3153,7 @@ export function ApplicationStatus({ selectedPathway, currentUser, setCurrentPage
     ? getSubmittedDate(ownProposalSubmissions[0]?.submittedOn)
     : rankingSubmittedOn;
   const pathwayLabel = isProposalPathway
-    ? `Submit Own FYP Title (${ownProposalSubmissions.length}/5 supervisors)`
+    ? 'Submit Own FYP Title'
     : 'Lecturer-Proposed Title';
   const latestProposal = ownProposalSubmissions[ownProposalSubmissions.length - 1];
   const latestResponseStatus = String(isProposalPathway ? latestProposal?.status : item.status).toLowerCase();
@@ -3326,6 +3397,7 @@ export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
 }
 
 export function AcademicProjectOnePage({ currentUser }) {
+  const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
   const [activeSession, setActiveSession] = useState('monitoring');
   const [activePanel, setActivePanel] = useState('Panel 1');
   const [project, setProject] = useState(null);
@@ -3365,6 +3437,7 @@ export function AcademicProjectOnePage({ currentUser }) {
   };
 
   const current = sessions[activeSession];
+  const submissionPolicy = getPolicy(activeSession);
   const currentResult = activeSession === 'final_report'
     ? null
     : results[activeSession]?.[activePanel === 'Panel 1' ? 'panel_1' : 'panel_2'];
@@ -3407,6 +3480,7 @@ export function AcademicProjectOnePage({ currentUser }) {
   }, [currentUser?.id]);
 
   async function saveSubmission() {
+    if (!submissionPolicy.can_submit) { setError(submissionPolicy.reason); return; }
     const linkUrl = links[activeSession].trim();
     const isUpdatingSubmission = Boolean(submissions[activeSession]);
     if (!linkUrl) {
@@ -3423,6 +3497,7 @@ export function AcademicProjectOnePage({ currentUser }) {
       setMessage(isUpdatingSubmission ? 'Link updated successfully.' : 'Link saved successfully.');
     } catch (saveError) {
       setError(saveError.message || 'Failed to save submission.');
+      await refreshPolicies();
     } finally {
       setSavingType('');
     }
@@ -3451,7 +3526,7 @@ export function AcademicProjectOnePage({ currentUser }) {
                 setMessage('');
               }}
             >
-              <span>{session.icon}</span>
+              <span aria-hidden="true">{session.icon}</span>
               <strong>{session.label}</strong>
             </button>
           ))}
@@ -3465,7 +3540,7 @@ export function AcademicProjectOnePage({ currentUser }) {
                 type="button"
                 className="primary-btn small"
                 onClick={saveSubmission}
-                disabled={isLoading || savingType === activeSession || !project}
+                disabled={isLoading || savingType === activeSession || !project || !submissionPolicy.can_submit}
               >
                 {savingType === activeSession
                   ? 'Saving...'
@@ -3475,6 +3550,7 @@ export function AcademicProjectOnePage({ currentUser }) {
               </button>
             </div>
 
+            <ActivityDeadlineNotice policy={submissionPolicy} submissionStatus={submissions[activeSession] ? 'Submitted' : 'Not submitted'} />
             <div className="drive-input-row">
               <label htmlFor={`academic-submission-${activeSession}`}>{current.inputLabel}</label>
               <div className="drive-input-box">
@@ -3491,7 +3567,7 @@ export function AcademicProjectOnePage({ currentUser }) {
                   type="url"
                   value={links[activeSession]}
                   placeholder={isLoading ? 'Loading submission...' : current.placeholder}
-                  disabled={isLoading || !project}
+                  disabled={isLoading || !project || !submissionPolicy.can_submit}
                   onChange={(event) => {
                     setLinks((previous) => ({ ...previous, [activeSession]: event.target.value }));
                     setError('');
@@ -3513,7 +3589,7 @@ export function AcademicProjectOnePage({ currentUser }) {
               </div>
               {submissions[activeSession]?.updated_at && (
                 <small className="academic-submission-meta">
-                  Last updated {new Date(submissions[activeSession].updated_at).toLocaleString('en-MY')}
+                  Last updated {formatMalaysiaTime(submissions[activeSession].updated_at)}
                 </small>
               )}
               {error && <div className="form-alert error">{error}</div>}

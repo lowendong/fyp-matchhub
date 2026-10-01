@@ -88,14 +88,18 @@ const submissions = [
     };
     const openDashboard = async () => {
       await page.goto(`${base}/lecturer/dashboard`, { waitUntil: 'networkidle' });
-      await page.getByRole('heading', { name: 'Lecturer dashboard', exact: true }).waitFor();
+      await page.getByRole('heading', { name: 'Welcome Aisha Rahman!', exact: true }).waitFor();
     };
     const noOverflow = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Dashboard must fit the viewport without horizontal scrolling.');
 
     await openDashboard();
     await countIs('FYP titles', 4);
-    assert.match(await metric('FYP titles').innerText(), /2 approved · 1 awaiting coordinator/);
-    await countIs('Proposals to review', 2);
+    assert.equal(await page.getByRole('heading', { name: 'At a glance', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Manage projects', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Refresh', exact: true }).count(), 0);
+    assert.equal(await page.locator('.ld-metric-bottom').count(), 0);
+    assert.equal(await page.locator('.ld-panel-heading p').count(), 0);
+    await countIs('Student title to review', 2);
     await countIs('Evaluations to complete', 2);
     await page.getByRole('heading', { name: 'My FYP titles', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Needs your review', exact: true }).waitFor();
@@ -126,8 +130,8 @@ const submissions = [
 
     fixtureMode = 'partial-error';
     await openDashboard();
-    assert.match(await metric('Proposals to review').innerText(), /Unavailable/i);
-    assert.match(await metric('Proposals to review').innerText(), /—/);
+    assert.match(await metric('Student title to review').getAttribute('aria-label'), /Unavailable/i);
+    assert.match(await metric('Student title to review').innerText(), /—/);
     await page.getByRole('alert').filter({ hasText: 'Unable to load: Student proposals.' }).waitFor();
     await countIs('FYP titles', 4);
     await countIs('Evaluations to complete', 2);
@@ -136,7 +140,7 @@ const submissions = [
     fixtureMode = 'empty';
     await openDashboard();
     await countIs('FYP titles', 0);
-    await countIs('Proposals to review', 0);
+    await countIs('Student title to review', 0);
     await countIs('Evaluations to complete', 0);
     await page.getByRole('heading', { name: 'No FYP titles yet', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'You’re up to date', exact: true }).waitFor();

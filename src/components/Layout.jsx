@@ -18,7 +18,7 @@ const navItems = {
     ['lecturerDashboard', 'Dashboard'],
     ['lecturerProjects', 'FYP Project'],
     ['lecturerApplicants', 'Student Title'],
-    ['lecturerAcademicProject', 'Submission'],
+    ['lecturerAcademicProject', 'Evaluation'],
     ['collaboratorProposals', 'Collaboration'],
     ['template', 'Template'],
     ['messages', 'Messages'],
@@ -98,6 +98,10 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
     }
     if (activeRole === 'lecturer') {
       setCurrentPage('lecturerProfile');
+      return;
+    }
+    if (activeRole === 'coordinator') {
+      setCurrentPage('coordinatorProfile');
       return;
     }
     if (activeRole === 'collaborator') {
@@ -211,7 +215,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
               type="button"
               className="user-chip compact-user-chip profile-chip-button"
               onClick={openProfile}
-              title={['student', 'lecturer', 'collaborator'].includes(activeRole) ? 'Open profile' : roleLabel}
+              title={['student', 'lecturer', 'coordinator', 'collaborator'].includes(activeRole) ? 'Open profile' : roleLabel}
             >
               <Avatar name={displayName} imageUrl={currentUser?.profile_picture_url} />
               <div>

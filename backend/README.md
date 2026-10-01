@@ -2,6 +2,9 @@
 
 This backend powers the FYP system with FastAPI, MySQL, and JWT authentication.
 
+Activity-based deadline configuration, period membership and backend enforcement
+are documented in [DEADLINES.md](DEADLINES.md).
+
 The student Q&A chatbot backend and free-tier Gemini setup are documented in [CHATBOT.md](CHATBOT.md).
 
 The coordinator and lecturer topic similarity workflows is documented in [TOPIC_REVIEW.md](TOPIC_REVIEW.md).
@@ -87,11 +90,39 @@ and lecturer maximum loads are enforced during generation and manual overrides.
 |---|---|---|
 | POST | `/api/applications/lecturer/titles/{title_id}/allocations/{student_id}` | Confirm a ranked-title student and supervisor |
 | GET | `/api/panels/coordinator/assignments` | Load projects, panels, workload, and validation state |
-| POST | `/api/panels/coordinator/generate` | Generate all panel assignments in one balanced batch |
+| POST | `/api/panels/coordinator/generate` | Generate missing assignments, or rebalance unpublished assignments |
 | PUT | `/api/panels/coordinator/assignments/{assignment_id}` | Persist a manual two-panel override |
-| POST | `/api/panels/coordinator/validate` | Validate all allocation rules |
-| POST | `/api/panels/coordinator/publish` | Publish the validated assignments |
+| POST | `/api/panels/coordinator/validate` | Create or edit assignments and save a validated batch |
+| POST | `/api/panels/coordinator/publish` | Publish selected ready assignments, or all ready assignments |
+| PATCH | `/api/panels/coordinator/lecturers/{lecturer_user_id}` | Set panel capacity and availability |
+| POST / DELETE | `/api/panels/coordinator/conflicts[/{conflict_id}]` | Add or remove a declared project conflict |
 | GET | `/api/panels/me` | Return published panels relevant to the signed-in user |
+
+Generation defaults to `{ "mode": "missing" }`. It preserves existing assignments
+and reserves their workload before assigning two distinct lecturers to each new
+project in one joint minimum-cost-flow calculation. The explicit
+`rebalance_unpublished` mode also replaces unpublished pairs; published pairs and
+their pending revisions remain unchanged. Both monitoring and viva use the same
+pair. Availability, supervisor exclusion, declared conflicts, and capacity are
+hard requirements; workload balance and project-area matching guide selection.
+
+The validation request contains an `assignments` list. Each item supplies two
+panel user IDs and exactly one target: `assignment_id` for an existing assignment,
+or `project_allocation_id` for a project without an assignment. Validation saves
+the complete submitted batch atomically; unrelated unassigned projects do not
+block it. Published replacements stay private until published again.
+
+Publication accepts `{ "assignment_ids": [1, 2] }`; an omitted list selects all
+ready assignments. It checks the resulting live assignments against lecturer
+capacity, so dependent swaps must be published together. Other ready assignments
+and unassigned projects stay unchanged. Lecturer settings and conflicts can be
+updated after publication when the change preserves the validity of existing
+saved and published assignments; reassign affected panels before making an
+incompatible change.
+
+The coordinator interface previews unsaved workload changes and publication
+changes, explains panel eligibility, and exposes lecturer and conflict controls.
+These controls use the existing panel tables; no additional migration is needed.
 
 ## Next backend modules to add after authentication
 

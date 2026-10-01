@@ -49,7 +49,7 @@ def get_saved_profile_full_name(db: Session, user: User) -> str | None:
         profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
         return profile.full_name if profile else None
 
-    if role == "lecturer":
+    if role in {"lecturer", "coordinator"}:
         profile = db.query(LecturerProfile).filter(LecturerProfile.user_id == user.id).first()
         return profile.full_name if profile else None
 

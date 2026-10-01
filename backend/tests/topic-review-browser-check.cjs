@@ -38,7 +38,7 @@ let fixture = { topics: [topic(1, 'Academic Project Matching Assistant'), topic(
     assert.equal(await page.getByText('78.4%', { exact: true }).count(), 2);
     await page.screenshot({ path: 'tmp/topic-review-ordered-desktop.png', fullPage: true });
     const hero = await page.locator('.project-browser-hero').boundingBox(), bar = await page.locator('.topic-review-toolbar').boundingBox();
-    assert.ok(bar.y >= hero.y + hero.height);
+    assert.ok(Math.abs(bar.y - (hero.y + hero.height - 56)) <= 1, 'The first white panel should match the student page overlap.');
     await page.locator('.similarity-matches a').first().click(); await page.getByRole('dialog').waitFor();
     assert.ok((await page.getByRole('dialog').innerText()).includes('A tested original prototype.'));
     await page.screenshot({ path: 'tmp/topic-review-published-details.png', fullPage: true });
@@ -85,14 +85,16 @@ let fixture = { topics: [topic(1, 'Academic Project Matching Assistant'), topic(
     await lp.goto(base + '/lecturer/student-titles', { waitUntil: 'networkidle' });
     await lp.getByRole('button', { name: own.title, exact: true }).waitFor();
     assert.equal(await lp.getByText('91.0%', { exact: true }).count(), 1);
-    await lp.locator('.similarity-matches a').filter({ hasText: 'Approved Student A Topic' }).click(); await lp.getByRole('dialog').waitFor();
+    await lp.getByRole('button', { name: `View 1 approved student projects similar to ${own.title}`, exact: true }).click();
+    await lp.getByRole('dialog').getByRole('button', { name: 'Approved Student A Topic', exact: true }).click();
+    await lp.getByRole('dialog').getByText('Supervisor: Dr. Other Lecturer', { exact: true }).waitFor();
     assert.ok((await lp.getByRole('dialog').innerText()).includes('Dr. Other Lecturer'));
-    await lp.getByRole('button', { name: 'Close details', exact: true }).click();
+    await lp.getByRole('button', { name: 'Close similarity matches', exact: true }).click();
     await lp.screenshot({ path: 'tmp/topic-review-student-inbox.png', fullPage: true });
     await lp.getByRole('button', { name: own.title, exact: true }).click();
     await lp.screenshot({ path: 'tmp/topic-review-student-details.png', fullPage: true });
     assert.equal(await lp.getByText('AI Review Summary', { exact: true }).count(), 0);
-    await lp.getByRole('button', { name: 'Approve Proposal', exact: true }).click();
+    await lp.getByRole('button', { name: 'Approve proposal from Student B', exact: true }).click();
     await lp.getByText("This proposal is approved and confirmed as the student's project.", { exact: true }).waitFor();
     assert.equal(studentWrites[0].review_token, 'student-token'); assert.equal(studentWrites[0].content_hash, 'student-hash'); assert.equal(studentWrites[0].status, 'Approved');
     assert.equal(await lp.getByText('Awaiting coordinator', { exact: true }).count(), 0);

@@ -797,7 +797,7 @@ export const messages = [
     from: 'FYP Coordinator',
     role: 'Coordinator',
     subject: 'Student ranking deadline reminder',
-    body: 'Please submit your ranked FYP preferences before 31 May 2026. Late submissions may not be considered in the first allocation round.',
+    body: 'Please submit your ranked FYP preferences before 31 May 2026. Submission and updates stop at the saved closing time.',
     time: 'Yesterday, 4:35 PM',
     unread: false,
   },

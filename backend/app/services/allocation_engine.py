@@ -215,6 +215,7 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
         LEFT JOIN student_profiles sp ON sp.user_id = u.id
 
         WHERE ft.status = 'approved'
+          AND r.review_status <> 'Rejected'
     """
 
     params = {}

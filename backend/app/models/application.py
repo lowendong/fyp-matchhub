@@ -16,6 +16,8 @@ class StudentFypRanking(Base):
 
     rank_position = Column(Integer, nullable=False)  # 1, 2, 3, 4, 5
     submitted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    review_status = Column(String(20), nullable=False, default="Pending", server_default="Pending")
+    reviewed_at = Column(DateTime, nullable=True)
 
     student = relationship("User")
     fyp_title = relationship("FypTitle")

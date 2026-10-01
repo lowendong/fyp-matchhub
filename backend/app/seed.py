@@ -1,8 +1,8 @@
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from app.models.deadline_event import DeadlineEvent
+from app.models.deadline_event import DeadlineEvent, DeadlineScopeState
 from app.models.user import User, UserRole
 from app.services.security import hash_password
 
@@ -44,15 +44,22 @@ def seed_default_deadlines(db: Session) -> None:
     if db.query(DeadlineEvent).first():
         return
 
+    # Policy mutations increment this persisted guard. An empty list after the
+    # coordinator deletes all events must stay empty across backend restarts.
+    registry = db.get(DeadlineScopeState, 0)
+    if registry and registry.revision > 0:
+        return
+
     coordinator = db.query(User).filter(User.role == UserRole.coordinator).first()
-    db.add_all(
-        [
-            DeadlineEvent(
-                title=title,
-                deadline_date=deadline_date,
-                created_by_user_id=coordinator.id if coordinator else None,
-            )
-            for title, deadline_date in DEFAULT_DEADLINE_EVENTS
-        ]
-    )
+    from app.services.deadline_schema import LEGACY_ACTIVITIES, MALAYSIA
+    for title, deadline_date in DEFAULT_DEADLINE_EVENTS:
+        activity = LEGACY_ACTIVITIES.get(title, "general")
+        closing = datetime.combine(deadline_date + timedelta(days=1), time.min, MALAYSIA).astimezone(timezone.utc)
+        db.add(DeadlineEvent(
+            title=title, deadline_date=deadline_date, activity_id=activity,
+            policy_key=f"{activity}:0" if activity != "general" else None,
+            opens_at=datetime(2000, 1, 1, tzinfo=timezone.utc) if activity != "general" else None,
+            closes_at=closing,
+            created_by_user_id=coordinator.id if coordinator else None,
+        ))
     db.commit()

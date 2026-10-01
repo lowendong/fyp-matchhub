@@ -26,6 +26,9 @@ export const appRoutes = [
   { page: 'lecturerDashboard', path: '/lecturer/dashboard', roles: ['lecturer'] },
   { page: 'lecturerProjects', path: '/lecturer/projects', roles: ['lecturer'] },
   { page: 'lecturerApplicants', path: '/lecturer/student-titles', roles: ['lecturer'] },
+  { page: 'lecturerApplicants', path: '/lecturer/student-titles/:proposalId', roles: ['lecturer'] },
+  { page: 'lecturerApplicants', path: '/lecturer/student-titles/:proposalId/matches/:category', roles: ['lecturer'] },
+  { page: 'lecturerApplicants', path: '/lecturer/student-titles/:proposalId/matches/:category/:topicKey', roles: ['lecturer'] },
   { page: 'lecturerProfile', path: '/lecturer/profile', roles: ['lecturer'] },
   { page: 'lecturerAcademicProject', path: '/lecturer/academic-project/submissions', roles: ['lecturer'] },
   {
@@ -36,7 +39,9 @@ export const appRoutes = [
   { page: 'template', path: '/lecturer/template', roles: ['lecturer'] },
 
   { page: 'coordinatorDashboard', path: '/coordinator/dashboard', roles: ['coordinator'] },
+  { page: 'coordinatorProfile', path: '/coordinator/profile', roles: ['coordinator'] },
   { page: 'titleReview', path: '/coordinator/title-review', roles: ['coordinator'] },
+  { page: 'titleReview', path: '/coordinator/title-review/titles/:titleId', roles: ['coordinator'] },
   { page: 'deadlines', path: '/coordinator/deadlines', roles: ['coordinator'] },
   { page: 'coordinatorFiles', path: '/coordinator/files', roles: ['coordinator'] },
   { page: 'coordinatorAnnouncements', path: '/coordinator/announcements', roles: ['coordinator'] },

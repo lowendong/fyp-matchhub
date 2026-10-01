@@ -169,6 +169,8 @@ export default function App() {
         return <LecturerApplicants {...pageProps} />;
       case 'lecturerProfile':
         return <LecturerProfile {...pageProps} />;
+      case 'coordinatorProfile':
+        return <LecturerProfile {...pageProps} profileRole="coordinator" />;
       case 'lecturerAcademicProject':
         return <LecturerAcademicProjectPage {...pageProps} />;
       case 'lecturerEvaluation':

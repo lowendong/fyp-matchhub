@@ -5,7 +5,6 @@ from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.application import StudentFypRanking, StudentOwnProposal
@@ -72,6 +71,17 @@ def create_ranked_project_allocation(
     rank_position: int,
 ) -> StudentProjectAllocation:
     lock_topic_registry(db)
+    ranking = (
+        db.query(StudentFypRanking)
+        .populate_existing()
+        .filter(
+            StudentFypRanking.student_id == student.id,
+            StudentFypRanking.fyp_title_id == fyp_title.id,
+        )
+        .first()
+    )
+    if ranking and ranking.review_status == "Rejected":
+        raise PanelAllocationError("This application has already been rejected.")
     existing = (
         db.query(StudentProjectAllocation)
         .filter(
@@ -349,15 +359,14 @@ def min_cost_flow(graph: list[list[FlowEdge]], source: int, sink: int, target_fl
     return total_flow, total_cost
 
 
-def assign_panel_round(
+def assign_panel_pairs(
     projects: list[StudentProjectAllocation],
     lecturers: list[dict],
     conflicts: dict[int, set[int]],
-    excluded: dict[int, set[int]],
     current_load: Counter,
     seed: int,
-    round_no: int,
 ):
+    """Allocate both members together; each project/lecturer edge has capacity one."""
     eligible_lecturers = [
         lecturer
         for lecturer in lecturers
@@ -372,23 +381,23 @@ def assign_panel_round(
     sink = first_lecturer_node + lecturer_count
     graph = [[] for _ in range(sink + 1)]
     choice_edges: dict[tuple[int, int], FlowEdge] = {}
+    candidate_ids: dict[int, list[int]] = defaultdict(list)
 
     for project_index, project in enumerate(projects):
         project_node = first_project_node + project_index
-        add_flow_edge(graph, source, project_node, 1, 0)
+        add_flow_edge(graph, source, project_node, 2, 0)
         for lecturer_index, lecturer in enumerate(eligible_lecturers):
             lecturer_id = lecturer["user_id"]
             if lecturer_id == project.supervisor_user_id:
                 continue
             if lecturer_id in conflicts.get(project.id, set()):
                 continue
-            if lecturer_id in excluded.get(project.id, set()):
-                continue
             lecturer_node = first_lecturer_node + lecturer_index
             cost = (
                 expertise_cost(project.project_area, lecturer)
-                + stable_random_cost(project.id, lecturer_id, seed, round_no)
+                + stable_random_cost(project.id, lecturer_id, seed, 0)
             )
+            candidate_ids[project.id].append(lecturer_id)
             choice_edges[(project.id, lecturer_id)] = add_flow_edge(
                 graph,
                 project_node,
@@ -396,6 +405,25 @@ def assign_panel_round(
                 1,
                 cost,
             )
+
+    unavailable = sum(not item["is_available"] for item in lecturers)
+    full = sum(
+        item["is_available"] and current_load[item["user_id"]] >= item["max_panel_load"]
+        for item in lecturers
+    )
+    insufficient = [project for project in projects if len(candidate_ids[project.id]) < 2]
+    if insufficient:
+        details = [
+            f"{project.project_title} (project #{project.id}) has only "
+            f"{len(candidate_ids[project.id])} eligible lecturer(s); two are required "
+            f"after excluding its supervisor and {len(conflicts.get(project.id, set()))} declared conflict(s)."
+            for project in insufficient
+        ]
+        raise PanelAllocationError(
+            " ".join(details)
+            + f" {unavailable} lecturer(s) are unavailable and {full} have no remaining capacity. "
+            "Adjust availability, capacity or conflicts, or review existing assignments."
+        )
 
     for lecturer_index, lecturer in enumerate(eligible_lecturers):
         lecturer_id = lecturer["user_id"]
@@ -411,17 +439,26 @@ def assign_panel_round(
                 marginal_load * marginal_load * 100,
             )
 
-    flow, total_cost = min_cost_flow(graph, source, sink, project_count)
-    if flow != project_count:
-        raise PanelAllocationError(
-            "There are not enough eligible lecturer slots to assign two panels "
-            "to every project. Check availability, capacity, and conflicts."
-        )
-
-    selected: dict[int, int] = {}
+    flow, total_cost = min_cost_flow(graph, source, sink, project_count * 2)
+    selected: dict[int, list[int]] = defaultdict(list)
     for (project_id, lecturer_id), edge in choice_edges.items():
         if edge.capacity == 0:
-            selected[project_id] = lecturer_id
+            selected[project_id].append(lecturer_id)
+    if flow != project_count * 2:
+        blocked = [
+            f"{project.project_title} (project #{project.id}, "
+            f"{len(candidate_ids[project.id])} eligible lecturers)"
+            for project in projects if len(selected[project.id]) < 2
+        ]
+        raise PanelAllocationError(
+            f"Only {flow} of {project_count * 2} panel positions can be filled. "
+            f"Projects still needing capacity: {'; '.join(blocked)}. "
+            "Their eligible lecturers share insufficient remaining capacity. "
+            "Increase capacity, make more lecturers available or review conflicts."
+        )
+    for panel_ids in selected.values():
+        panel_ids.sort()
+        for lecturer_id in panel_ids:
             current_load[lecturer_id] += 1
     return selected, total_cost
 
@@ -430,95 +467,85 @@ def generate_panel_assignments(
     db: Session,
     coordinator_user_id: int,
     random_seed: int | None = None,
+    mode: str = "missing",
 ):
-    sync_existing_approved_own_proposals(db)
-    projects = (
-        db.query(StudentProjectAllocation)
-        .filter(StudentProjectAllocation.is_active.is_(True))
-        .order_by(StudentProjectAllocation.id.asc())
-        .all()
-    )
-    if not projects:
-        raise PanelAllocationError(
-            "No confirmed student project allocations are available. "
-            "Approve ranked-title students or own-title proposals first."
-        )
-
-    published_count = (
-        db.query(PanelAssignment)
-        .filter(PanelAssignment.status == "published")
-        .count()
-    )
-    if published_count:
-        raise PanelAllocationError(
-            "Published panel assignments cannot be regenerated."
-        )
-
-    lecturers = ensure_lecturer_settings(db)
-    if len([item for item in lecturers if item["is_available"]]) < 3:
-        raise PanelAllocationError(
-            "At least three available lecturers are required for panel allocation."
-        )
-
-    conflicts: dict[int, set[int]] = defaultdict(set)
-    for conflict in db.query(PanelConflict).all():
-        conflicts[conflict.project_allocation_id].add(conflict.lecturer_user_id)
-
-    seed = random_seed or secrets.randbelow(2_147_483_646) + 1
-    current_load: Counter = Counter()
-    first_panels, first_cost = assign_panel_round(
-        projects,
-        lecturers,
-        conflicts,
-        excluded=defaultdict(set),
-        current_load=current_load,
-        seed=seed,
-        round_no=1,
-    )
-    excluded = {
-        project.id: {first_panels[project.id]}
-        for project in projects
-    }
-    second_panels, second_cost = assign_panel_round(
-        projects,
-        lecturers,
-        conflicts,
-        excluded=excluded,
-        current_load=current_load,
-        seed=seed,
-        round_no=2,
-    )
-
-    db.query(PanelAssignment).delete(synchronize_session=False)
-    run = PanelAllocationRun(
-        random_seed=seed,
-        status="validated",
-        total_projects=len(projects),
-        total_assigned=len(projects),
-        objective_score=float(first_cost + second_cost),
-        created_by_user_id=coordinator_user_id,
-        validated_by_user_id=coordinator_user_id,
-        validated_at=utc_now(),
-    )
-    db.add(run)
-    db.flush()
-
-    for project in projects:
-        db.add(
-            PanelAssignment(
-                project_allocation_id=project.id,
-                allocation_run_id=run.id,
-                panel_one_user_id=first_panels[project.id],
-                panel_two_user_id=second_panels[project.id],
-                status="ready",
-                allocation_method="automatic",
-                assignment_score=float(first_cost + second_cost),
-                created_by_user_id=coordinator_user_id,
-                validated_at=utc_now(),
+    try:
+        if mode not in {"missing", "rebalance_unpublished"}:
+            raise PanelAllocationError("Choose missing assignments or rebalance unpublished assignments.")
+        # Proposal synchronization may acquire the topic registry lock. Keep the
+        # same topic-before-project order used by project approval transactions.
+        sync_existing_approved_own_proposals(db)
+        assignments = lock_panel_assignments(db)
+        projects = active_panel_projects(db)
+        if not projects:
+            raise PanelAllocationError(
+                "No confirmed student project allocations are available. "
+                "Approve ranked-title students or own-title proposals first."
             )
+        assignment_map = {item.project_allocation_id: item for item in assignments}
+        targets = [
+            project for project in projects
+            if project.id not in assignment_map
+            or (mode == "rebalance_unpublished" and assignment_map[project.id].status != "published")
+        ]
+        if not targets:
+            db.commit()
+            return {**get_panel_allocation_state(db), "generated_count": 0}
+
+        target_ids = {project.id for project in targets}
+        lecturers = ensure_lecturer_settings(db)
+        conflicts = panel_conflict_map(db)
+        # Reserve capacity for both live panels and the combined proposed state.
+        # New allocations must not depend on a pending replacement being published.
+        live_load = assignment_workload([
+            item for item in panel_assignment_views(db, include_revisions=False)
+            if item.project_allocation_id not in target_ids
+        ])
+        proposed_load = assignment_workload([
+            item for item in panel_assignment_views(db)
+            if item.project_allocation_id not in target_ids
+        ])
+        current_load = live_load | proposed_load
+        seed = random_seed if random_seed is not None else secrets.randbelow(2_147_483_646) + 1
+        panels, total_cost = assign_panel_pairs(targets, lecturers, conflicts, current_load, seed)
+
+        now = utc_now()
+        run = PanelAllocationRun(
+            random_seed=seed,
+            status="validated",
+            total_projects=len(targets),
+            total_assigned=len(targets),
+            objective_score=float(total_cost),
+            created_by_user_id=coordinator_user_id,
+            validated_by_user_id=coordinator_user_id,
+            validated_at=now,
         )
-    db.commit()
-    return get_panel_allocation_state(db)
+        db.add(run)
+        db.flush()
+        for project in targets:
+            assignment = assignment_map.get(project.id)
+            if assignment is None:
+                assignment = PanelAssignment(
+                    project_allocation_id=project.id,
+                    created_by_user_id=coordinator_user_id,
+                )
+                db.add(assignment)
+            assignment.allocation_run_id = run.id
+            assignment.panel_one_user_id, assignment.panel_two_user_id = panels[project.id]
+            assignment.status = "ready"
+            assignment.allocation_method = "automatic"
+            assignment.assignment_score = float(total_cost)
+            assignment.validated_at = now
+            assignment.published_at = None
+        db.flush()
+        issues = validate_panel_state(db)
+        if issues:
+            raise PanelAllocationError(" ".join(issues))
+        db.commit()
+        return {**get_panel_allocation_state(db), "generated_count": len(targets)}
+    except Exception:
+        db.rollback()
+        raise
 
 
 def assignment_workload(assignments: list[PanelAssignment]) -> Counter:
@@ -529,8 +556,30 @@ def assignment_workload(assignments: list[PanelAssignment]) -> Counter:
     return workload
 
 
+def active_panel_projects(db: Session):
+    return (
+        db.query(StudentProjectAllocation)
+        .filter(StudentProjectAllocation.is_active.is_(True))
+        .order_by(StudentProjectAllocation.id.asc())
+        .all()
+    )
+
+
+def panel_conflict_map(db: Session):
+    conflicts: dict[int, set[int]] = defaultdict(set)
+    for conflict in db.query(PanelConflict).all():
+        conflicts[conflict.project_allocation_id].add(conflict.lecturer_user_id)
+    return conflicts
+
+
 def panel_assignment_views(db: Session, include_revisions: bool = True):
-    assignments = db.query(PanelAssignment).all()
+    assignments = (
+        db.query(PanelAssignment)
+        .join(StudentProjectAllocation, PanelAssignment.project_allocation_id == StudentProjectAllocation.id)
+        .filter(StudentProjectAllocation.is_active.is_(True))
+        .order_by(PanelAssignment.id.asc())
+        .all()
+    )
     revisions = {
         item.assignment_id: item for item in db.query(PanelAssignmentRevision).all()
     } if include_revisions else {}
@@ -543,62 +592,121 @@ def panel_assignment_views(db: Session, include_revisions: bool = True):
             panel_two_user_id=revisions.get(item.id, item).panel_two_user_id,
             status=revisions.get(item.id, item).status,
             allocation_method="manual" if item.id in revisions else item.allocation_method,
+            validated_at=revisions.get(item.id, item).validated_at,
+            has_pending_revision=item.id in revisions,
+            published_panel_one_user_id=item.panel_one_user_id if item.status == "published" else None,
+            published_panel_two_user_id=item.panel_two_user_id if item.status == "published" else None,
         )
         for item in assignments
     ]
 
 
-def validate_panel_state(db: Session, include_revisions: bool = True) -> list[str]:
-    projects = (
-        db.query(StudentProjectAllocation)
-        .filter(StudentProjectAllocation.is_active.is_(True))
-        .all()
-    )
-    assignment_map = {
-        assignment.project_allocation_id: assignment
-        for assignment in panel_assignment_views(db, include_revisions=include_revisions)
-    }
-    lecturer_map = {
-        lecturer["user_id"]: lecturer
-        for lecturer in ensure_lecturer_settings(db)
-    }
-    conflicts: dict[int, set[int]] = defaultdict(set)
-    for conflict in db.query(PanelConflict).all():
-        conflicts[conflict.project_allocation_id].add(conflict.lecturer_user_id)
-
+def panel_state_issues(projects, assignments, lecturers, conflicts, require_complete=False):
+    """Return per-project rule failures and workload failures for a concrete state."""
+    active_ids = {item.id for item in projects}
+    assignment_map = {item.project_allocation_id: item for item in assignments if item.project_allocation_id in active_ids}
+    lecturer_map = {item["user_id"]: item for item in lecturers}
     issues = []
+    row_issues: dict[int, list[str]] = defaultdict(list)
     workload = assignment_workload(list(assignment_map.values()))
     for project in projects:
+        project_issues = row_issues[project.id]
+        label = f"{project.project_title} (project #{project.id})"
         assignment = assignment_map.get(project.id)
         if not assignment:
-            issues.append(f"{project.project_title} does not have two panel members.")
+            if require_complete:
+                project_issues.append(f"{label} does not have two panel members.")
+                issues.extend(project_issues)
             continue
         panel_ids = [assignment.panel_one_user_id, assignment.panel_two_user_id]
         if panel_ids[0] == panel_ids[1]:
-            issues.append(f"{project.project_title} has duplicate panel members.")
+            project_issues.append(f"{label} has duplicate panel members.")
         if project.supervisor_user_id in panel_ids:
-            issues.append(f"{project.project_title} includes its supervisor as a panel.")
+            project_issues.append(f"{label} includes its supervisor as a panel.")
         for lecturer_id in panel_ids:
             lecturer = lecturer_map.get(lecturer_id)
             if not lecturer or not lecturer["is_available"]:
-                issues.append(f"{project.project_title} includes an unavailable lecturer.")
+                name = lecturer["name"] if lecturer else f"Lecturer #{lecturer_id}"
+                project_issues.append(f"{label} includes an unavailable lecturer ({name}).")
             if lecturer_id in conflicts.get(project.id, set()):
-                issues.append(f"{project.project_title} has a declared panel conflict.")
+                name = lecturer["name"] if lecturer else f"Lecturer #{lecturer_id}"
+                project_issues.append(f"{label} has a declared panel conflict with {name}.")
+        issues.extend(project_issues)
 
     for lecturer_id, count in workload.items():
         lecturer = lecturer_map.get(lecturer_id)
         if lecturer and count > lecturer["max_panel_load"]:
-            issues.append(
+            issue = (
                 f"{lecturer['name']} exceeds the panel workload limit "
                 f"({count}/{lecturer['max_panel_load']})."
             )
+            issues.append(issue)
+            for project_id, assignment in assignment_map.items():
+                if lecturer_id in (assignment.panel_one_user_id, assignment.panel_two_user_id):
+                    row_issues[project_id].append(issue)
+    return issues, row_issues
+
+
+def validate_panel_state(db: Session, include_revisions: bool = True) -> list[str]:
+    issues, _ = panel_state_issues(
+        active_panel_projects(db),
+        panel_assignment_views(db, include_revisions=include_revisions),
+        ensure_lecturer_settings(db),
+        panel_conflict_map(db),
+    )
     return issues
 
 
+def assert_panel_configuration_valid(
+    db: Session,
+    lecturer_user_ids: set[int] | None = None,
+    project_allocation_ids: set[int] | None = None,
+):
+    """Call after changing settings/conflicts and before committing their transaction.
+
+    Check saved proposals and live publications independently. Optional filters let
+    coordinators fix a lecturer or project without being blocked by unrelated data.
+    """
+    db.flush()
+    projects = active_panel_projects(db)
+    lecturers = ensure_lecturer_settings(db)
+    conflicts = panel_conflict_map(db)
+    issues = []
+    states = [
+        panel_assignment_views(db),
+        [item for item in panel_assignment_views(db, include_revisions=False) if item.status == "published"],
+    ]
+    for assignments in states:
+        _, row_issues = panel_state_issues(projects, assignments, lecturers, conflicts)
+        for assignment in assignments:
+            if lecturer_user_ids is not None or project_allocation_ids is not None:
+                if assignment.project_allocation_id not in (project_allocation_ids or set()) and not (
+                    {assignment.panel_one_user_id, assignment.panel_two_user_id} & (lecturer_user_ids or set())
+                ):
+                    continue
+            issues.extend(row_issues[assignment.project_allocation_id])
+    if issues:
+        raise PanelAllocationError(
+            "This change would invalidate saved or published panel assignments. "
+            + " ".join(dict.fromkeys(issues))
+            + " Reassign the affected panels first."
+        )
+
+
 def lock_panel_assignments(db: Session):
-    # Serialize coordinator writes so validation and publication see one batch.
+    # Project locks serialize the very first generation too, when there are no
+    # assignments yet. Lock in one order across settings, validation and publish.
+    projects = (
+        db.query(StudentProjectAllocation)
+        .filter(StudentProjectAllocation.is_active.is_(True))
+        .order_by(StudentProjectAllocation.id.asc())
+        .populate_existing()
+        .with_for_update()
+        .all()
+    )
     return (
         db.query(PanelAssignment)
+        .filter(PanelAssignment.project_allocation_id.in_([item.id for item in projects]))
         .order_by(PanelAssignment.id.asc())
         .populate_existing()
         .with_for_update()
@@ -657,15 +765,12 @@ def update_panel_assignment(
     try:
         lock_panel_assignments(db)
         stage_panel_assignment(db, assignment, panel_one_user_id, panel_two_user_id)
-        workload = assignment_workload(panel_assignment_views(db))
-        for lecturer in ensure_lecturer_settings(db):
-            if workload[lecturer["user_id"]] > lecturer["max_panel_load"]:
-                raise PanelAllocationError(
-                    f"{lecturer['name']} has reached the panel workload limit."
-                )
+        issues = validate_panel_state(db)
+        if issues:
+            raise PanelAllocationError(" ".join(issues))
         db.commit()
         return get_panel_allocation_state(db)
-    except PanelAllocationError:
+    except Exception:
         db.rollback()
         raise
 
@@ -678,18 +783,47 @@ def validate_panel_assignments(
     try:
         assignments = lock_panel_assignments(db)
         by_id = {item.id: item for item in assignments}
+        by_project = {item.project_allocation_id: item for item in assignments}
         seen = set()
         for update in updates or []:
-            assignment_id = update["assignment_id"]
-            if assignment_id in seen:
+            assignment_id = update.get("assignment_id")
+            project_id = update.get("project_allocation_id")
+            if (assignment_id is None) == (project_id is None):
+                raise PanelAllocationError("Specify either an assignment or a project allocation for each change.")
+            is_new = False
+            if assignment_id is not None:
+                assignment = by_id.get(assignment_id)
+                if assignment is None:
+                    raise PanelAllocationError("Active panel assignment not found.")
+                project_id = assignment.project_allocation_id
+            else:
+                project = db.get(StudentProjectAllocation, project_id)
+                if not project or not project.is_active:
+                    raise PanelAllocationError("Active project allocation not found.")
+                if project_id in by_project:
+                    raise PanelAllocationError(
+                        "This project already has an assignment. Refresh the page and edit its existing assignment."
+                    )
+                # Stage and validate this detached object before adding it, so
+                # autoflush cannot insert an incomplete or invalid pair.
+                assignment = PanelAssignment(
+                    project_allocation_id=project_id,
+                    created_by_user_id=coordinator_user_id,
+                    status="draft",
+                )
+                is_new = True
+            if project_id in seen:
                 raise PanelAllocationError("An assignment may only appear once in a validation request.")
-            seen.add(assignment_id)
-            assignment = by_id.get(assignment_id)
-            if assignment is None:
-                raise PanelAllocationError("Panel assignment not found.")
+            seen.add(project_id)
             stage_panel_assignment(
                 db, assignment, update["panel_one_user_id"], update["panel_two_user_id"],
             )
+            if is_new:
+                db.add(assignment)
+                db.flush()
+                assignments.append(assignment)
+                by_id[assignment.id] = assignment
+                by_project[project_id] = assignment
 
         # Check the final combined batch, allowing balanced swaps between projects.
         issues = validate_panel_state(db)
@@ -716,30 +850,66 @@ def validate_panel_assignments(
             )
         db.commit()
         return get_panel_allocation_state(db)
-    except PanelAllocationError:
+    except Exception:
         db.rollback()
         raise
 
 
-def publish_panel_assignments(db: Session, coordinator_user_id: int):
+def publish_panel_assignments(
+    db: Session,
+    coordinator_user_id: int,
+    assignment_ids: list[int] | None = None,
+):
     try:
         assignments = lock_panel_assignments(db)
         if not assignments:
             raise PanelAllocationError("No panel assignments are available to publish.")
         revisions = {item.assignment_id: item for item in db.query(PanelAssignmentRevision).all()}
-        for assignment in assignments:
+        by_id = {item.id: item for item in assignments}
+        if assignment_ids is None:
+            selected = [
+                item for item in assignments
+                if revisions.get(item.id, item).status == "ready"
+            ]
+        else:
+            if len(set(assignment_ids)) != len(assignment_ids):
+                raise PanelAllocationError("Select each assignment only once.")
+            if any(item_id not in by_id for item_id in assignment_ids):
+                raise PanelAllocationError("An active selected assignment was not found. Refresh the page.")
+            selected = [by_id[item_id] for item_id in assignment_ids]
+        if not selected:
+            raise PanelAllocationError("No ready assignments are selected. Save and validate changes first.")
+        for assignment in selected:
             target = revisions.get(assignment.id, assignment)
-            if target.status not in {"ready", "published"} or (
-                target.status == "ready" and target.validated_at is None
-            ):
-                raise PanelAllocationError("Validate all manual overrides before publishing.")
-        issues = validate_panel_state(db)
+            if target.status != "ready" or target.validated_at is None:
+                raise PanelAllocationError("Save and validate every selected assignment before publishing.")
+
+        selected_ids = {item.id for item in selected}
+        # Unselected publications remain live even if they have pending revisions.
+        # Also reserve existing unpublished pairs. A balanced swap that releases
+        # live capacity must be published in the same batch as the consuming edit.
+        resulting_assignments = [
+            SimpleNamespace(
+                project_allocation_id=item.project_allocation_id,
+                panel_one_user_id=(revisions[item.id].panel_one_user_id if item.id in selected_ids and item.id in revisions else item.panel_one_user_id),
+                panel_two_user_id=(revisions[item.id].panel_two_user_id if item.id in selected_ids and item.id in revisions else item.panel_two_user_id),
+            )
+            for item in assignments
+        ]
+        issues, _ = panel_state_issues(
+            active_panel_projects(db), resulting_assignments,
+            ensure_lecturer_settings(db), panel_conflict_map(db),
+        )
         if issues:
-            raise PanelAllocationError(" ".join(issues))
+            raise PanelAllocationError(
+                "The selected batch cannot be published while other assignments remain unchanged. "
+                + " ".join(issues)
+                + " Publish dependent ready changes together, or adjust the proposed panels."
+            )
 
         now = utc_now()
         changed = []
-        for assignment in assignments:
+        for assignment in selected:
             revision = revisions.get(assignment.id)
             if revision:
                 assignment.panel_one_user_id = revision.panel_one_user_id
@@ -752,8 +922,17 @@ def publish_panel_assignments(db: Session, coordinator_user_id: int):
                 assignment.published_at = now
                 changed.append(assignment)
         run_ids = {item.allocation_run_id for item in changed if item.allocation_run_id}
+        db.flush()
         if run_ids:
-            db.query(PanelAllocationRun).filter(PanelAllocationRun.id.in_(run_ids)).update(
+            # A partially published run stays validated until all its active rows
+            # are published; row statuses remain the source of truth.
+            incomplete_run_ids = {
+                item.allocation_run_id for item in assignments
+                if item.status != "published"
+                or (item.id in revisions and item.id not in selected_ids)
+            }
+            completed_run_ids = run_ids - incomplete_run_ids
+            db.query(PanelAllocationRun).filter(PanelAllocationRun.id.in_(completed_run_ids)).update(
                 {
                     PanelAllocationRun.status: "published",
                     PanelAllocationRun.published_by_user_id: coordinator_user_id,
@@ -762,19 +941,14 @@ def publish_panel_assignments(db: Session, coordinator_user_id: int):
                 synchronize_session=False,
             )
         db.commit()
-        return get_panel_allocation_state(db)
-    except PanelAllocationError:
+        return {**get_panel_allocation_state(db), "published_count": len(changed)}
+    except Exception:
         db.rollback()
         raise
 
 
 def get_panel_allocation_state(db: Session, include_revisions: bool = True):
-    projects = (
-        db.query(StudentProjectAllocation)
-        .filter(StudentProjectAllocation.is_active.is_(True))
-        .order_by(StudentProjectAllocation.id.asc())
-        .all()
-    )
+    projects = active_panel_projects(db)
     assignments = panel_assignment_views(db, include_revisions=include_revisions)
     assignment_map = {
         assignment.project_allocation_id: assignment
@@ -788,6 +962,11 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
     for assignment in assignments:
         user_ids.update(
             (assignment.panel_one_user_id, assignment.panel_two_user_id)
+        )
+        user_ids.update(
+            user_id for user_id in (
+                assignment.published_panel_one_user_id, assignment.published_panel_two_user_id,
+            ) if user_id is not None
         )
     users = {
         user.id: user
@@ -805,6 +984,14 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
     }
     workload = assignment_workload(assignments)
     lecturers = ensure_lecturer_settings(db)
+    lecturer_map = {item["user_id"]: item for item in lecturers}
+    published_assignments = [
+        item for item in panel_assignment_views(db, include_revisions=False)
+        if item.status == "published"
+    ]
+    published_load = assignment_workload(published_assignments)
+    conflicts = panel_conflict_map(db)
+    issues, row_issues = panel_state_issues(projects, assignments, lecturers, conflicts)
 
     rows = []
     for project in projects:
@@ -816,6 +1003,40 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
         )
         student = users.get(project.student_user_id)
         supervisor = users.get(project.supervisor_user_id)
+        published_panel_ids = (
+            [assignment.published_panel_one_user_id, assignment.published_panel_two_user_id]
+            if assignment and assignment.published_panel_one_user_id is not None else []
+        )
+        panel_reasons = []
+        if assignment and (include_revisions or assignment.status == "published"):
+            for lecturer_id in panel_ids:
+                lecturer = lecturer_map.get(lecturer_id)
+                if not lecturer:
+                    panel_reasons.append("Lecturer account is no longer active; review this assignment.")
+                    continue
+                match = expertise_cost(project.project_area, lecturer)
+                reason = (
+                    "Matching project area" if match == 0
+                    else "Related department or expertise" if match == 60
+                    else "Eligible lecturer selected to balance workload" if assignment.allocation_method == "automatic"
+                    else "Manually selected lecturer"
+                )
+                panel_reasons.append(
+                    f"{reason}; saved workload {workload[lecturer_id]}/{lecturer['max_panel_load']}."
+                )
+        if not assignment:
+            eligible = [
+                item for item in lecturers
+                if item["is_available"]
+                and item["user_id"] != project.supervisor_user_id
+                and item["user_id"] not in conflicts.get(project.id, set())
+                and max(workload[item["user_id"]], published_load[item["user_id"]]) < item["max_panel_load"]
+            ]
+            if len(eligible) < 2:
+                row_issues[project.id].append(
+                    f"Only {len(eligible)} eligible lecturer(s) have remaining capacity; two are required. "
+                    "Review availability, capacity and project conflicts."
+                )
         rows.append({
             "id": assignment.id if assignment else None,
             "project_allocation_id": project.id,
@@ -862,6 +1083,19 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
                 if panel_ids
                 else None
             ),
+            "published_panel_one_user_id": published_panel_ids[0] if published_panel_ids else None,
+            "published_panel_two_user_id": published_panel_ids[1] if published_panel_ids else None,
+            "published_panel_one_name": (
+                user_display_name(users.get(published_panel_ids[0]), lecturer_profiles.get(published_panel_ids[0]))
+                if published_panel_ids else None
+            ),
+            "published_panel_two_name": (
+                user_display_name(users.get(published_panel_ids[1]), lecturer_profiles.get(published_panel_ids[1]))
+                if published_panel_ids else None
+            ),
+            "has_pending_revision": assignment.has_pending_revision if assignment else False,
+            "panel_reasons": panel_reasons,
+            "issues": row_issues[project.id] if include_revisions else [],
             "status": assignment.status if assignment else "unassigned",
             "allocation_method": (
                 assignment.allocation_method
@@ -874,16 +1108,26 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
         {
             **lecturer,
             "assigned_count": workload[lecturer["user_id"]],
+            "published_count": published_load[lecturer["user_id"]],
         }
         for lecturer in lecturers
     ]
-    issues = validate_panel_state(db, include_revisions=include_revisions) if projects else []
+    project_ids = {item.id for item in projects}
     return {
         "assignments": rows,
         "lecturers": lecturer_rows,
         "issues": issues,
+        "conflicts": [
+            {
+                "id": item.id,
+                "project_allocation_id": item.project_allocation_id,
+                "lecturer_user_id": item.lecturer_user_id,
+                "reason": item.reason,
+            }
+            for item in db.query(PanelConflict).order_by(PanelConflict.id.asc()).all()
+            if item.project_allocation_id in project_ids
+        ],
         "is_published": bool(assignments) and len(assignments) == len(projects)
         and all(item.status == "published" for item in assignments),
-        "has_published_assignments": db.query(PanelAssignment)
-        .filter(PanelAssignment.status == "published").first() is not None,
+        "has_published_assignments": bool(published_assignments),
     }

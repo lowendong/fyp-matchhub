@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 from app.db import Base
 from app.models.application import StudentOwnProposal
 from app.models.fyp_title import FypTitle, FypTitleStatus
+from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.topic_review import TopicClearance, TopicEmbedding, TopicPairReview, TopicProposalVersion, TopicReviewGuard
@@ -111,6 +112,45 @@ class TopicSimilarityTest(unittest.TestCase):
         self.assertEqual([[m["title"] for m in t["matches"]] for t in result["topics"]], [["A"], ["A"]])
         self.assertNotIn("groups", result)
 
+    def test_review_dashboard_includes_departments_and_separate_approved_titles(self):
+        from datetime import datetime
+        self.db.add(LecturerProfile(user_id=self.lecturer.id, department="Department of Software Engineering", staff_id="SE012"))
+        other = self.user("AI Lecturer", UserRole.lecturer)
+        self.db.add(LecturerProfile(user_id=other.id, department="Artificial Intelligence", staff_id="AI003"))
+        pending = self.title("SE pending", [1, 0])
+        published = self.title("AI approved", [1, 0])
+        published.lecturer_user_id = other.id
+        published.status = FypTitleStatus.approved
+        published.reviewed_at = datetime(2026, 9, 29, 17, 47)
+        self.title("Draft", [1, 0]).status = FypTitleStatus.draft
+        self.title("Rejected", [1, 0]).status = FypTitleStatus.rejected
+        self.db.commit()
+        result = review_dashboard(self.coordinator, self.db)
+        self.assertEqual([topic["key"] for topic in result["topics"]], [f"lecturer:{pending.id}"])
+        self.assertEqual(result["topics"][0]["department"], "Department of Software Engineering")
+        self.assertEqual(result["topics"][0]["staff_id"], "SE012")
+        self.assertEqual([topic["title"] for topic in result["approved_topics"]], ["AI approved"])
+        self.assertEqual(result["approved_topics"][0]["department"], "Artificial Intelligence")
+        self.assertEqual(result["approved_topics"][0]["approved_at"], published.reviewed_at)
+        self.approve(f"lecturer:{pending.id}", result["topics"][0])
+        refreshed = review_dashboard(self.coordinator, self.db)
+        self.assertEqual(refreshed["topics"], [])
+        self.assertEqual({topic["title"] for topic in refreshed["approved_topics"]}, {"AI approved", "SE pending"})
+
+    def test_approved_list_remains_available_when_screening_is_offline_or_department_is_missing(self):
+        pending = self.title("Pending without profile", [1, 0])
+        self.title("Published without profile", [1, 0]).status = FypTitleStatus.approved
+        self.db.query(TopicEmbedding).delete()
+        self.db.commit()
+        with patch("app.services.topic_similarity.encode_proposals", side_effect=TopicReviewError("Model offline")):
+            result = review_dashboard(self.coordinator, self.db)
+        self.assertFalse(result["screening_available"])
+        self.assertEqual(result["topics"][0]["key"], f"lecturer:{pending.id}")
+        self.assertIsNone(result["topics"][0]["department"])
+        self.assertIsNone(result["topics"][0]["review_token"])
+        self.assertEqual(result["approved_topics"][0]["title"], "Published without profile")
+        self.assertIsNone(result["approved_topics"][0]["department"])
+
     def test_all_matches_above_strict_threshold_no_top_k(self):
         candidate = self.title("Candidate", [1, 0])
         for index in range(8):
@@ -123,6 +163,64 @@ class TopicSimilarityTest(unittest.TestCase):
         result = self.current(f"lecturer:{candidate.id}")
         self.assertEqual(len(result["matches"]), 8)
         self.assertTrue(all(m["score"] > .5 for m in result["matches"]))
+
+    def test_coordinator_project_details_returns_full_saved_submission_and_active_quota(self):
+        from app.db import get_db
+        from app.routers.auth import get_current_user
+        from app.routers.topic_review import router
+        title = self.title("Full lecturer submission", [1, 0], quota=4)
+        title.required_skills = "Python, SQL"
+        title.preferred_skills = "React; Data Analysis"
+        title.potential_collaborator = "UM Digital Library"
+        title.prerequisite_courses = "Database; Software Engineering"
+        title.tools = "MySQL\nFastAPI"
+        title.allocated_count = 99  # The response must use current active allocations.
+        self.db.add(LecturerProfile(user_id=self.lecturer.id, department="Artificial Intelligence"))
+        inactive_student = self.user("Former Student", UserRole.student)
+        for student, active in [(self.student, True), (inactive_student, False)]:
+            self.db.add(StudentProjectAllocation(student_user_id=student.id, source_type="ranked_title",
+                fyp_title_id=title.id, supervisor_user_id=self.lecturer.id, project_title=title.title, is_active=active))
+        self.db.commit()
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: self.db
+        app.dependency_overrides[get_current_user] = lambda: self.coordinator
+        with patch("app.services.topic_similarity.encode_proposals", side_effect=AssertionError("Details must not require screening")), TestClient(app) as client:
+            for status in [FypTitleStatus.pending, FypTitleStatus.approved, FypTitleStatus.rejected, FypTitleStatus.revision_requested]:
+                title.status = status
+                self.db.commit()
+                response = client.get(f"/api/topic-review/coordinator/proposals/{title.id}")
+                self.assertEqual(response.status_code, 200, response.text)
+                details = response.json()
+                self.assertEqual(details["status"], status.value)
+                for field in ["title", "required_skills", "preferred_skills", "potential_collaborator", "tools", "prerequisite_courses", "description", "expected_outcome", "quota"]:
+                    self.assertEqual(details[field], getattr(title, field))
+                self.assertEqual(details["department"], "Artificial Intelligence")
+                self.assertEqual(details["lecturer_name"], "Lecturer Test")
+                self.assertEqual(details["allocated_count"], 1)
+                self.assertEqual(details["student_names"], [])
+                self.assertNotIn("review_token", details)
+                self.assertEqual(title.allocated_count, 99, "Viewing details must not change the saved title.")
+        self.assertEqual(self.db.query(TopicClearance).count(), 0)
+
+    def test_coordinator_project_details_blocks_other_roles_drafts_and_missing_titles(self):
+        from app.db import get_db
+        from app.routers.auth import get_current_user
+        from app.routers.topic_review import router
+        title = self.title("Submitted", [1, 0])
+        draft = self.title("Private draft", [1, 0])
+        draft.status = FypTitleStatus.draft
+        self.db.commit()
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: self.db
+        with TestClient(app) as client:
+            for user in [self.lecturer, self.student, self.user("Collaborator", UserRole.collaborator), self.user("Admin", UserRole.admin)]:
+                app.dependency_overrides[get_current_user] = lambda: user
+                self.assertEqual(client.get(f"/api/topic-review/coordinator/proposals/{title.id}").status_code, 403)
+            app.dependency_overrides[get_current_user] = lambda: self.coordinator
+            self.assertEqual(client.get(f"/api/topic-review/coordinator/proposals/{draft.id}").status_code, 404)
+            self.assertEqual(client.get("/api/topic-review/coordinator/proposals/999999").status_code, 404)
 
     def test_approval_publishes_despite_advisory_match_without_pair_decisions(self):
         self.title("Published", [1, 0]).status = FypTitleStatus.approved

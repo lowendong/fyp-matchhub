@@ -41,6 +41,11 @@ class OwnProposalReviewRequest(BaseModel):
     review_token: str | None = None
 
 
+class OwnProposalStudentDocument(BaseModel):
+    id: int
+    name: str
+
+
 class OwnProposalResponse(BaseModel):
     id: int
     student_id: int
@@ -53,6 +58,8 @@ class OwnProposalResponse(BaseModel):
     student_tools_proficiency: str | None = None
     student_technical_skills: str | None = None
     student_completed_courses: str | None = None
+    student_project_experience: str | None = None
+    student_uploaded_documents: list[OwnProposalStudentDocument] = Field(default_factory=list)
     student_ai_summary: str | None = None
     lecturer_name: str | None = None
     lecturer_email: str | None = None

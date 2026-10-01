@@ -190,6 +190,7 @@ export function StatusPill({ status }) {
   if (['pending', 'under review', 'revision', 'closing soon', 'needs review', 'pending coordinator review', 'shortlisted', 'due today'].some((x) => value.includes(x))) tone = 'amber';
   if (['full', 'rejected', 'inactive', 'waitlist', 'waitlisted', 'closed', 'overdue'].some((x) => value.includes(x))) tone = 'red';
   if (['draft'].some((x) => value.includes(x))) tone = 'purple';
+  if (['not open yet', 'policy unavailable'].includes(value)) tone = 'amber';
   return <Badge tone={tone}>{status}</Badge>;
 }
 

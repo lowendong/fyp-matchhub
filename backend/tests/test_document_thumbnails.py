@@ -12,6 +12,7 @@ from PIL import Image
 from app.routers.application import (
     get_authorized_applicant_document,
     preview_applicant_document,
+    preview_own_proposal_student_document,
 )
 
 
@@ -46,6 +47,26 @@ class ApplicantDocumentThumbnailTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught:
             get_authorized_applicant_document(1, 2, 3, None, student)
         self.assertEqual(caught.exception.status_code, 403)
+
+    def test_own_proposal_preview_renders_pdf_cover_and_uploaded_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pdf_path = Path(folder) / "portfolio.pdf"
+            with pymupdf.open() as pdf:
+                pdf.new_page().insert_text((72, 72), "Portfolio cover")
+                pdf.save(str(pdf_path))
+            image_path = Path(folder) / "screenshot.png"
+            Image.new("RGB", (400, 300), "#2864b4").save(image_path)
+
+            for path in (pdf_path, image_path):
+                document = SimpleNamespace(file_path=str(path), original_filename=path.name)
+                with self.subTest(filename=path.name), patch(
+                    "app.routers.application.get_authorized_own_proposal_document", return_value=document
+                ):
+                    response = preview_own_proposal_student_document(1, 2, None, None)
+                    self.assertEqual(response.media_type, "image/png")
+                    with Image.open(BytesIO(response.body)) as preview:
+                        self.assertLessEqual(preview.width, 260)
+                        self.assertLessEqual(preview.height, 360)
 
 
 if __name__ == "__main__":

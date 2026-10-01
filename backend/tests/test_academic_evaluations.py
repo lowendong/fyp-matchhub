@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -14,6 +15,7 @@ from app.routers.academic_submissions import (
     RUBRICS,
     get_lecturer_submissions,
     publish_lecturer_evaluation,
+    rubric_for_evaluation,
     save_lecturer_evaluation_draft,
     student_submission_state,
 )
@@ -39,6 +41,13 @@ class AcademicEvaluationWorkflowTest(unittest.TestCase):
             role=role,
             is_active=True,
         )
+
+    def test_viva_uses_monitoring_dimensions_but_keeps_published_legacy_results(self):
+        self.assertEqual(RUBRICS["viva"], RUBRICS["monitoring"])
+        self.assertEqual(len(RUBRICS["viva"]), 9)
+        self.assertEqual(RUBRICS["viva"][-1]["category"], "Soft Skills Dimensions")
+        legacy_result = SimpleNamespace(status="published", criteria={"project_content": "Satisfactory"})
+        self.assertEqual(rubric_for_evaluation("viva", legacy_result)[0]["code"], "project_content")
 
     def test_panel_draft_is_private_and_published_result_reaches_student(self):
         with self.Session() as db:
@@ -160,6 +169,26 @@ class AcademicEvaluationWorkflowTest(unittest.TestCase):
                 )
             self.assertEqual(invalid_overall.exception.status_code, 400)
 
+            with self.assertRaises(HTTPException) as old_viva_criterion:
+                save_lecturer_evaluation_draft(
+                    submissions["viva"].id,
+                    AcademicEvaluationUpsert(criteria={"project_content": "Satisfactory"}),
+                    db=db,
+                    current_user=panel_two,
+                )
+            self.assertEqual(old_viva_criterion.exception.status_code, 400)
+
+            viva_ratings = {item["code"]: "Satisfactory" for item in RUBRICS["viva"]}
+            viva_result = publish_lecturer_evaluation(
+                submissions["viva"].id,
+                AcademicEvaluationUpsert(overall_result="Satisfactory", criteria=viva_ratings),
+                db=db,
+                current_user=panel_two,
+            )["evaluation"]
+            self.assertEqual(len(viva_result["criteria"]), 9)
+            self.assertEqual(viva_result["criteria"][0]["label"], "Objectives")
+            self.assertEqual(student_submission_state(db, project)["results"]["viva"]["panel_2"]["overall_result"], "Satisfactory")
+
             for unauthorized in (supervisor, outsider):
                 with self.assertRaises(HTTPException) as denied:
                     save_lecturer_evaluation_draft(
@@ -177,7 +206,7 @@ class AcademicEvaluationWorkflowTest(unittest.TestCase):
                     current_user=panel_one,
                 )
             self.assertEqual(final_report_denied.exception.status_code, 403)
-            self.assertEqual(db.query(AcademicProjectEvaluation).count(), 1)
+            self.assertEqual(db.query(AcademicProjectEvaluation).count(), 2)
 
 
 if __name__ == "__main__":

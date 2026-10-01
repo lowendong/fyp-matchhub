@@ -1,68 +1,213 @@
-import { useEffect, useState } from 'react';
-import { Breadcrumb, Badge, Card, Field, Table } from '../components/UI.jsx';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Breadcrumb, Badge, Card, PageHeader, Table } from '../components/UI.jsx';
+import { DepartmentTabs, departmentCategory, projectDepartments } from '../components/DepartmentTabs.jsx';
+import { CompactSimilarityMatches, ProposalPageBack } from '../components/ProposalSimilarity.jsx';
 import { SimilarityMatches } from '../components/TopicSimilarity.jsx';
 import { topicReviewApi } from '../services/api.js';
+import CoordinatorTitleDetails, { coordinatorTitlePath } from './CoordinatorTitleDetails.jsx';
 
-export default function TopicReviewPage() {
-  const [data, setData] = useState({ topics: [], screening_available: false });
+function formatDate(value) {
+  if (!value) return 'Not recorded';
+  return new Date(value).toLocaleString('en-GB', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+export default function TopicReviewPage({ projectId }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnContext = location.state?.reviewContext;
+  const [data, setData] = useState({ topics: [], approved_topics: [], screening_available: false });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [query, setQuery] = useState('');
-  const [selectedKey, setSelectedKey] = useState(null);
-  const [reason, setReason] = useState('');
+  const [selectedDepartment, setSelectedDepartment] = useState(returnContext?.selectedDepartment || 'Software Engineering');
+  const departmentInitialized = useRef(Boolean(returnContext));
+  const [selectedKey, setSelectedKey] = useState(returnContext?.selectedKey || null);
+  const [matchCategory, setMatchCategory] = useState(returnContext?.matchCategory || 'lecturer');
+  const [matchReturnTo, setMatchReturnTo] = useState(returnContext?.matchReturnTo || null);
   const [loadFailed, setLoadFailed] = useState(false);
+  useLayoutEffect(() => {
+    if (!projectId && selectedKey) window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [projectId, selectedKey]);
+
   async function load() {
     setLoading(true);
-    try { setData(await topicReviewApi.getReview()); setLoadFailed(false); }
-    catch (e) { setError(e.message); setLoadFailed(true); }
-    finally { setLoading(false); }
-  }
-  useEffect(() => { load(); }, []);
-  const selected = data.topics.find(t => t.key === selectedKey);
-  const filtered = data.topics.filter(t => `${t.title} ${t.lecturer_name}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const review = topic => ({ ...topic, screening_available: data.screening_available && !loadFailed, screening_error: data.screening_error, threshold: data.threshold });
-  async function save(topic, decision) {
-    setSaving(true); setError(''); setNotice('');
+    setError('');
     try {
-      await topicReviewApi.reviewProposal(topic.key, { content_hash: topic.content_hash, review_token: topic.review_token, decision,
-        reason: decision === 'approved' ? 'Approved after reviewing project scope and similarity matches.' : reason.trim() });
-      setSelectedKey(null); setReason(''); await load();
+      const result = await topicReviewApi.getReview();
+      setData(result);
+      setLoadFailed(false);
+      if (!departmentInitialized.current) {
+        const departments = [...(result.topics || []), ...(result.approved_topics || [])].map(topic => departmentCategory(topic.department));
+        if (departments.length && !departments.includes('Software Engineering')) {
+          setSelectedDepartment(projectDepartments.find(department => departments.includes(department)) || 'Department not set');
+        }
+        departmentInitialized.current = true;
+      }
+    } catch (e) {
+      setError(e.message);
+      setLoadFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => { if (!projectId) load(); }, [projectId]);
+  useEffect(() => {
+    if (projectId) return;
+    setSelectedKey(returnContext?.selectedKey || null);
+    setMatchCategory(returnContext?.matchCategory || 'lecturer');
+    setMatchReturnTo(returnContext?.matchReturnTo || null);
+    if (returnContext?.selectedDepartment) setSelectedDepartment(returnContext.selectedDepartment);
+  }, [projectId, location.key]);
+
+  const topics = data.topics || [];
+  const approvedTopics = data.approved_topics || [];
+  const selected = [...topics, ...approvedTopics].find(topic => topic.key === selectedKey);
+  const selectedIsApproved = approvedTopics.some(topic => topic.key === selectedKey);
+  const pending = topics.filter(topic => departmentCategory(topic.department) === selectedDepartment);
+  const approved = approvedTopics.filter(topic => departmentCategory(topic.department) === selectedDepartment);
+  const hasUnassigned = [...topics, ...approvedTopics].some(topic => departmentCategory(topic.department) === 'Department not set');
+  const review = topic => ({ ...topic, screening_available: data.screening_available && !loadFailed, screening_error: data.screening_error, threshold: data.threshold });
+  const openTopic = (topic, category = 'lecturer', returnTo = null) => {
+    setSelectedKey(topic.key); setMatchCategory(category); setMatchReturnTo(returnTo); setNotice('');
+    if (!projectId) navigate('/coordinator/title-review', { replace: true, state: {
+      reviewContext: { selectedKey: topic.key, matchCategory: category, selectedDepartment, matchReturnTo: returnTo },
+    } });
+  };
+  const backToList = () => {
+    setSelectedKey(null); setMatchReturnTo(null);
+    navigate('/coordinator/title-review', { replace: true, state: { reviewContext: { selectedKey: null, selectedDepartment } } });
+  };
+  const changeCategory = category => {
+    setMatchCategory(category);
+    navigate(location.pathname, { replace: true, state: { ...location.state,
+      reviewContext: { selectedKey, matchCategory: category, selectedDepartment, matchReturnTo } } });
+  };
+
+  async function save(topic, decision) {
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      await topicReviewApi.reviewProposal(topic.key, {
+        content_hash: topic.content_hash, review_token: topic.review_token, decision,
+        reason: 'Approved after reviewing project scope and similarity matches.',
+      });
+      backToList();
+      await load();
       setNotice(decision === 'approved' ? 'Topic approved and published.' : 'Proposal decision saved.');
-    } catch (e) { await load(); setError(e.message); }
-    finally { setSaving(false); }
+    } catch (e) {
+      await load();
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
   }
   const canApprove = topic => !loading && !saving && !loadFailed && data.screening_available && topic.review_token
     && topic.title.trim() && topic.description.trim() && topic.expected_outcome.trim();
-  return <div className="project-browser-page coordinator-module-page topic-review-page">
-    <section className="project-browser-hero compact-project-hero coordinator-module-hero"><div className="project-browser-hero-inner">
-      {selected && <button className="secondary-btn back-inline-btn" onClick={() => { setSelectedKey(null); setReason(''); }}>← Back to title list</button>}
-      <h1>{selected ? 'Review lecturer proposal' : 'FYP Title Review'}</h1>
-      <p>Review lecturer submissions in submission order. Approval publishes a topic immediately.</p><span><Breadcrumb>FYP Coordinator · Title Review</Breadcrumb></span>
-    </div></section>
-    <section className="project-browser-content coordinator-module-content topic-review-content">
-      {error && <div className="form-alert error" role="alert">{error}</div>}
+
+  const detailNavigation = {
+    returnTo: '/coordinator/title-review',
+    reviewContext: { selectedKey, matchCategory, selectedDepartment, matchReturnTo },
+  };
+
+  if (projectId) return <CoordinatorTitleDetails key={projectId} projectId={projectId} onOpenReview={(topic, category) => {
+    const returnTo = coordinatorTitlePath(projectId);
+    openTopic(topic, category, returnTo);
+    navigate('/coordinator/title-review', { state: { returnTo,
+      reviewContext: { selectedKey: topic.key, matchCategory: category, selectedDepartment, matchReturnTo: returnTo } } });
+  }} />;
+
+  const statusAlerts = <>
+      {error && <div className="form-alert error" role="alert">{error}
+        {loadFailed && <button type="button" className="secondary-btn small" disabled={loading || saving} onClick={load}>Try again</button>}
+      </div>}
       {notice && <div className="form-alert success" role="status">{notice}</div>}
-      {!loading && !data.screening_available && <div className="topic-screening-alert" role="alert"><strong>Similarity screening unavailable</strong><p>{data.screening_error} Refresh to retry. Approval is paused; rejection remains available.</p></div>}
-      <div className="topic-review-toolbar"><input aria-label="Search title or lecturer" placeholder="Search title or lecturer…" value={query} onChange={e => setQuery(e.target.value)} />
-        <button className="secondary-btn" disabled={loading || saving} onClick={load}>Refresh proposals</button></div>
+      {!loading && !loadFailed && !data.screening_available && <div className="topic-screening-alert" role="alert">
+        <strong>Similarity screening unavailable</strong>
+        <p>{data.screening_error} Approval is paused; rejection remains available.</p>
+        <button type="button" className="secondary-btn small" disabled={saving} onClick={load}>Retry screening</button>
+      </div>}
       {loading && <p role="status">Checking proposals… The first check may take longer while the similarity model loads.</p>}
-      {!loading && selected ? <>
-        <Card><h2>{selected.title}</h2><p>{selected.lecturer_name}</p><h3>Description</h3><p>{selected.description || 'Not provided'}</p>
-          <h3>Expected outcome</h3><p>{selected.expected_outcome || 'Not provided'}</p><SimilarityMatches review={review(selected)} /></Card>
-        <Card><Field label="Rejection or revision reason"><textarea rows={3} value={reason} onChange={e => setReason(e.target.value)} placeholder="Explain what must change or why the proposal is rejected." /></Field>
-          <div className="topic-action-row"><button className="ghost-btn" disabled={saving || reason.trim().length < 3} onClick={() => save(selected, 'rejected')}>Reject</button>
-            <button className="secondary-btn" disabled={saving || reason.trim().length < 3} onClick={() => save(selected, 'revision')}>Request revision</button>
-            <button className="primary-btn" disabled={!canApprove(selected)} onClick={() => save(selected, 'approved')}>Approve & publish</button></div></Card>
-      </> : !loading && <Card className="topic-title-list-card"><div className="lecturer-card-heading-row"><div><h2>Pending lecturer proposals</h2><p>Earliest submission first · All matches above {((data.threshold ?? .5) * 100).toFixed(0)}% are shown.</p></div><Badge tone="blue">{data.topics.length} pending</Badge></div>
-        {filtered.length ? <Table columns={['Proposed title', 'Lecturer', 'Submitted', 'Action']} rows={filtered} renderRow={topic => <tr key={topic.key} data-topic-key={topic.key}>
-          <td><button className="table-link-name" onClick={() => { setSelectedKey(topic.key); setReason(''); }}>{topic.title}</button><SimilarityMatches review={review(topic)} /></td>
-          <td>{topic.lecturer_name}</td><td>{topic.submitted_at ? new Date(topic.submitted_at).toLocaleString('en-GB') : 'Not recorded'}</td>
-          <td><div className="topic-action-row"><button className="primary-btn small" disabled={!canApprove(topic)} onClick={() => save(topic, 'approved')}>Approve</button>
-            <button className="ghost-btn small" disabled={saving} onClick={() => { setSelectedKey(topic.key); setReason(''); }}>Reject / review</button></div></td>
-        </tr>} /> : <p className="empty-note">{query ? 'No matching proposals.' : 'No proposals awaiting review.'}</p>}
-      </Card>}
+    </>;
+
+  if (selected) return <div className="page-stack lecturer-own-proposal-page proposal-similarity-page coordinator-similarity-page">
+    <PageHeader title={selectedIsApproved ? 'Approved lecturer proposal' : 'Topic Similarity Review'}
+      description="⌂ FYP Coordinator • Title Review"
+      backAction={matchReturnTo ? <ProposalPageBack to={matchReturnTo} label="Back to project details" /> : <button type="button" className="secondary-btn back-inline-btn back-only-btn proposal-page-back"
+        aria-label="Back to title list" title="Back to title list" onClick={backToList} disabled={saving}>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16" /></svg>
+      </button>} />
+    <div className="proposal-similarity-page-grid">
+      <Card className="student-profile-review-card proposal-similarity-context-card">
+        <h2>Submitted title</h2>
+        <Link className="proposal-comparison-title" to={coordinatorTitlePath(selected.id)} state={detailNavigation}
+          title="View project title details">{selected.title}</Link>
+        {selectedIsApproved && <Badge tone="green">Approved</Badge>}
+      </Card>
+      {statusAlerts}
+      {!selectedIsApproved && <SimilarityMatches key={selected.key} review={review(selected)} category={matchCategory} onCategoryChange={changeCategory}
+        getMatchLink={match => match.source !== 'student' ? { to: coordinatorTitlePath(match.key.split(':')[1]), state: detailNavigation } : null} />}
+    </div>
+  </div>;
+
+  return <div className="project-browser-page coordinator-module-page topic-review-page">
+    <section className="project-browser-hero compact-project-hero coordinator-module-hero">
+      <div className="project-browser-hero-inner">
+        <h1>FYP Title Review</h1>
+        <span><Breadcrumb>FYP Coordinator · Title Review</Breadcrumb></span>
+      </div>
+    </section>
+
+    <section className="project-browser-content coordinator-module-content topic-review-content">
+      <DepartmentTabs selected={selectedDepartment} onChange={setSelectedDepartment} includeUnassigned={hasUnassigned} />
+      {statusAlerts}
+      {!loading && <>
+        <Card className="own-proposal-inbox-card coordinator-proposal-card" role="region" aria-label="Pending">
+          <div className="lecturer-card-heading-row"><h2>Pending</h2><Badge tone="blue">{pending.length} pending</Badge></div>
+          {pending.length ? <Table columns={['Supervisor', 'Title', 'Submitted on', 'Action']} rows={pending} renderRow={topic => (
+            <tr key={topic.key} data-topic-key={topic.key}>
+              <td><span className="student-name-normal">{topic.lecturer_name}</span>{topic.staff_id && <span className="table-subtext">{topic.staff_id}</span>}</td>
+              <td>
+                <Link className="table-link-name proposal-title-normal-link" title={topic.title} to={coordinatorTitlePath(topic.id)} state={detailNavigation}>{topic.title}</Link>
+                <CompactSimilarityMatches review={review(topic)} proposalTitle={topic.title} proposalId={topic.id} onOpenCategory={category => openTopic(topic, category)} />
+              </td>
+              <td>{formatDate(topic.submitted_at)}</td>
+              <td><div className="proposal-action-row">
+                <div className="applicant-decision-actions" aria-busy={saving}>
+                  <button type="button" className="applicant-decision-btn approve" aria-label={'Approve proposal from ' + topic.lecturer_name}
+                    title={canApprove(topic) ? 'Approve proposal' : 'Similarity screening must be available before approval'}
+                    disabled={!canApprove(topic)} onClick={() => save(topic, 'approved')}>
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
+                  </button>
+                  <button type="button" className="applicant-decision-btn reject" aria-label={'Reject proposal from ' + topic.lecturer_name}
+                    title="Reject / review" disabled={saving} onClick={() => navigate(coordinatorTitlePath(topic.id), { state: { ...detailNavigation, reviewAction: 'reject' } })}>
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+                  </button>
+                </div>
+                <button type="button" className="row-arrow-btn" aria-label={'View title details for ' + topic.title} onClick={() => openTopic(topic)}>›</button>
+              </div></td>
+            </tr>
+          )} /> : <p className="empty-note">No pending lecturer proposals for {selectedDepartment}.</p>}
+        </Card>
+
+        <Card className="approved-own-proposal-card coordinator-proposal-card" role="region" aria-label="Approved">
+          <div className="lecturer-card-heading-row"><h2>Approved</h2><Badge tone="green">{approved.length} approved</Badge></div>
+          {approved.length ? <Table columns={['Supervisor', 'Title', 'Approved on']} rows={approved} renderRow={topic => (
+            <tr key={topic.key} data-approved-topic-key={topic.key}>
+              <td><span className="student-name-normal">{topic.lecturer_name}</span>{topic.staff_id && <span className="table-subtext">{topic.staff_id}</span>}</td>
+              <td><Link className="table-link-name proposal-title-normal-link" title={topic.title} to={coordinatorTitlePath(topic.id)} state={detailNavigation}>{topic.title}</Link></td>
+              <td><div className="proposal-time-arrow-cell"><span>{formatDate(topic.approved_at)}</span>
+                <button type="button" className="row-arrow-btn" aria-label={'View title details for ' + topic.title}
+                  onClick={() => navigate(coordinatorTitlePath(topic.id), { state: detailNavigation })}>›</button>
+              </div></td>
+            </tr>
+          )} /> : <p className="empty-note">No approved lecturer proposals for {selectedDepartment}.</p>}
+        </Card>
+      </>}
     </section>
   </div>;
 }

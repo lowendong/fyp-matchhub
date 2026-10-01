@@ -19,6 +19,7 @@ from app.schemas.fyp_title import (
     RejectTitleRequest,
 )
 from app.services.topic_similarity import lock_topic_registry, record_proposal_version
+from app.services.deadline_policy import enforce_activity, lock_policy_registry
 from app.routers.topic_review import ProposalDecision, review_proposal
 
 router = APIRouter(prefix="/fyp-titles", tags=["FYP Titles"])
@@ -153,6 +154,8 @@ def create_fyp_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    if payload.submit:
+        enforce_activity(db, "lecturer_title_submission", current_user.id)
     lock_topic_registry(db)
 
     status_value = FypTitleStatus.pending if payload.submit else FypTitleStatus.draft
@@ -218,6 +221,8 @@ def update_my_lecturer_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    if payload.submit:
+        enforce_activity(db, "lecturer_title_submission", current_user.id)
     lock_topic_registry(db)
 
     fyp_title = (
@@ -267,6 +272,7 @@ def delete_my_lecturer_title(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    lock_policy_registry(db)
     lock_topic_registry(db)
 
     fyp_title = (
@@ -287,6 +293,8 @@ def delete_my_lecturer_title(
             detail="Approved title cannot be deleted.",
         )
 
+    if fyp_title.status != FypTitleStatus.draft:
+        enforce_activity(db, "lecturer_title_submission", current_user.id)
     db.delete(fyp_title)
     db.commit()
 

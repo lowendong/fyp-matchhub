@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from io import BytesIO
 import os
 
@@ -10,11 +10,10 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.application import StudentFypRanking, StudentOwnProposal
-from app.models.deadline_event import DeadlineEvent
 from app.models.fyp_title import FypTitle
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
-from app.models.student_profile import StudentProfile
+from app.models.student_profile import StudentDocument, StudentProfile
 from app.models.user import User, UserRole
 from app.models.topic_review import TopicClearance
 from app.routers.auth import get_current_user
@@ -29,6 +28,7 @@ from app.schemas.application import (
 )
 from app.services.allocation_engine import generate_allocation
 from app.services.profile_completion import missing_submission_profile_fields
+from app.services.deadline_policy import enforce_activity, lock_policy_registry, lock_rankings_after_decision, user_scope
 from app.services.panel_allocation_engine import (
     PanelAllocationError,
     create_own_proposal_project_allocation,
@@ -157,6 +157,7 @@ def build_own_proposal_response(
     lecturer: User | None = None,
     student_profile: StudentProfile | None = None,
     lecturer_profile: LecturerProfile | None = None,
+    student_documents: list[StudentDocument] | None = None,
 ):
     student = student or proposal.student
     lecturer = lecturer or proposal.lecturer
@@ -173,6 +174,11 @@ def build_own_proposal_response(
         "student_tools_proficiency": student_profile.tools_proficiency if student_profile else None,
         "student_technical_skills": student_profile.technical_skills if student_profile else None,
         "student_completed_courses": student_profile.completed_courses if student_profile else None,
+        "student_project_experience": student_profile.project_experience if student_profile else None,
+        "student_uploaded_documents": [
+            {"id": document.id, "name": document.original_filename}
+            for document in student_documents or []
+        ],
         "student_ai_summary": student_profile.ai_summary if student_profile else None,
         "lecturer_name": get_user_display_name(lecturer, lecturer_profile),
         "lecturer_email": (lecturer_profile.email if lecturer_profile and lecturer_profile.email else lecturer.email if lecturer else None),
@@ -260,6 +266,7 @@ def submit_my_rankings(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
+    enforce_activity(db, "student_ranking", current_user.id)
 
     existing_own_proposal_count = (
         db.query(StudentOwnProposal)
@@ -284,22 +291,6 @@ def submit_my_rankings(
         raise HTTPException(
             status_code=400,
             detail="Duplicate FYP titles are not allowed in ranking.",
-        )
-
-    ranking_deadline = (
-        db.query(DeadlineEvent)
-        .filter(
-            DeadlineEvent.deadline_date.is_not(None),
-            DeadlineEvent.title.ilike("%ranking%"),
-        )
-        .order_by(DeadlineEvent.deadline_date.desc())
-        .first()
-    )
-    malaysia_today = datetime.now(timezone(timedelta(hours=8))).date()
-    if ranking_deadline and malaysia_today > ranking_deadline.deadline_date:
-        raise HTTPException(
-            status_code=400,
-            detail="The student ranking deadline has passed. Rankings can no longer be submitted or changed.",
         )
 
     approved_titles = (
@@ -375,6 +366,7 @@ def delete_my_rankings(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
+    enforce_activity(db, "student_ranking", current_user.id)
 
     deleted_count = (
         db.query(StudentFypRanking)
@@ -570,6 +562,7 @@ def submit_my_own_proposal(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
+    enforce_activity(db, "student_own_title_submission", current_user.id)
     lock_topic_registry(db)
 
     existing_ranking_count = (
@@ -619,16 +612,20 @@ def submit_my_own_proposal(
             detail="You already submitted one own FYP title to this lecturer. Please choose a different lecturer.",
         )
 
-    submitted_lecturer_count = (
+    active_submission_count = (
         db.query(StudentOwnProposal)
-        .filter(StudentOwnProposal.student_id == current_user.id)
+        .filter(
+            StudentOwnProposal.student_id == current_user.id,
+            StudentOwnProposal.status != "Rejected",
+        )
         .count()
     )
 
-    if not existing_proposal and submitted_lecturer_count >= OWN_PROPOSAL_LECTURER_LIMIT:
+    uses_new_slot = not existing_proposal or existing_proposal.status == "Rejected"
+    if uses_new_slot and active_submission_count >= OWN_PROPOSAL_LECTURER_LIMIT:
         raise HTTPException(
             status_code=400,
-            detail="You can submit own FYP proposals to at most 5 different lecturers.",
+            detail="You can have at most 5 active own FYP proposals. A rejected proposal frees a submission slot.",
         )
 
     if not existing_proposal:
@@ -681,6 +678,15 @@ def get_lecturer_own_proposals(
         for student in db.query(User).filter(User.id.in_(student_ids)).all()
     } if student_ids else {}
     student_profiles = get_student_profile_map(db, student_ids)
+    documents_by_student: dict[int, list[StudentDocument]] = {}
+    if student_ids:
+        for document in (
+            db.query(StudentDocument)
+            .filter(StudentDocument.student_user_id.in_(student_ids))
+            .order_by(StudentDocument.id.asc())
+            .all()
+        ):
+            documents_by_student.setdefault(document.student_user_id, []).append(document)
     lecturer_profile = (
         db.query(LecturerProfile)
         .filter(LecturerProfile.user_id == current_user.id)
@@ -698,7 +704,8 @@ def get_lecturer_own_proposals(
     result = []
     for proposal in proposals:
         item = build_own_proposal_response(proposal, students.get(proposal.student_id), current_user,
-                                           student_profiles.get(proposal.student_id), lecturer_profile)
+                                           student_profiles.get(proposal.student_id), lecturer_profile,
+                                           documents_by_student.get(proposal.student_id))
         review = by_key.get(f"student:{proposal.id}")
         item["similarity_review"] = {"screening_available": snapshot["screening_available"],
                                      "screening_error": snapshot["screening_error"], "threshold": snapshot["threshold"],
@@ -708,6 +715,56 @@ def get_lecturer_own_proposals(
         result.append(item)
     return result
 
+
+
+@router.get("/lecturer/own-proposals/{proposal_id}/documents/{document_id}/view")
+def view_own_proposal_student_document(
+    proposal_id: int,
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    document = get_authorized_own_proposal_document(proposal_id, document_id, db, current_user)
+
+    return FileResponse(
+        path=document.file_path,
+        filename=document.original_filename,
+        media_type=document.content_type or "application/octet-stream",
+    )
+
+
+def get_authorized_own_proposal_document(
+    proposal_id: int,
+    document_id: int,
+    db: Session,
+    current_user: User,
+):
+    ensure_lecturer(current_user)
+    proposal = db.query(StudentOwnProposal).filter(
+        StudentOwnProposal.id == proposal_id,
+        StudentOwnProposal.lecturer_user_id == current_user.id,
+    ).first()
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+
+    document = db.query(StudentDocument).filter(
+        StudentDocument.id == document_id,
+        StudentDocument.student_user_id == proposal.student_id,
+    ).first()
+    if not document or not os.path.exists(document.file_path):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return document
+
+
+@router.get("/lecturer/own-proposals/{proposal_id}/documents/{document_id}/thumbnail")
+def preview_own_proposal_student_document(
+    proposal_id: int,
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    document = get_authorized_own_proposal_document(proposal_id, document_id, db, current_user)
+    return render_document_thumbnail(document.file_path, document.original_filename)
 
 
 @router.patch("/lecturer/own-proposals/{proposal_id}", response_model=OwnProposalResponse)
@@ -815,78 +872,36 @@ def get_lecturer_title_applicants(
     if get_role_value(current_user) != "lecturer":
         raise HTTPException(status_code=403, detail="Only lecturer can view applicants.")
 
-    title_check = db.execute(
-        text("""
-            SELECT id, lecturer_user_id
-            FROM fyp_titles
-            WHERE id = :title_id
-        """),
-        {"title_id": title_id},
-    ).mappings().first()
+    title_check = db.get(FypTitle, title_id)
 
     if not title_check:
         raise HTTPException(status_code=404, detail="FYP title not found.")
 
-    if int(title_check["lecturer_user_id"]) != int(current_user.id):
+    if int(title_check.lecturer_user_id) != int(current_user.id):
         raise HTTPException(
             status_code=403,
             detail="You can only view applicants for your own title."
         )
 
-    applicants = db.execute(
-    text("""
-        SELECT
-            r.id AS ranking_id,
-            r.rank_position,
-            r.fyp_title_id,
-            r.submitted_at,
-
-            u.id AS student_id,
-            COALESCE(NULLIF(sp.full_name, ''), CONCAT(u.first_name, ' ', u.last_name)) AS student_name,
-            u.email AS student_email,
-
-            sp.full_name,
-            sp.matric_number,
-            sp.programme,
-            sp.cgpa,
-            sp.technical_skills,
-            sp.tools_proficiency,
-            sp.completed_courses,
-            sp.project_experience,
-            sp.ai_summary,
-
-            GROUP_CONCAT(DISTINCT CONCAT(sd.id, '::', sd.original_filename) SEPARATOR '||') AS uploaded_documents
-
-        FROM student_fyp_rankings r
-        JOIN users u ON u.id = r.student_id
-        LEFT JOIN student_profiles sp ON sp.user_id = u.id
-        LEFT JOIN student_documents sd ON sd.student_user_id = u.id
-
-        WHERE r.fyp_title_id = :title_id
-
-        GROUP BY
-            r.id,
-            r.rank_position,
-            r.fyp_title_id,
-            r.submitted_at,
-            u.id,
-            u.first_name,
-            u.last_name,
-            u.email,
-            sp.full_name,
-            sp.matric_number,
-            sp.programme,
-            sp.cgpa,
-            sp.technical_skills,
-            sp.tools_proficiency,
-            sp.completed_courses,
-            sp.project_experience,
-            sp.ai_summary
-
-        ORDER BY r.rank_position ASC, r.submitted_at ASC
-        """),
-       {"title_id": title_id},
-    ).mappings().all()
+    applicants = (
+        db.query(StudentFypRanking, User, StudentProfile)
+        .join(User, User.id == StudentFypRanking.student_id)
+        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+        .filter(StudentFypRanking.fyp_title_id == title_id)
+        .order_by(StudentFypRanking.rank_position.asc(), StudentFypRanking.submitted_at.asc())
+        .all()
+    )
+    student_ids = [student.id for _, student, _ in applicants]
+    documents_by_student = {}
+    for document in (
+        db.query(StudentDocument)
+        .filter(StudentDocument.student_user_id.in_(student_ids))
+        .order_by(StudentDocument.id.asc())
+        .all()
+    ):
+        documents_by_student.setdefault(document.student_user_id, []).append(
+            f"{document.id}::{document.original_filename}"
+        )
 
     allocation_result = generate_allocation(
         db=db,
@@ -897,11 +912,11 @@ def get_lecturer_title_applicants(
     suitability_score_map = {}
     allocation_detail_map = {}
 
-    allocated_student_ids = {
-        allocation.student_user_id
+    allocations_by_student = {
+        allocation.student_user_id: allocation
         for allocation in db.query(StudentProjectAllocation)
         .filter(
-            StudentProjectAllocation.fyp_title_id == title_id,
+            StudentProjectAllocation.student_user_id.in_(student_ids),
             StudentProjectAllocation.is_active.is_(True),
         )
         .all()
@@ -916,8 +931,25 @@ def get_lecturer_title_applicants(
 
     final_applicants = []
 
-    for applicant in applicants:
-        applicant_dict = dict(applicant)
+    for ranking, student, profile in applicants:
+        applicant_dict = {
+            "ranking_id": ranking.id,
+            "rank_position": ranking.rank_position,
+            "fyp_title_id": ranking.fyp_title_id,
+            "submitted_at": ranking.submitted_at,
+            "review_status": ranking.review_status,
+            "reviewed_at": ranking.reviewed_at,
+            "student_id": student.id,
+            "student_name": (profile.full_name if profile else None)
+                or f"{student.first_name} {student.last_name}".strip(),
+            "student_email": student.email,
+            "uploaded_documents": "||".join(documents_by_student.get(student.id, [])),
+        }
+        for field in (
+            "full_name", "matric_number", "programme", "cgpa", "technical_skills",
+            "tools_proficiency", "completed_courses", "project_experience", "ai_summary",
+        ):
+            applicant_dict[field] = getattr(profile, field, None)
 
         key = (
             applicant_dict["student_id"],
@@ -973,7 +1005,10 @@ def get_lecturer_title_applicants(
             "explanation",
             [],
         )
-        applicant_dict["is_allocated"] = applicant_dict["student_id"] in allocated_student_ids
+        allocation = allocations_by_student.get(student.id)
+        applicant_dict["is_allocated"] = bool(allocation and allocation.fyp_title_id == title_id)
+        applicant_dict["is_allocated_elsewhere"] = bool(allocation and allocation.fyp_title_id != title_id)
+        applicant_dict["allocated_supervisor_id"] = allocation.supervisor_user_id if allocation else None
 
         final_applicants.append(applicant_dict)
 
@@ -988,6 +1023,7 @@ def approve_ranked_title_student(
     current_user: User = Depends(get_current_user),
 ):
     ensure_lecturer(current_user)
+    lock_policy_registry(db)
 
     title = (
         db.query(FypTitle)
@@ -1032,6 +1068,9 @@ def approve_ranked_title_student(
             fyp_title=title,
             rank_position=ranking.rank_position,
         )
+        lock_rankings_after_decision(db, user_scope(db, student.id))
+        ranking.review_status = "Approved"
+        ranking.reviewed_at = datetime.utcnow()
         db.commit()
         db.refresh(allocation)
     except PanelAllocationError as exc:
@@ -1047,6 +1086,49 @@ def approve_ranked_title_student(
         "project_title": allocation.project_title,
         "source_type": allocation.source_type,
     }
+
+
+@router.post("/lecturer/titles/{title_id}/applicants/{student_id}/reject")
+def reject_ranked_title_student(
+    title_id: int,
+    student_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_lecturer(current_user)
+    lock_policy_registry(db)
+    title = db.query(FypTitle).filter(
+        FypTitle.id == title_id,
+        FypTitle.lecturer_user_id == current_user.id,
+    ).first()
+    if not title:
+        raise HTTPException(status_code=404, detail="FYP title not found.")
+    if title.status != "approved":
+        raise HTTPException(status_code=409, detail="Only approved FYP titles can have application decisions.")
+
+    # Use the allocation guard so a concurrent approval cannot be rejected.
+    lock_topic_registry(db)
+    ranking = db.query(StudentFypRanking).populate_existing().filter(
+        StudentFypRanking.student_id == student_id,
+        StudentFypRanking.fyp_title_id == title_id,
+    ).first()
+    if not ranking:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="This student did not rank the selected FYP title.")
+    allocation = db.query(StudentProjectAllocation).filter(
+        StudentProjectAllocation.student_user_id == student_id,
+        StudentProjectAllocation.is_active.is_(True),
+    ).first()
+    if allocation:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This student already has a confirmed FYP project allocation.")
+
+    if ranking.review_status != "Rejected":
+        ranking.review_status = "Rejected"
+        ranking.reviewed_at = datetime.utcnow()
+    lock_rankings_after_decision(db, user_scope(db, student_id))
+    db.commit()
+    return {"message": "Student application rejected.", "student_id": student_id, "review_status": "Rejected"}
 
 def get_authorized_applicant_document(
     title_id: int,
@@ -1141,8 +1223,11 @@ def preview_applicant_document(
     document = get_authorized_applicant_document(
         title_id, student_id, document_id, db, current_user
     )
-    file_path = document["file_path"]
-    extension = os.path.splitext(document["original_filename"])[1].lower()
+    return render_document_thumbnail(document["file_path"], document["original_filename"])
+
+
+def render_document_thumbnail(file_path: str, original_filename: str):
+    extension = os.path.splitext(original_filename)[1].lower()
 
     try:
         if extension == ".pdf":

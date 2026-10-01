@@ -13,33 +13,42 @@ from app.models.user import User
 from app.routers.auth import get_current_user
 from app.schemas.academic_submission import AcademicEvaluationUpsert, AcademicSubmissionUpsert
 from app.services.panel_allocation_engine import role_value
+from app.services.deadline_policy import activity_state, aware, enforce_activity
 
 
 router = APIRouter(prefix="/academic-project", tags=["Academic Project Submissions"])
 SUBMISSION_TYPES = ("monitoring", "viva", "final_report")
 RATING_OPTIONS = ("Satisfactory", "Unsatisfactory", "Not Applicable")
 OVERALL_RESULTS = RATING_OPTIONS
-RUBRICS = {
-    "monitoring": [
-        {"code": "objectives", "label": "Objectives", "category": "Technical Dimensions"},
-        {"code": "problem_statement", "label": "Problem Statement", "category": "Technical Dimensions"},
-        {"code": "literature_review", "label": "Literature Review", "category": "Technical Dimensions"},
-        {"code": "methodology", "label": "Methodology / technique / approach", "category": "Technical Dimensions"},
-        {"code": "requirements", "label": "Requirements (Project / Module)", "category": "Technical Dimensions"},
-        {"code": "analysis_design", "label": "Analysis and Design", "category": "Technical Dimensions"},
-        {"code": "technical_implementation", "label": "Technical Implementation (Mastery of Tools)", "category": "Technical Dimensions"},
-        {"code": "stakeholder_collaboration", "label": "Stakeholders Collaboration Initiative", "category": "Technical Dimensions"},
-        {"code": "presentation_skills", "label": "Presentation Skills", "category": "Soft Skills Dimensions"},
-    ],
-    "viva": [
-        {"code": "project_content", "label": "Project Content and Completeness", "category": "Project Evaluation"},
-        {"code": "technical_knowledge", "label": "Technical Knowledge", "category": "Project Evaluation"},
-        {"code": "implementation", "label": "Implementation Quality", "category": "Project Evaluation"},
-        {"code": "demonstration", "label": "System Demonstration", "category": "Presentation and Defence"},
-        {"code": "presentation_skills", "label": "Presentation Skills", "category": "Presentation and Defence"},
-        {"code": "response_to_questions", "label": "Response to Questions", "category": "Presentation and Defence"},
-    ],
-}
+MONITORING_RUBRIC = [
+    {"code": "objectives", "label": "Objectives", "category": "Technical Dimensions"},
+    {"code": "problem_statement", "label": "Problem Statement", "category": "Technical Dimensions"},
+    {"code": "literature_review", "label": "Literature Review", "category": "Technical Dimensions"},
+    {"code": "methodology", "label": "Methodology / technique / approach", "category": "Technical Dimensions"},
+    {"code": "requirements", "label": "Requirements (Project / Module)", "category": "Technical Dimensions"},
+    {"code": "analysis_design", "label": "Analysis and Design", "category": "Technical Dimensions"},
+    {"code": "technical_implementation", "label": "Technical Implementation (Mastery of Tools)", "category": "Technical Dimensions"},
+    {"code": "stakeholder_collaboration", "label": "Stakeholders Collaboration Initiative", "category": "Technical Dimensions"},
+    {"code": "presentation_skills", "label": "Presentation Skills", "category": "Soft Skills Dimensions"},
+]
+LEGACY_VIVA_RUBRIC = [
+    {"code": "project_content", "label": "Project Content and Completeness", "category": "Project Evaluation"},
+    {"code": "technical_knowledge", "label": "Technical Knowledge", "category": "Project Evaluation"},
+    {"code": "implementation", "label": "Implementation Quality", "category": "Project Evaluation"},
+    {"code": "demonstration", "label": "System Demonstration", "category": "Presentation and Defence"},
+    {"code": "presentation_skills", "label": "Presentation Skills", "category": "Presentation and Defence"},
+    {"code": "response_to_questions", "label": "Response to Questions", "category": "Presentation and Defence"},
+]
+RUBRICS = {"monitoring": MONITORING_RUBRIC, "viva": MONITORING_RUBRIC}
+
+
+def rubric_for_evaluation(submission_type: str, evaluation: AcademicProjectEvaluation | None):
+    if submission_type == "viva" and evaluation and evaluation.status == "published":
+        saved_codes = set(evaluation.criteria or {})
+        current_codes = {criterion["code"] for criterion in MONITORING_RUBRIC}
+        if saved_codes - current_codes:
+            return LEGACY_VIVA_RUBRIC
+    return RUBRICS.get(submission_type, [])
 
 
 def require_role(user: User, expected_role: str):
@@ -74,8 +83,8 @@ def submission_dict(submission: AcademicProjectSubmission | None):
         "id": submission.id,
         "submission_type": submission.submission_type,
         "link_url": submission.link_url,
-        "created_at": submission.created_at,
-        "updated_at": submission.updated_at,
+        "created_at": aware(submission.created_at),
+        "updated_at": aware(submission.updated_at),
     }
 
 
@@ -97,7 +106,7 @@ def evaluation_dict(db: Session, evaluation: AcademicProjectEvaluation | None):
     submission = db.query(AcademicProjectSubmission).filter(
         AcademicProjectSubmission.id == evaluation.submission_id
     ).first()
-    rubric = RUBRICS.get(submission.submission_type, []) if submission else []
+    rubric = rubric_for_evaluation(submission.submission_type, evaluation) if submission else []
     ratings = evaluation.criteria or {}
     return {
         "id": evaluation.id,
@@ -171,6 +180,7 @@ def student_submission_state(db: Session, project: StudentProjectAllocation):
             for submission_type in SUBMISSION_TYPES
         },
         "results": results,
+        "policies": {kind: activity_state(db, kind, project.student_user_id) for kind in SUBMISSION_TYPES},
     }
 
 
@@ -194,6 +204,7 @@ def upsert_student_submission(
     require_role(current_user, "student")
     if submission_type not in SUBMISSION_TYPES:
         raise HTTPException(status_code=404, detail="Submission type not found.")
+    enforce_activity(db, submission_type, current_user.id)
 
     project = get_student_allocation(db, current_user.id)
     submission = (
@@ -400,7 +411,7 @@ def get_lecturer_submissions(
                 "project_area": project.project_area,
                 "relationship": relationship,
                 "can_evaluate": submission.submission_type in RUBRICS,
-                "rubric": RUBRICS.get(submission.submission_type, []),
+                "rubric": rubric_for_evaluation(submission.submission_type, evaluation),
                 "rating_options": RATING_OPTIONS,
                 "overall_result_options": OVERALL_RESULTS,
                 "evaluation": evaluation_dict(db, evaluation),

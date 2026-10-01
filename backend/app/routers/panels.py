@@ -15,12 +15,16 @@ from app.schemas.panel_assignment import (
     PanelConflictCreate,
     PanelGenerateRequest,
     PanelLecturerSettingUpdate,
+    PanelPublishRequest,
     PanelValidateRequest,
 )
 from app.services.panel_allocation_engine import (
     PanelAllocationError,
+    assert_panel_configuration_valid,
     generate_panel_assignments,
     get_panel_allocation_state,
+    lock_panel_assignments,
+    panel_assignment_views,
     publish_panel_assignments,
     role_value,
     sync_existing_approved_own_proposals,
@@ -71,6 +75,7 @@ def generate_all_assignments(
             db,
             coordinator_user_id=current_user.id,
             random_seed=payload.random_seed if payload else None,
+            mode=payload.mode if payload else "missing",
         )
     except PanelAllocationError as exc:
         db.rollback()
@@ -114,7 +119,7 @@ def validate_all_assignments(
     try:
         return validate_panel_assignments(
             db, current_user.id,
-            updates=[item.model_dump() for item in payload.assignments] if payload else None,
+            updates=[item.model_dump(exclude_none=True) for item in payload.assignments] if payload else None,
         )
     except PanelAllocationError as exc:
         db.rollback()
@@ -123,12 +128,26 @@ def validate_all_assignments(
 
 @router.post("/coordinator/publish")
 def publish_all_assignments(
+    payload: PanelPublishRequest | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     require_coordinator(current_user)
     try:
-        return publish_panel_assignments(db, current_user.id)
+        if payload and payload.expected_assignments is not None:
+            lock_panel_assignments(db)
+            current = {item.id: item for item in panel_assignment_views(db)}
+            for expected in payload.expected_assignments:
+                actual = current.get(expected.assignment_id)
+                if actual is None or (
+                    actual.panel_one_user_id, actual.panel_two_user_id
+                ) != (expected.panel_one_user_id, expected.panel_two_user_id):
+                    raise PanelAllocationError(
+                        "Panel assignments changed since this preview. Refresh the page and review the latest panels."
+                    )
+        return publish_panel_assignments(
+            db, current_user.id, assignment_ids=payload.assignment_ids if payload else None,
+        )
     except PanelAllocationError as exc:
         db.rollback()
         domain_error(exc)
@@ -142,6 +161,7 @@ def update_lecturer_panel_setting(
     current_user: User = Depends(get_current_user),
 ):
     require_coordinator(current_user)
+    lock_panel_assignments(db)
     lecturer = (
         db.query(User)
         .filter(
@@ -153,12 +173,6 @@ def update_lecturer_panel_setting(
     )
     if not lecturer:
         raise HTTPException(status_code=404, detail="Lecturer not found.")
-    if db.query(PanelAssignment).filter(PanelAssignment.status == "published").first():
-        raise HTTPException(
-            status_code=409,
-            detail="Lecturer settings cannot change after panel assignments are published.",
-        )
-
     setting = (
         db.query(PanelLecturerSetting)
         .filter(PanelLecturerSetting.lecturer_user_id == lecturer_user_id)
@@ -170,8 +184,14 @@ def update_lecturer_panel_setting(
     update_data = payload.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(setting, field, value)
-    db.commit()
-    return get_panel_allocation_state(db)
+    try:
+        assert_panel_configuration_valid(db, lecturer_user_ids={lecturer_user_id})
+        state = get_panel_allocation_state(db)
+        db.commit()
+        return state
+    except PanelAllocationError as exc:
+        db.rollback()
+        domain_error(exc)
 
 
 @router.post("/coordinator/conflicts", status_code=status.HTTP_201_CREATED)
@@ -181,14 +201,13 @@ def create_panel_conflict(
     current_user: User = Depends(get_current_user),
 ):
     require_coordinator(current_user)
-    if db.query(PanelAssignment).filter(PanelAssignment.status == "published").first():
-        raise HTTPException(
-            status_code=409,
-            detail="Conflicts cannot change after panel assignments are published.",
-        )
+    lock_panel_assignments(db)
     project = (
         db.query(StudentProjectAllocation)
-        .filter(StudentProjectAllocation.id == payload.project_allocation_id)
+        .filter(
+            StudentProjectAllocation.id == payload.project_allocation_id,
+            StudentProjectAllocation.is_active.is_(True),
+        )
         .first()
     )
     lecturer = (
@@ -196,6 +215,7 @@ def create_panel_conflict(
         .filter(
             User.id == payload.lecturer_user_id,
             User.role == UserRole.lecturer,
+            User.is_active.is_(True),
         )
         .first()
     )
@@ -218,7 +238,9 @@ def create_panel_conflict(
         .first()
     )
     if existing:
-        return existing
+        state = get_panel_allocation_state(db)
+        db.commit()
+        return state
     conflict = PanelConflict(
         project_allocation_id=project.id,
         lecturer_user_id=lecturer.id,
@@ -226,14 +248,14 @@ def create_panel_conflict(
         created_by_user_id=current_user.id,
     )
     db.add(conflict)
-    db.commit()
-    db.refresh(conflict)
-    return {
-        "id": conflict.id,
-        "project_allocation_id": conflict.project_allocation_id,
-        "lecturer_user_id": conflict.lecturer_user_id,
-        "reason": conflict.reason,
-    }
+    try:
+        assert_panel_configuration_valid(db, project_allocation_ids={project.id})
+        state = get_panel_allocation_state(db)
+        db.commit()
+        return state
+    except PanelAllocationError as exc:
+        db.rollback()
+        domain_error(exc)
 
 
 @router.delete("/coordinator/conflicts/{conflict_id}")
@@ -243,17 +265,15 @@ def delete_panel_conflict(
     current_user: User = Depends(get_current_user),
 ):
     require_coordinator(current_user)
+    lock_panel_assignments(db)
     conflict = db.query(PanelConflict).filter(PanelConflict.id == conflict_id).first()
     if not conflict:
         raise HTTPException(status_code=404, detail="Panel conflict not found.")
-    if db.query(PanelAssignment).filter(PanelAssignment.status == "published").first():
-        raise HTTPException(
-            status_code=409,
-            detail="Conflicts cannot change after panel assignments are published.",
-        )
     db.delete(conflict)
+    db.flush()
+    state = get_panel_allocation_state(db)
     db.commit()
-    return {"message": "Panel conflict removed."}
+    return state
 
 
 @router.get("/student/project")
@@ -285,6 +305,8 @@ def get_student_project_information(
                 "panel_two_user_id": None,
                 "panel_one_name": None,
                 "panel_two_name": None,
+                "panel_reasons": [],
+                "issues": [],
             }
         db.commit()
         return {"project": project}

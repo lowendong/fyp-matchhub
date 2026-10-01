@@ -28,6 +28,7 @@ build/
 # Isolated dependencies used for topic-review verification on this host
 backend/tmp/topic-review-test-deps/
 backend/tmp/topic-review-ml-deps/
+backend/tmp/deadline-test-deps/
 
 # Runtime-uploaded files and private student documents
 backend/uploads/

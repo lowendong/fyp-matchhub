@@ -1,0 +1,281 @@
+// Every API call is mocked. No real proposals or allocations are changed.
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'C:/Users/LOW EN DONG/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const { spawn } = require('node:child_process');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const port = Number(process.env.OWN_PROPOSALS_CHECK_PORT || 5184);
+const base = `http://127.0.0.1:${port}`;
+const output = process.env.OWN_PROPOSALS_CHECK_OUTPUT || 'output/own-proposals';
+const reference = (id, source, score) => ({
+  key: `${source}:${id}`, source, score,
+  title: `${source === 'lecturer' ? 'Published lecturer topic' : 'Approved student project'} ${id}`,
+  lecturer_name: `Dr Reference ${id}`,
+});
+const matches = [
+  ...Array.from({ length: 14 }, (_, index) => reference(100 + index, 'lecturer', .924 - index * .02)),
+  reference(200, 'student', .835), reference(201, 'student', .628),
+];
+const proposal = (id, name, title, status = 'Submitted', available = true, matched = []) => ({
+  id, student_id: 20 + id, lecturer_user_id: 7, student_name: name, title, status,
+  student_matric_number: `WIA2300${id}`, student_email: `${name.replace(/ /g, '')}@test.local`,
+  submitted_at: '2026-09-15T09:00:00', reviewed_at: status === 'Approved' ? '2026-09-20T12:04:00' : null,
+  description: 'Develop an academic planning assistant.', outcome: 'An evaluated prototype.', tools: 'React, Python',
+  similarity_review: { screening_available: available, threshold: .5, matches: matched, content_hash: `hash-${id}`, review_token: available ? `token-${id}` : null, screening_error: available ? null : 'Similarity screening unavailable.' },
+});
+const proposals = [
+  proposal(1, 'Approved Student', 'Confirmed academic project', 'Approved'),
+  proposal(2, 'Pending Student', 'SmartAR Farm Explorer: An Intelligent Augmented Reality Agrotourism Engagement System for University Students in Malaysia', 'Submitted', true, matches),
+  proposal(3, 'New Student', 'Student planning assistant', 'Submitted'),
+  proposal(4, 'Offline Student', 'Proposal awaiting screening', 'Submitted', false),
+];
+Object.assign(proposals[1], {
+  student_technical_skills: 'Python, React',
+  student_completed_courses: 'Algorithms, Databases',
+  student_project_experience: 'Built an internship scheduling tool.',
+  student_uploaded_documents: [{ id: 501, name: 'portfolio.pdf' }, { id: 502, name: 'screenshot.png' }],
+});
+
+(async () => {
+  fs.mkdirSync(output, { recursive: true });
+  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let browser;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Preview timeout; run npm run build first.')), 10000);
+      server.stdout.on('data', chunk => { if (chunk.toString().includes(base)) { clearTimeout(timer); resolve(); } });
+      server.once('error', error => { clearTimeout(timer); reject(error); });
+      server.once('exit', code => { clearTimeout(timer); reject(Error(`Preview exited (${code})`)); });
+    });
+    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    const coverPage = await browser.newPage({ viewport: { width: 260, height: 360 } });
+    await coverPage.setContent('<body style="margin:0;padding:30px;background:#fff;color:#193a67;font:20px Arial"><h1>Student Portfolio</h1><p>Cover page</p></body>');
+    const pdfCover = await coverPage.screenshot();
+    await coverPage.setContent('<body style="margin:0;background:linear-gradient(135deg,#1c70ae,#20a899);color:#fff;font:25px Arial;display:grid;place-items:center">Project image</body>');
+    const imageCover = await coverPage.screenshot();
+    await coverPage.close();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+    const errors = [], writes = [], viewedDocuments = [], previewedDocuments = [];
+    let failPublished = false, staleApproval = false, longDetails = false;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      sessionStorage.setItem('fypAuthToken', 'own-proposal-ui-test-token');
+      sessionStorage.setItem('fypAuthRole', 'lecturer');
+      sessionStorage.setItem('fypAuthUser', JSON.stringify({ id: 7, role: 'lecturer', first_name: 'Lecturer', last_name: 'E' }));
+    });
+    await page.route('**/api/**', async route => {
+      const request = route.request(), endpoint = new URL(request.url()).pathname;
+      let body = [];
+      if (request.method() === 'PATCH') {
+        const item = proposals.find(item => item.id === Number(endpoint.split('/').pop()));
+        const payload = request.postDataJSON();
+        writes.push(payload);
+        if (staleApproval) {
+          staleApproval = false;
+          item.similarity_review.review_token = 'fresh-token';
+          return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'Approved projects changed. Review the latest matches before approval.' }) });
+        }
+        item.status = payload.status;
+        item.reviewed_at = '2026-09-29T12:00:00';
+        body = item;
+      } else if (/\/applications\/lecturer\/own-proposals\/2\/documents\/(501|502)\/thumbnail$/.test(endpoint)) {
+        previewedDocuments.push(endpoint);
+        return route.fulfill({ status: 200, contentType: 'image/png', body: endpoint.includes('/501/') ? pdfCover : imageCover });
+      } else if (endpoint.endsWith('/applications/lecturer/own-proposals/2/documents/501/view')) {
+        viewedDocuments.push(endpoint);
+        return route.fulfill({ status: 200, contentType: 'application/pdf', body: 'Student portfolio' });
+      } else if (endpoint.endsWith('/applications/lecturer/own-proposals')) body = proposals;
+      else if (endpoint.includes('/topic-review/published/')) {
+        if (failPublished) {
+          failPublished = false;
+          return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Published project details temporarily unavailable.' }) });
+        }
+        const key = decodeURIComponent(endpoint.split('/').pop());
+        body = { key, source: key.split(':')[0], title: 'Published reference details', lecturer_name: 'Dr Reference', description: longDetails ? 'Detailed project scope.\n'.repeat(60) : 'Original project scope.', expected_outcome: 'An existing evaluated prototype.' };
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+    const openPage = async () => {
+      await page.goto(`${base}/lecturer/student-titles`, { waitUntil: 'networkidle' });
+      await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Approve proposal from Pending Student', exact: true }).waitFor();
+    };
+    const matchesPage = () => page.locator('.proposal-similarity-page');
+    const matchCountIs = async expected => {
+      await page.waitForFunction(count => document.querySelectorAll('.proposal-similarity-page .proposal-match-table tbody tr').length === count, expected);
+      assert.equal(await matchesPage().locator('.proposal-match-table tbody tr').count(), expected);
+    };
+    const trigger = source => page.getByRole('link', { name: `View ${source === 'lecturer' ? 14 : 2} ${source === 'lecturer' ? 'lecturer proposed topics' : 'students proposed topics'} similar to ${proposals[1].title}`, exact: true });
+    const decisionDialog = action => page.getByRole('alertdialog', { name: `${action} proposal?`, exact: true });
+    const openDecision = async (action, studentName) => {
+      const writesBefore = writes.length;
+      await page.getByRole('button', { name: `${action} proposal from ${studentName}`, exact: true }).click();
+      const dialog = decisionDialog(action);
+      await dialog.waitFor();
+      assert.equal(await dialog.getByText(`Student: ${studentName}`, { exact: true }).count(), 1);
+      assert.equal(await dialog.locator('.proposal-decision-student').innerText(), `Student: ${studentName}`);
+      assert.equal(await dialog.locator('.applicant-decision-project').getByText(`Student: ${studentName}`, { exact: true }).count(), 0, 'Student name belongs below the title box');
+      assert.equal(await dialog.getByText('This will approve the proposed title as the student’s FYP project.', { exact: true }).count(), 0);
+      assert.equal(await dialog.locator('.applicant-decision-symbol').count(), 0, 'Proposal dialogs should not have a decorative icon');
+      assert.equal(await dialog.getByText(/Are you sure you want to/).count(), 0);
+      if (action === 'Reject') assert.equal(await dialog.getByText('This proposed title will be marked as rejected.', { exact: true }).count(), 0);
+      assert.equal(writes.length, writesBefore, 'Opening a confirmation must not save the decision');
+      const bounds = await dialog.boundingBox(), viewport = page.viewportSize();
+      assert(Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2) < 2, 'Confirmation should be horizontally centered');
+      assert(Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2) < 2, 'Confirmation should be vertically centered');
+      assert(bounds.width <= viewport.width - 16 && bounds.height <= viewport.height - 16, 'Confirmation should fit the viewport');
+    };
+    const confirmDecision = action => decisionDialog(action).getByRole('button', { name: action, exact: true }).click();
+
+    await openPage();
+    assert.equal(await page.getByRole('button', { name: 'Refresh proposals', exact: true }).count(), 0);
+    assert.deepEqual(await page.locator('.own-proposal-inbox-card th').allTextContents(), ['Student', 'Submitted title', 'Submitted on', 'Action']);
+    assert.equal(await page.getByText('No published lecturer topics or approved student projects exceed 50% similarity.', { exact: true }).count(), 0);
+    const pendingRow = page.locator('.own-proposal-inbox-card tr').filter({ has: page.getByText('Pending Student', { exact: true }) });
+    assert((await pendingRow.boundingBox()).height < 180, 'Sixteen matches should fit in a compact table row');
+    assert.equal(await pendingRow.locator('.proposal-similarity-trigger').count(), 2);
+    assert.equal(await page.getByRole('link', { name: 'Published lecturer topic 100', exact: true }).count(), 0, 'Full matches belong on their own page');
+    await page.screenshot({ path: `${output}/compact-submissions.png`, fullPage: true });
+    await openDecision('Approve', 'Pending Student');
+    assert.match(await decisionDialog('Approve').innerText(), /SmartAR Farm Explorer/);
+    await decisionDialog('Approve').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await decisionDialog('Approve').waitFor({ state: 'detached' });
+    assert.equal(writes.length, 0, 'Cancelling approval must leave the proposal unchanged');
+    assert(await page.getByRole('button', { name: 'Approve proposal from Pending Student', exact: true }).evaluate(element => element === document.activeElement), 'Cancelling should restore focus to the triggering button');
+
+    await trigger('lecturer').click();
+    await page.getByRole('heading', { name: 'Topic Similarity Review', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2/matches/lecturer');
+    assert.equal(await page.getByRole('dialog').count(), 0, 'Similarity navigation must not open a popup');
+    await matchCountIs(14);
+    assert.equal(await matchesPage().getByRole('link', { name: 'Approved student project 200', exact: true }).count(), 0);
+    assert.equal(await matchesPage().getByText('92.4%', { exact: true }).count(), 1);
+    assert(await page.getByRole('button', { name: 'Student Title', exact: true }).evaluate(element => element.classList.contains('active')), 'Student Title navigation should remain selected');
+    await page.screenshot({ path: `${output}/lecturer-matches.png`, fullPage: true });
+    await matchesPage().getByRole('link', { name: proposals[1].title, exact: true }).click();
+    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2', 'Submitted title should open the original proposal details');
+    const profileCard = page.locator('.own-proposal-profile-card');
+    assert.equal(await profileCard.getByText('Python', { exact: true }).count(), 1);
+    assert.equal(await profileCard.getByText('Algorithms', { exact: true }).count(), 1);
+    assert.equal(await profileCard.getByText('Built an internship scheduling tool.', { exact: true }).count(), 1);
+    assert.equal(await profileCard.getByText('Upload Documents', { exact: true }).count(), 1);
+    assert.deepEqual(await page.locator('.own-proposal-bullet-list').first().locator('li').allTextContents(), ['React', 'Python']);
+    await page.waitForFunction(() => [...document.querySelectorAll('.own-proposal-document-list img')].length === 2 && [...document.querySelectorAll('.own-proposal-document-list img')].every(image => image.naturalWidth > 0));
+    assert.equal(previewedDocuments.length, 2, 'PDF cover and uploaded image should both load preview thumbnails');
+    const documentResponse = page.waitForResponse(response => response.url().endsWith('/applications/lecturer/own-proposals/2/documents/501/view'));
+    await profileCard.getByRole('button', { name: 'Open portfolio.pdf', exact: true }).click();
+    await documentResponse;
+    assert.equal(viewedDocuments.length, 1, 'Uploaded document should open from the student profile');
+    await page.screenshot({ path: `${output}/student-title-details.png`, fullPage: true });
+    await openDecision('Reject', 'Pending Student');
+    await page.screenshot({ path: `${output}/reject-confirmation.png` });
+    await page.keyboard.press('Escape');
+    await decisionDialog('Reject').waitFor({ state: 'detached' });
+    assert.equal(writes.length, 0, 'Dismissing rejection must leave the proposal unchanged');
+    await page.getByRole('link', { name: 'Back to similarity matches', exact: true }).click();
+    await page.getByRole('heading', { name: 'Topic Similarity Review', exact: true }).waitFor();
+    await matchCountIs(14);
+    await matchesPage().getByRole('link', { name: /Students proposed topics/ }).click();
+    assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2/matches/student');
+    await matchesPage().getByRole('link', { name: 'Approved student project 200', exact: true }).waitFor();
+    await matchCountIs(2);
+    assert.equal(await matchesPage().getByRole('link', { name: 'Published lecturer topic 100', exact: true }).count(), 0);
+    await page.screenshot({ path: `${output}/student-matches.png`, fullPage: true });
+    failPublished = true;
+    await matchesPage().getByRole('link', { name: 'Approved student project 200', exact: true }).click();
+    assert.equal(decodeURIComponent(new URL(page.url()).pathname), '/lecturer/student-titles/2/matches/student/student:200');
+    await matchesPage().getByRole('alert').waitFor();
+    assert.match(await matchesPage().getByRole('alert').innerText(), /temporarily unavailable/);
+    await matchesPage().getByRole('button', { name: 'Try again', exact: true }).click();
+    await matchesPage().getByText('Original project scope.', { exact: true }).waitFor();
+    const back = page.getByRole('link', { name: 'Back to matches', exact: true });
+    assert.equal((await back.innerText()).trim(), '', 'Back button should contain only the arrow icon');
+    const backBounds = await back.boundingBox();
+    assert(backBounds.width >= 44 && backBounds.height >= 44, 'Back arrow should have a generous click target');
+    await page.screenshot({ path: `${output}/published-details-page.png`, fullPage: true });
+    await page.reload({ waitUntil: 'networkidle' });
+    await matchesPage().getByText('Original project scope.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0, 'Refreshed project details should remain a full page');
+    await back.click();
+    await matchCountIs(2);
+    await page.goBack();
+    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles', 'Browser Back should return to the source list');
+    assert.equal(writes.length, 0, 'Reading similarity references must not save proposals');
+
+    assert(await page.getByRole('button', { name: 'Approve proposal from Offline Student', exact: true }).isDisabled());
+    assert(!(await page.getByRole('button', { name: 'Reject proposal from Offline Student', exact: true }).isDisabled()));
+    await openDecision('Reject', 'Offline Student');
+    await confirmDecision('Reject');
+    await page.getByText('2 pending', { exact: true }).waitFor();
+    assert.equal(writes[0].status, 'Rejected');
+
+    // Review tokens still reach the backend, and stale approvals are never retried silently.
+    staleApproval = true;
+    await openDecision('Approve', 'Pending Student');
+    await confirmDecision('Approve');
+    await page.getByText('Approved projects changed. Review the latest matches before approval.', { exact: true }).waitFor();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].review_token, 'token-2');
+    await page.getByRole('button', { name: proposals[1].title, exact: true }).click();
+    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2');
+    await trigger('student').click();
+    await matchCountIs(2);
+    await page.getByRole('link', { name: 'Back to student title', exact: true }).click();
+    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await openDecision('Approve', 'Pending Student');
+    await confirmDecision('Approve');
+    await page.locator('.own-proposal-similarity-card').waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('Topic similarity review', { exact: true }).count(), 0, 'Approved proposals should not show the similarity review card');
+    assert.equal(writes[2].review_token, 'fresh-token');
+    assert.equal(writes[2].content_hash, 'hash-2');
+    assert.equal(writes[2].status, 'Approved');
+
+    // Reset only mock data for the small-screen check.
+    proposals[1].status = 'Submitted';
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPage();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Page must fit the mobile viewport');
+    await trigger('lecturer').click();
+    await matchCountIs(14);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Match page must fit the mobile viewport');
+    await page.screenshot({ path: `${output}/matches-mobile.png`, fullPage: true });
+    longDetails = true;
+    await matchesPage().getByRole('link', { name: 'Published lecturer topic 100', exact: true }).click();
+    await matchesPage().getByRole('heading', { name: 'Published reference details', exact: true }).waitFor();
+    const mobileBack = await back.boundingBox();
+    assert(mobileBack.x >= 12 && mobileBack.x + mobileBack.width <= 390 && mobileBack.width >= 44 && mobileBack.height >= 44, 'Back arrow should fit the screen and remain easy to press');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Published details must fit the mobile viewport');
+    assert.equal((await matchesPage().locator('.proposal-published-details').innerText()).split('Detailed project scope.').length - 1, 60, 'Long project descriptions must remain available on the page');
+    await page.screenshot({ path: `${output}/published-details-mobile.png` });
+    await back.click();
+    await matchCountIs(14);
+    await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
+    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+
+    // Direct links do not need an earlier list visit or navigation state.
+    longDetails = false;
+    await page.goto(`${base}/lecturer/student-titles/2/matches/student/student%3A200`, { waitUntil: 'networkidle' });
+    await matchesPage().getByText('Original project scope.', { exact: true }).waitFor();
+    await back.click();
+    await matchCountIs(2);
+    await page.getByRole('link', { name: 'Back to student title', exact: true }).click();
+    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await page.screenshot({ path: `${output}/student-title-details-mobile.png`, fullPage: true });
+    await openDecision('Approve', 'Pending Student');
+    await page.screenshot({ path: `${output}/approve-confirmation-mobile.png` });
+    const writesBeforeCancel = writes.length;
+    await decisionDialog('Approve').getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(writes.length, writesBeforeCancel, 'Mobile cancellation must leave the proposal unchanged');
+    await page.goto(`${base}/lecturer/student-titles/999/matches/lecturer`, { waitUntil: 'networkidle' });
+    await page.getByText('Student title not found.', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
+    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    console.log('PASS: compact rows, full-page similarity navigation, centered approve/reject confirmations on list and details, cancellation and Escape without writes, focus restoration, confirmed decisions, offline rejection, stale review tokens, browser Back, deep links, mobile layout; all APIs mocked.');
+  } finally {
+    if (browser) await browser.close();
+    server.kill();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
