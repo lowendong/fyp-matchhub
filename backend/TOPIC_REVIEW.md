@@ -3,8 +3,9 @@
 ## Review and publication
 
 The coordinator's Title Review page contains one table of **pending lecturer proposals**,
-ordered by `submitted_at ASC, id ASC`. Approve publishes the lecturer topic immediately;
-reject and request revision include a reason. The reviewer may choose any row; ordering
+ordered by `submitted_at ASC, id ASC`. Approve publishes the lecturer topic after confirmation;
+reject also asks for confirmation. These are the only coordinator review actions, and
+neither asks for a reason entry. The reviewer may choose any row; ordering
 does not force sequential clicks or reserve pending topics.
 
 Each pending lecturer topic compares only against coordinator-approved lecturer topics.

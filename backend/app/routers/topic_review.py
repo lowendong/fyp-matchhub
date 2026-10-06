@@ -31,7 +31,7 @@ def coordinator(user=Depends(get_current_user)):
 class ProposalDecision(BaseModel):
     content_hash: str
     review_token: str | None = None
-    decision: Literal["approved", "rejected", "revision"]
+    decision: Literal["approved", "rejected"]
     reason: str = Field(default="Approved after reviewing project scope.", max_length=4000)
 
 
@@ -122,12 +122,11 @@ def review_proposal(topic_key: str, payload: ProposalDecision, user: User = Depe
             raise TopicReviewError("This proposal changed or is no longer pending. Refresh before reviewing it.")
         reason = payload.reason.strip()
         if payload.decision != "approved" and len(reason) < 3:
-            raise TopicReviewError("Please provide a rejection or revision reason.")
+            raise TopicReviewError("Please provide a rejection reason.")
         if payload.decision == "approved":
             assert_review_current(db, topic_key, payload.content_hash, payload.review_token, "lecturer")
         row = db.get(FypTitle, topic["id"])
-        row.status = {"approved": FypTitleStatus.approved, "rejected": FypTitleStatus.rejected,
-                      "revision": FypTitleStatus.revision_requested}[payload.decision]
+        row.status = {"approved": FypTitleStatus.approved, "rejected": FypTitleStatus.rejected}[payload.decision]
         row.reviewed_at = datetime.now(timezone.utc)
         row.rejection_reason = None if payload.decision == "approved" else reason
         db.add(TopicClearance(topic_key=topic_key, content_hash=topic["content_hash"],

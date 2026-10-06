@@ -91,7 +91,7 @@ export function ProposalMatchList({ review, category, renderCategory, renderMatc
         : <div className="proposal-match-results">
             <table className="proposal-match-table" aria-label={currentCategory.label}>
               <thead>
-                <tr><th scope="col">Project title</th><th scope="col">Lecturer name</th><th scope="col">Similarity (%)</th></tr>
+                <tr><th scope="col">Title</th><th scope="col">Supervisor</th><th scope="col">Similarity (%)</th></tr>
               </thead>
               <tbody>
                 {groups[category].length ? groups[category].map((item) => (

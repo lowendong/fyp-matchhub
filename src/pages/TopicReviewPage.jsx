@@ -5,6 +5,7 @@ import { DepartmentTabs, departmentCategory, projectDepartments } from '../compo
 import { CompactSimilarityMatches, ProposalPageBack } from '../components/ProposalSimilarity.jsx';
 import { SimilarityMatches } from '../components/TopicSimilarity.jsx';
 import { topicReviewApi } from '../services/api.js';
+import CoordinatorProposalDecisionDialog from '../components/CoordinatorProposalDecisionDialog.jsx';
 import CoordinatorTitleDetails, { coordinatorTitlePath } from './CoordinatorTitleDetails.jsx';
 
 function formatDate(value) {
@@ -23,6 +24,7 @@ export default function TopicReviewPage({ projectId }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [confirmation, setConfirmation] = useState(null);
   const [selectedDepartment, setSelectedDepartment] = useState(returnContext?.selectedDepartment || 'Software Engineering');
   const departmentInitialized = useRef(Boolean(returnContext));
   const [selectedKey, setSelectedKey] = useState(returnContext?.selectedKey || null);
@@ -64,6 +66,7 @@ export default function TopicReviewPage({ projectId }) {
   }, [projectId, location.key]);
 
   const topics = data.topics || [];
+  const decisionTopic = topics.find(topic => topic.key === confirmation?.key);
   const approvedTopics = data.approved_topics || [];
   const selected = [...topics, ...approvedTopics].find(topic => topic.key === selectedKey);
   const selectedIsApproved = approvedTopics.some(topic => topic.key === selectedKey);
@@ -88,25 +91,28 @@ export default function TopicReviewPage({ projectId }) {
   };
 
   async function save(topic, decision) {
+    if (!['approved', 'rejected'].includes(decision) || !canReview(topic) || (decision === 'approved' && !canApprove(topic))) return;
     setSaving(true);
     setError('');
     setNotice('');
     try {
       await topicReviewApi.reviewProposal(topic.key, {
         content_hash: topic.content_hash, review_token: topic.review_token, decision,
-        reason: 'Approved after reviewing project scope and similarity matches.',
+        reason: decision === 'approved' ? 'Approved after reviewing project scope and similarity matches.' : 'Rejected by FYP coordinator.',
       });
-      backToList();
+      setConfirmation(null);
       await load();
       setNotice(decision === 'approved' ? 'Topic approved and published.' : 'Proposal decision saved.');
     } catch (e) {
+      setConfirmation(null);
       await load();
       setError(e.message);
     } finally {
       setSaving(false);
     }
   }
-  const canApprove = topic => !loading && !saving && !loadFailed && data.screening_available && topic.review_token
+  const canReview = topic => !loading && !saving && !loadFailed && Boolean(topic.content_hash);
+  const canApprove = topic => canReview(topic) && data.screening_available && topic.review_token
     && topic.title.trim() && topic.description.trim() && topic.expected_outcome.trim();
 
   const detailNavigation = {
@@ -136,14 +142,14 @@ export default function TopicReviewPage({ projectId }) {
 
   if (selected) return <div className="page-stack lecturer-own-proposal-page proposal-similarity-page coordinator-similarity-page">
     <PageHeader title={selectedIsApproved ? 'Approved lecturer proposal' : 'Topic Similarity Review'}
-      description="⌂ FYP Coordinator • Title Review"
+      description="⌂ FYP Title Review • Project List"
       backAction={matchReturnTo ? <ProposalPageBack to={matchReturnTo} label="Back to project details" /> : <button type="button" className="secondary-btn back-inline-btn back-only-btn proposal-page-back"
         aria-label="Back to title list" title="Back to title list" onClick={backToList} disabled={saving}>
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16" /></svg>
       </button>} />
     <div className="proposal-similarity-page-grid">
       <Card className="student-profile-review-card proposal-similarity-context-card">
-        <h2>Submitted title</h2>
+        <h2>Title</h2>
         <Link className="proposal-comparison-title" to={coordinatorTitlePath(selected.id)} state={detailNavigation}
           title="View project title details">{selected.title}</Link>
         {selectedIsApproved && <Badge tone="green">Approved</Badge>}
@@ -158,7 +164,7 @@ export default function TopicReviewPage({ projectId }) {
     <section className="project-browser-hero compact-project-hero coordinator-module-hero">
       <div className="project-browser-hero-inner">
         <h1>FYP Title Review</h1>
-        <span><Breadcrumb>FYP Coordinator · Title Review</Breadcrumb></span>
+        <span><Breadcrumb>FYP Title Review · Project List</Breadcrumb></span>
       </div>
     </section>
 
@@ -180,18 +186,18 @@ export default function TopicReviewPage({ projectId }) {
                 <div className="applicant-decision-actions" aria-busy={saving}>
                   <button type="button" className="applicant-decision-btn approve" aria-label={'Approve proposal from ' + topic.lecturer_name}
                     title={canApprove(topic) ? 'Approve proposal' : 'Similarity screening must be available before approval'}
-                    disabled={!canApprove(topic)} onClick={() => save(topic, 'approved')}>
+                    disabled={!canApprove(topic)} onClick={() => setConfirmation({ key: topic.key, decision: 'approved' })}>
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
                   </button>
                   <button type="button" className="applicant-decision-btn reject" aria-label={'Reject proposal from ' + topic.lecturer_name}
-                    title="Reject / review" disabled={saving} onClick={() => navigate(coordinatorTitlePath(topic.id), { state: { ...detailNavigation, reviewAction: 'reject' } })}>
+                    title="Reject proposal" disabled={!canReview(topic)} onClick={() => setConfirmation({ key: topic.key, decision: 'rejected' })}>
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
                   </button>
                 </div>
                 <button type="button" className="row-arrow-btn" aria-label={'View title details for ' + topic.title} onClick={() => openTopic(topic)}>›</button>
               </div></td>
             </tr>
-          )} /> : <p className="empty-note">No pending lecturer proposals for {selectedDepartment}.</p>}
+          )} /> : <p className="empty-note">No pending FYP titles</p>}
         </Card>
 
         <Card className="approved-own-proposal-card coordinator-proposal-card" role="region" aria-label="Approved">
@@ -205,9 +211,12 @@ export default function TopicReviewPage({ projectId }) {
                   onClick={() => navigate(coordinatorTitlePath(topic.id), { state: detailNavigation })}>›</button>
               </div></td>
             </tr>
-          )} /> : <p className="empty-note">No approved lecturer proposals for {selectedDepartment}.</p>}
+          )} /> : <p className="empty-note">No approved FYP titles</p>}
         </Card>
       </>}
     </section>
+    {decisionTopic && <CoordinatorProposalDecisionDialog projectTitle={decisionTopic.title} decision={confirmation.decision}
+      saving={saving} canReview={confirmation.decision === 'approved' ? canApprove(decisionTopic) : canReview(decisionTopic)} error={error}
+      onCancel={() => setConfirmation(null)} onSave={() => save(decisionTopic, confirmation.decision)} />}
   </div>;
 }

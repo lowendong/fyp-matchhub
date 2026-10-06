@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Breadcrumb } from '../components/UI.jsx';
 import { academicProjectApi, applicationApi, fypTitleApi } from '../services/api.js';
+import { formatMalaysiaTime } from '../services/deadlinePolicy.js';
 import './LecturerDashboard.css';
 
 const titleStatuses = {
@@ -66,20 +67,22 @@ function DashboardContent({ setCurrentPage, currentUser }) {
 
   const titles = data.titles || [];
   const titlesLoading = data.pending.includes('titles');
-  const reviewsLoading = data.pending.some((key) => key === 'proposals' || key === 'submissions');
+  const reviewsLoading = data.pending.length > 0;
   const proposals = data.proposals?.filter((row) => pendingProposalStatuses.has(String(row.status).toLowerCase())) || [];
+  const rankedReviewTitles = titles.filter((row) => Number(row.pending_applicant_count) > 0);
   const evaluations = data.submissions?.filter((row) => row.can_evaluate === true && ['monitoring', 'viva'].includes(row.submission_type) && row.evaluation?.status !== 'published') || [];
   const recentTitles = [...titles].sort((a, b) => dateValue(b.updated_at || b.created_at) - dateValue(a.updated_at || a.created_at) || b.id - a.id).slice(0, 5);
   const revisions = titles.filter((title) => title.status === 'revision_requested').length;
   const queue = [
-    ...proposals.map((row) => ({ key: `proposal-${row.id}`, title: row.title, student: row.student_name, type: 'Student title', date: row.submitted_at, icon: 'proposal', page: 'lecturerApplicants' })),
+    ...rankedReviewTitles.map((row) => ({ key: `ranking-${row.id}`, title: row.title, student: `${row.pending_applicant_count} ranked application${Number(row.pending_applicant_count) === 1 ? '' : 's'} awaiting a decision`, type: 'Pathway 1', date: row.updated_at, icon: 'projects', page: 'lecturerProjects' })),
+    ...proposals.map((row) => ({ key: `proposal-${row.id}`, title: row.title, student: row.student_name, type: 'Pathway 2', date: row.submitted_at, icon: 'proposal', page: 'lecturerApplicants' })),
     ...evaluations.map((row) => ({ key: `evaluation-${row.id}`, title: row.project_title, student: row.student_name, type: row.submission_type === 'viva' ? 'Viva evaluation' : 'Monitoring evaluation', date: row.updated_at, icon: 'evaluation', page: 'lecturerEvaluation', params: { submissionId: row.id } })),
   ].sort((a, b) => dateValue(a.date) - dateValue(b.date));
 
   const metrics = [
-    { key: 'titles', label: 'FYP titles', value: titles.length, icon: 'projects', page: 'lecturerProjects', tone: 'blue' },
-    { key: 'proposals', label: 'Student title to review', value: proposals.length, icon: 'proposal', page: 'lecturerApplicants', tone: 'amber' },
-    { key: 'submissions', label: 'Evaluations to complete', value: evaluations.length, icon: 'evaluation', page: 'lecturerAcademicProject', tone: 'purple' },
+    { key: 'titles', label: 'FYP titles', value: titles.length, page: 'lecturerProjects' },
+    { key: 'proposals', label: 'Student title to review', value: proposals.length, page: 'lecturerApplicants' },
+    { key: 'submissions', label: 'Evaluations to complete', value: evaluations.length, page: 'lecturerAcademicProject' },
   ];
 
   return (
@@ -96,7 +99,10 @@ function DashboardContent({ setCurrentPage, currentUser }) {
 
       <section className="ld-metrics" aria-label="Lecturer summary" aria-busy={loading}>
         {metrics.map((metric) => <button type="button" className="ld-metric" key={metric.key} aria-label={data[metric.key] === null ? `${data.pending.includes(metric.key) ? 'Loading' : 'Unavailable'}: ${metric.label}` : undefined} onClick={() => setCurrentPage(metric.page)}>
-          <span className="ld-metric-top"><span className="ld-metric-heading"><strong>{data[metric.key] === null ? '—' : metric.value}</strong><span>{metric.label}</span></span><span className="ld-metric-actions"><span className={`ld-icon ld-icon-${metric.tone}`}><Icon name={metric.icon} /></span><Icon name="arrow" className="ld-metric-arrow" /></span></span>
+          <span className="ld-metric-top">
+            <span className="ld-metric-heading"><strong>{data[metric.key] === null ? '—' : metric.value}</strong><span>{metric.label}</span></span>
+            <Icon name="arrow" className="ld-metric-arrow" />
+          </span>
         </button>)}
       </section>
       </div>
@@ -125,16 +131,17 @@ function DashboardContent({ setCurrentPage, currentUser }) {
         </section>
 
         <section className="ld-panel ld-review-panel" aria-labelledby="ld-review-heading" aria-busy={reviewsLoading}>
-          <div className="ld-panel-heading"><div><h2 id="ld-review-heading">Needs your review</h2></div>{!reviewsLoading && <span className="ld-count">{data.proposals === null || data.submissions === null ? 'Partial' : queue.length}</span>}</div>
+          <div className="ld-panel-heading"><div><h2 id="ld-review-heading">Needs your review</h2></div>{!reviewsLoading && <span className="ld-count">{data.titles === null || data.proposals === null || data.submissions === null ? 'Partial' : queue.length}</span>}</div>
           {queue.length > 0 ? (
             <div className="ld-review-list">
               <div className="ld-review-labels" aria-hidden="true"><span>Type</span><span>Project</span></div>
               {queue.slice(0, 4).map((item) => <button type="button" className="ld-review-row" key={item.key} onClick={() => setCurrentPage(item.page, item.params)}>
-                <span className="ld-review-type">{item.type}</span><span className="ld-review-copy"><strong>{item.title}</strong><span>{item.student || 'Student'}</span></span><Icon name="arrow" />
+                <span className="ld-review-type">{item.type}</span><span className="ld-review-copy"><strong>{item.title}</strong><span>{item.student || 'Student'}</span>{item.deadline && <span>Decision due {formatMalaysiaTime(item.deadline)}</span>}</span><Icon name="arrow" />
               </button>)}
             </div>
-          ) : reviewsLoading ? <div className="ld-empty" role="status">Loading your review tasks…</div> : data.proposals === null || data.submissions === null ? <div className="ld-empty">Some review tasks could not be loaded. Reload the page to check your queue.</div> : <div className="ld-empty"><span className="ld-empty-icon ld-complete"><Icon name="check" /></span><h3>You’re up to date</h3><p>No proposals or evaluations are waiting for your review.</p></div>}
+          ) : reviewsLoading ? <div className="ld-empty" role="status">Loading your review tasks…</div> : data.titles === null || data.proposals === null || data.submissions === null ? <div className="ld-empty">Some review tasks could not be loaded. Reload the page to check your queue.</div> : <div className="ld-empty"><span className="ld-empty-icon ld-complete"><Icon name="check" /></span><h3>You’re up to date</h3><p>No ranked applications, proposals or evaluations are waiting for your review.</p></div>}
           <div className="ld-review-footer">
+            <button type="button" className="ld-text-link" onClick={() => setCurrentPage('lecturerProjects')}>Ranked applications<Icon name="arrow" /></button>
             <button type="button" className="ld-text-link" onClick={() => setCurrentPage('lecturerApplicants')}>Student titles<Icon name="arrow" /></button>
             <button type="button" className="ld-text-link" onClick={() => setCurrentPage('lecturerAcademicProject')}>Evaluation<Icon name="arrow" /></button>
           </div>

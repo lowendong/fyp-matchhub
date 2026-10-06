@@ -17,6 +17,7 @@ export const appRoutes = [
   { page: 'profile', path: '/student/profile', roles: ['student'] },
   { page: 'status', path: '/student/status', roles: ['student'] },
   { page: 'ownProposalStatusDetail', path: '/student/status/proposals/:proposalId', roles: ['student'] },
+  { page: 'rankedTitleStatusDetail', path: '/student/status/titles/:titleId', roles: ['student'] },
   { page: 'studentCollaborator', path: '/student/collaborator', roles: ['student'] },
   { page: 'coordinatorCollaborators', path: '/coordinator/collaborators', roles: ['coordinator'] },
   { page: 'collaboratorProposals', path: '/lecturer/collaboration', roles: ['lecturer'] },
@@ -50,6 +51,7 @@ export const appRoutes = [
 
   { page: 'collaboratorDashboard', path: '/collaborator/dashboard', roles: ['collaborator'] },
   { page: 'collaboratorProposals', path: '/collaborator/progress', roles: ['collaborator'] },
+  { page: 'collaboratorProposals', path: '/collaborator/progress/projects/:projectId', roles: ['collaborator'] },
   { page: 'collaboratorProfile', path: '/collaborator/profile', roles: ['collaborator'] },
 
   { page: 'adminDashboard', path: '/admin/dashboard', roles: ['admin'] },

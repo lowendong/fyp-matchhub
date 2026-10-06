@@ -20,6 +20,14 @@ const proposal = (id, name, title, status = 'Submitted', available = true, match
   student_matric_number: `WIA2300${id}`, student_email: `${name.replace(/ /g, '')}@test.local`,
   submitted_at: '2026-09-15T09:00:00', reviewed_at: status === 'Approved' ? '2026-09-20T12:04:00' : null,
   description: 'Develop an academic planning assistant.', outcome: 'An evaluated prototype.', tools: 'React, Python',
+  application_round: 1,
+  review_policy: {
+    activity_id: 'lecturer_proposal_review', application_round: 1,
+    status: ['Approved', 'Rejected'].includes(status) ? 'Completed' : 'Open',
+    can_submit: !['Approved', 'Rejected'].includes(status),
+    opens_at: '2020-01-01T00:00:00Z', closes_at: '2099-01-01T00:00:00Z',
+    reason: 'Lecturer decisions are open.',
+  },
   similarity_review: { screening_available: available, threshold: .5, matches: matched, content_hash: `hash-${id}`, review_token: available ? `token-${id}` : null, screening_error: available ? null : 'Similarity screening unavailable.' },
 });
 const proposals = [
@@ -27,6 +35,7 @@ const proposals = [
   proposal(2, 'Pending Student', 'SmartAR Farm Explorer: An Intelligent Augmented Reality Agrotourism Engagement System for University Students in Malaysia', 'Submitted', true, matches),
   proposal(3, 'New Student', 'Student planning assistant', 'Submitted'),
   proposal(4, 'Offline Student', 'Proposal awaiting screening', 'Submitted', false),
+  proposal(5, 'Resubmitting Student', 'Original rejected title', 'Rejected'),
 ];
 Object.assign(proposals[1], {
   student_technical_skills: 'Python, React',
@@ -37,7 +46,7 @@ Object.assign(proposals[1], {
 
 (async () => {
   fs.mkdirSync(output, { recursive: true });
-  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let browser;
   try {
     await new Promise((resolve, reject) => {
@@ -75,6 +84,7 @@ Object.assign(proposals[1], {
           return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'Approved projects changed. Review the latest matches before approval.' }) });
         }
         item.status = payload.status;
+        item.review_policy = { ...item.review_policy, status: 'Completed', can_submit: false, reason: 'This application already has a final decision.' };
         item.reviewed_at = '2026-09-29T12:00:00';
         body = item;
       } else if (/\/applications\/lecturer\/own-proposals\/2\/documents\/(501|502)\/thumbnail$/.test(endpoint)) {
@@ -96,9 +106,18 @@ Object.assign(proposals[1], {
     });
     const openPage = async () => {
       await page.goto(`${base}/lecturer/student-titles`, { waitUntil: 'networkidle' });
-      await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+      await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Approve proposal from Pending Student', exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Refresh', exact: true }).count(), 0, 'The proposal list should not show a Refresh button');
+      assert.equal(await page.getByText('Pathway 2 lecturer decisions', { exact: true }).count(), 0, 'The proposal list should not show the workload panel');
+      assert.equal(await page.locator('.activity-deadline-notice').count(), 0);
     };
+    const noApplicationPanel = async () => {
+      assert.equal(await page.getByText('Pathway 2 application', { exact: true }).count(), 0, 'Proposal details should not show the application panel');
+      assert.equal(await page.locator('.activity-deadline-notice').count(), 0);
+    };
+    const pendingInbox = () => page.locator('.own-proposal-inbox-card')
+      .filter({ has: page.getByRole('heading', { name: 'Pending', exact: true }) });
     const matchesPage = () => page.locator('.proposal-similarity-page');
     const matchCountIs = async expected => {
       await page.waitForFunction(count => document.querySelectorAll('.proposal-similarity-page .proposal-match-table tbody tr').length === count, expected);
@@ -113,7 +132,11 @@ Object.assign(proposals[1], {
       await dialog.waitFor();
       assert.equal(await dialog.getByText(`Student: ${studentName}`, { exact: true }).count(), 1);
       assert.equal(await dialog.locator('.proposal-decision-student').innerText(), `Student: ${studentName}`);
-      assert.equal(await dialog.locator('.applicant-decision-project').getByText(`Student: ${studentName}`, { exact: true }).count(), 0, 'Student name belongs below the title box');
+      const contextBox = dialog.locator('.applicant-decision-project');
+      assert.equal(await contextBox.count(), 1, 'Confirmation should have one context box');
+      assert.equal(await contextBox.locator('strong').innerText(), proposals.find(item => item.student_name === studentName).title, 'Context should retain the full project title');
+      assert.equal(await contextBox.getByText(`Student: ${studentName}`, { exact: true }).count(), 1, 'Project title and student belong together in the context box');
+      assert.equal(await dialog.locator('h2').count(), 0, 'Confirmation should use a plain prompt without a large decorative heading');
       assert.equal(await dialog.getByText('This will approve the proposed title as the student’s FYP project.', { exact: true }).count(), 0);
       assert.equal(await dialog.locator('.applicant-decision-symbol').count(), 0, 'Proposal dialogs should not have a decorative icon');
       assert.equal(await dialog.getByText(/Are you sure you want to/).count(), 0);
@@ -127,10 +150,39 @@ Object.assign(proposals[1], {
     const confirmDecision = action => decisionDialog(action).getByRole('button', { name: action, exact: true }).click();
 
     await openPage();
+    const rejectedInbox = page.locator('.own-proposal-inbox-card')
+      .filter({ has: page.getByRole('heading', { name: 'Rejected', exact: true }) });
+    await rejectedInbox.getByText('Original rejected title', { exact: true }).waitFor();
+    Object.assign(proposals[4], proposal(5, 'Resubmitting Student', 'Improved resubmitted title'), {
+      submitted_at: '2026-10-06T14:30:00', lecturer_response: null, decision_reason: null,
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await pendingInbox().getByText('Improved resubmitted title', { exact: true }).waitFor();
+    assert.equal(await rejectedInbox.getByText('Resubmitting Student', { exact: true }).count(), 0, 'Resubmission must leave the Rejected table');
+    const revisedRow = pendingInbox().locator('tr').filter({ has: page.getByText('Resubmitting Student', { exact: true }) });
+    assert.match(await revisedRow.innerText(), /6 Oct 2026, 22:30/, 'Lecturer sees the latest submission time in Malaysia');
+    assert(await revisedRow.getByRole('button', { name: 'Approve proposal from Resubmitting Student', exact: true }).isEnabled());
+    assert(await revisedRow.getByRole('button', { name: 'Reject proposal from Resubmitting Student', exact: true }).isEnabled());
+    await page.screenshot({ path: `${output}/resubmitted-proposal-pending.png`, fullPage: true });
+    await openDecision('Reject', 'Resubmitting Student');
+    await confirmDecision('Reject');
+    await rejectedInbox.getByText('Improved resubmitted title', { exact: true }).waitFor();
+    Object.assign(proposals[4], proposal(5, 'Resubmitting Student', 'Second improved submission'), {
+      submitted_at: '2026-10-06T15:00:00', lecturer_response: null, decision_reason: null,
+    });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await pendingInbox().getByText('Second improved submission', { exact: true }).waitFor();
+    await openDecision('Approve', 'Resubmitting Student');
+    await confirmDecision('Approve');
+    await page.locator('.approved-own-proposal-card').getByText('Second improved submission', { exact: true }).waitFor();
+    assert.deepEqual(writes.map(item => item.status), ['Rejected', 'Approved'], 'A resubmitted proposal can be reviewed again with either decision');
+    proposals.pop();
+    writes.length = 0;
+    await openPage();
     assert.equal(await page.getByRole('button', { name: 'Refresh proposals', exact: true }).count(), 0);
-    assert.deepEqual(await page.locator('.own-proposal-inbox-card th').allTextContents(), ['Student', 'Submitted title', 'Submitted on', 'Action']);
+    assert.deepEqual(await pendingInbox().locator('th').allTextContents(), ['Student', 'Submitted title', 'Submitted on', 'Action']);
     assert.equal(await page.getByText('No published lecturer topics or approved student projects exceed 50% similarity.', { exact: true }).count(), 0);
-    const pendingRow = page.locator('.own-proposal-inbox-card tr').filter({ has: page.getByText('Pending Student', { exact: true }) });
+    const pendingRow = pendingInbox().locator('tr').filter({ has: page.getByText('Pending Student', { exact: true }) });
     assert((await pendingRow.boundingBox()).height < 180, 'Sixteen matches should fit in a compact table row');
     assert.equal(await pendingRow.locator('.proposal-similarity-trigger').count(), 2);
     assert.equal(await page.getByRole('link', { name: 'Published lecturer topic 100', exact: true }).count(), 0, 'Full matches belong on their own page');
@@ -154,6 +206,7 @@ Object.assign(proposals[1], {
     await matchesPage().getByRole('link', { name: proposals[1].title, exact: true }).click();
     await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2', 'Submitted title should open the original proposal details');
+    await noApplicationPanel();
     const profileCard = page.locator('.own-proposal-profile-card');
     assert.equal(await profileCard.getByText('Python', { exact: true }).count(), 1);
     assert.equal(await profileCard.getByText('Algorithms', { exact: true }).count(), 1);
@@ -199,15 +252,16 @@ Object.assign(proposals[1], {
     await back.click();
     await matchCountIs(2);
     await page.goBack();
-    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles', 'Browser Back should return to the source list');
     assert.equal(writes.length, 0, 'Reading similarity references must not save proposals');
 
+    await page.getByRole('button', { name: 'Reject proposal from Offline Student', exact: true }).click({ trial: true });
     assert(await page.getByRole('button', { name: 'Approve proposal from Offline Student', exact: true }).isDisabled());
     assert(!(await page.getByRole('button', { name: 'Reject proposal from Offline Student', exact: true }).isDisabled()));
     await openDecision('Reject', 'Offline Student');
     await confirmDecision('Reject');
-    await page.getByText('2 pending', { exact: true }).waitFor();
+    await pendingInbox().getByText('2 pending', { exact: true }).waitFor();
     assert.equal(writes[0].status, 'Rejected');
 
     // Review tokens still reach the backend, and stale approvals are never retried silently.
@@ -234,6 +288,7 @@ Object.assign(proposals[1], {
 
     // Reset only mock data for the small-screen check.
     proposals[1].status = 'Submitted';
+    proposals[1].review_policy = { ...proposals[1].review_policy, status: 'Open', can_submit: true, reason: 'Lecturer decisions are open.' };
     await page.setViewportSize({ width: 390, height: 844 });
     await openPage();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Page must fit the mobile viewport');
@@ -252,7 +307,7 @@ Object.assign(proposals[1], {
     await back.click();
     await matchCountIs(14);
     await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
-    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
 
     // Direct links do not need an earlier list visit or navigation state.
     longDetails = false;
@@ -262,6 +317,7 @@ Object.assign(proposals[1], {
     await matchCountIs(2);
     await page.getByRole('link', { name: 'Back to student title', exact: true }).click();
     await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await noApplicationPanel();
     await page.screenshot({ path: `${output}/student-title-details-mobile.png`, fullPage: true });
     await openDecision('Approve', 'Pending Student');
     await page.screenshot({ path: `${output}/approve-confirmation-mobile.png` });
@@ -271,9 +327,9 @@ Object.assign(proposals[1], {
     await page.goto(`${base}/lecturer/student-titles/999/matches/lecturer`, { waitUntil: 'networkidle' });
     await page.getByText('Student title not found.', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
-    await page.getByRole('heading', { name: 'Submission List', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: compact rows, full-page similarity navigation, centered approve/reject confirmations on list and details, cancellation and Escape without writes, focus restoration, confirmed decisions, offline rejection, stale review tokens, browser Back, deep links, mobile layout; all APIs mocked.');
+    console.log('PASS: rejected proposals return to Pending on resubmission with the latest timestamp and fresh Approve/Reject actions; automatic refresh, compact rows, similarity navigation, confirmation dialogs, offline rejection, stale review tokens, browser Back, deep links and mobile layout; all APIs mocked.');
   } finally {
     if (browser) await browser.close();
     server.kill();

@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -27,8 +28,11 @@ class StudentProjectAllocation(Base):
     student_user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
-        index=True,
+    )
+    active_student_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        Computed("CASE WHEN is_active = 1 THEN student_user_id ELSE NULL END", persisted=False),
+        nullable=True,
     )
     source_type: Mapped[str] = mapped_column(String(30), nullable=False)
     fyp_title_id: Mapped[int | None] = mapped_column(
@@ -59,6 +63,8 @@ class StudentProjectAllocation(Base):
     )
 
     __table_args__ = (
+        Index("ix_project_allocation_student_history", "student_user_id"),
+        Index("uq_project_allocation_active_student", "active_student_user_id", unique=True),
         CheckConstraint(
             "(source_type = 'ranked_title' AND fyp_title_id IS NOT NULL AND own_proposal_id IS NULL) "
             "OR (source_type = 'own_proposal' AND own_proposal_id IS NOT NULL AND fyp_title_id IS NULL)",

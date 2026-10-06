@@ -34,7 +34,7 @@ import {
   UserAccountsPage,
 } from './pages/CoordinatorPages.jsx';
 import { CollaboratorProfile, CollaboratorProposals } from './pages/CollaboratorPages.jsx';
-import { StudentCollaboratorPage, CoordinatorCollaboratorsPage } from './pages/CollaboratorRequestPages.jsx';
+import { StudentCollaboratorPage, LecturerCollaboratorsPage, CoordinatorCollaboratorsPage } from './pages/CollaboratorRequestPages.jsx';
 import { ChatbotPage, MessagesPage, NotFoundPage } from './pages/CommonPages.jsx';
 import { authApi, authStorage } from './services/api.js';
 import { getDefaultPath, getPagePath, resolveAppRoute } from './routes.js';
@@ -144,6 +144,7 @@ export default function App() {
       case 'dashboard':
         return <StudentDashboard {...pageProps} />;
       case 'browse':
+      case 'rankedTitleStatusDetail':
         return <BrowseProjects {...pageProps} />;
       case 'applicationPath':
         return <ApplicationPathwayPage {...pageProps} />;
@@ -195,7 +196,9 @@ export default function App() {
         return <RecordsPage {...pageProps} />;
       case 'collaboratorDashboard':
       case 'collaboratorProposals':
-        return <CollaboratorProposals {...pageProps} />;
+        return (currentUser?.role || activeRole) === 'lecturer'
+          ? <LecturerCollaboratorsPage currentUser={currentUser} />
+          : <CollaboratorProposals {...pageProps} />;
       case 'studentCollaborator':
         return <StudentCollaboratorPage />;
       case 'coordinatorCollaborators':

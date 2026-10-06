@@ -229,21 +229,26 @@ export const topicReviewApi = {
 };
 
 export const applicationApi = {
-  getMyRankings() {
-    return request('/applications/student/rankings');
+  getApplicationState() {
+    return request('/applications/student/application-state');
   },
 
-  submitMyRankings(rankedTitleIds) {
+  getMyRankings(applicationRound) {
+    return request(`/applications/student/rankings${applicationRound ? `?application_round=${applicationRound}` : ''}`);
+  },
+
+  submitMyRankings(rankedTitleIds, applicationRound) {
     return request('/applications/student/rankings', {
       method: 'POST',
       body: JSON.stringify({
         ranked_title_ids: rankedTitleIds,
+        application_round: applicationRound,
       }),
     });
   },
 
-  deleteMyRankings() {
-    return request('/applications/student/rankings', {
+  deleteMyRankings(applicationRound) {
+    return request(`/applications/student/rankings${applicationRound ? `?application_round=${applicationRound}` : ''}`, {
       method: 'DELETE',
     });
   },
@@ -252,14 +257,20 @@ export const applicationApi = {
     return request(`/applications/lecturer/titles/${titleId}/applicants`);
   },
 
-  approveRankedTitleStudent(titleId, studentId) {
-    return request(`/applications/lecturer/titles/${titleId}/allocations/${studentId}`, {
+  approveRankedTitleStudent(titleId, studentId, applicationRound = 1) {
+    return request(`/applications/lecturer/titles/${titleId}/allocations/${studentId}?application_round=${applicationRound}`, {
       method: 'POST',
     });
   },
 
-  rejectRankedTitleStudent(titleId, studentId) {
-    return request(`/applications/lecturer/titles/${titleId}/applicants/${studentId}/reject`, {
+  removeRankedTitleStudent(titleId, studentId, applicationRound = 1, allocationId) {
+    return request(`/applications/lecturer/titles/${titleId}/allocations/${studentId}?application_round=${applicationRound}${allocationId ? `&allocation_id=${allocationId}` : ''}`, {
+      method: 'DELETE',
+    });
+  },
+
+  rejectRankedTitleStudent(titleId, studentId, applicationRound = 1) {
+    return request(`/applications/lecturer/titles/${titleId}/applicants/${studentId}/reject?application_round=${applicationRound}`, {
       method: 'POST',
     });
   },
@@ -280,8 +291,8 @@ export const applicationApi = {
     return request('/applications/student/own-proposals/lecturers');
   },
 
-  getMyOwnProposals() {
-    return request('/applications/student/own-proposals');
+  getMyOwnProposals(applicationRound) {
+    return request(`/applications/student/own-proposals${applicationRound ? `?application_round=${applicationRound}` : ''}`);
   },
 
   getApprovedOwnProposals() {
@@ -297,6 +308,10 @@ export const applicationApi = {
 
   getLecturerOwnProposals() {
     return request('/applications/lecturer/own-proposals');
+  },
+
+  withdrawMyOwnProposal(proposalId) {
+    return request(`/applications/student/own-proposals/${proposalId}/withdraw`, { method: 'POST' });
   },
 
   viewOwnProposalDocument(proposalId, documentId) {
@@ -364,6 +379,10 @@ export const fypTitleApi = {
 
   getApprovedTitlesForStudent() {
     return request('/fyp-titles/student/approved');
+  },
+
+  getStudentTitleDetails(titleId) {
+    return request(`/fyp-titles/student/titles/${encodeURIComponent(titleId)}`);
   },
 
   viewApplicantDocument(titleId, studentId, documentId) {
@@ -473,10 +492,14 @@ export const collaboratorProgressApi = {
   getMyProjects() {
     return request('/collaborator/progress');
   },
+  getProjectDetails(projectId) {
+    return request(`/collaborator/progress/${encodeURIComponent(projectId)}`);
+  },
 };
 
 export const collaboratorRequestApi = {
   getMine() { return request('/collaborator-requests/student'); },
+  getSupervisedCollaborators() { return request('/collaborator-requests/lecturer'); },
   submit(payload) { return request('/collaborator-requests/student', { method: 'PUT', body: JSON.stringify(payload) }); },
   list() { return request('/collaborator-requests/coordinator'); },
   review(id, decision, note) {
@@ -520,6 +543,7 @@ function createStaffProfileApi(role) {
 
 export const lecturerProfileApi = createStaffProfileApi('lecturer');
 export const coordinatorProfileApi = createStaffProfileApi('coordinator');
+export const collaboratorProfileApi = createStaffProfileApi('collaborator');
 
 export const studentProfileApi = {
   getMyProfile() {
@@ -658,6 +682,10 @@ export const deadlineApi = {
 
   delete(deadlineId) {
     return request(`/deadlines/coordinator/${deadlineId}`, { method: 'DELETE' });
+  },
+
+  reopenExpiredApplications(deadlineId) {
+    return request(`/deadlines/coordinator/${deadlineId}/reopen-expired-applications`, { method: 'POST' });
   },
 
   listForStudent() {

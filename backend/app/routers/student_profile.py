@@ -46,6 +46,7 @@ def get_or_create_profile(db: Session, user: User) -> StudentProfile:
     profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
 
     if profile:
+        profile.email = user.email
         return profile
 
     profile = StudentProfile(
@@ -115,7 +116,6 @@ def update_profile_from_extraction(profile: StudentProfile, extracted: dict):
     "full_name",
     "matric_number",
     "cgpa",
-    "email",
 ]
 
     for field in normal_fields:

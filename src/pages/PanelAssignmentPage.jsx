@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Breadcrumb, Card, Field } from '../components/UI.jsx';
 import { panelApi } from '../services/api';
+import { focusFirstInvalid } from '../services/formValidation.js';
 import './PanelAssignmentPage.css';
 
 const statusLabels = { ready: 'Ready', needs_review: 'Needs review', published: 'Published', unassigned: 'Unassigned' };
@@ -27,13 +28,13 @@ function ReviewDialog({ title, children, onClose, busy, onConfirm, confirmLabel,
 function LecturerSetting({ lecturer, disabled, saving, onSave }) {
   const [available, setAvailable] = useState(lecturer.isAvailable);
   const [capacity, setCapacity] = useState(String(lecturer.capacity));
-  const changed = available !== lecturer.isAvailable || Number(capacity) !== lecturer.capacity;
+  const changed = capacity === '' || available !== lecturer.isAvailable || Number(capacity) !== lecturer.capacity;
   return (
     <form className="panel-setting-row" onSubmit={(event) => { event.preventDefault(); if (changed) onSave(lecturer.id, { is_available: available, max_panel_load: Number(capacity) }); }}>
       <div><strong>{lecturer.name}</strong><small>{lecturer.assigned} assigned · {lecturer.published} published</small></div>
       <label className="panel-setting-available"><input type="checkbox" checked={available} onChange={(event) => setAvailable(event.target.checked)} disabled={disabled} aria-label={`${lecturer.name} available for panels`} /> Available</label>
-      <label className="panel-setting-capacity"><span>Capacity</span><input type="number" min="0" max="500" step="1" required value={capacity} onChange={(event) => setCapacity(event.target.value)} disabled={disabled} aria-label={`${lecturer.name} panel capacity`} /></label>
-      <button type="submit" className="secondary-btn" disabled={disabled || !changed || capacity === '' || !Number.isInteger(Number(capacity)) || Number(capacity) < 0 || Number(capacity) > 500}>{saving ? 'Saving…' : 'Save'}</button>
+      <Field label="Capacity" className="panel-setting-capacity"><input type="number" min="0" max="500" step="1" required value={capacity} onChange={(event) => setCapacity(event.target.value)} disabled={disabled} aria-label={`${lecturer.name} panel capacity`} /></Field>
+      <button type="submit" className="secondary-btn" disabled={disabled || !changed}>{saving ? 'Saving…' : 'Save'}</button>
     </form>
   );
 }
@@ -55,6 +56,10 @@ export default function PanelAssignmentPage() {
   const [review, setReview] = useState(null);
   const [conflictLecturer, setConflictLecturer] = useState('');
   const [conflictReason, setConflictReason] = useState('');
+  const [conflictReasonError, setConflictReasonError] = useState('');
+  const [panelFieldErrors, setPanelFieldErrors] = useState({});
+  const memberEditorRef = useRef(null);
+  const conflictReasonRef = useRef(null);
   const selected = rows.find((row) => row.projectAllocationId === selectedId) || rows[0] || null;
   const selectedPanelIds = selected ? localEdits[selected.projectAllocationId] || selected.panelIds : [];
   const unsavedCount = Object.keys(localEdits).length;
@@ -188,6 +193,7 @@ export default function PanelAssignmentPage() {
       return next;
     });
     setNotice('');
+    setPanelFieldErrors(current => ({ ...current, [`${selected.projectAllocationId}-${slot}`]: value ? '' : current[`${selected.projectAllocationId}-${slot}`] }));
   }
 
   async function validateAssignments() {
@@ -196,11 +202,21 @@ export default function PanelAssignmentPage() {
       const row = rows.find((item) => item.projectAllocationId === Number(projectId));
       return { ...(row.assignmentId ? { assignment_id: row.assignmentId } : { project_allocation_id: Number(projectId) }), panel_one_user_id: panelIds[0], panel_two_user_id: panelIds[1] };
     });
-    if (edits.some((edit) => !edit.panel_one_user_id || !edit.panel_two_user_id)) {
-      setNoticeTone('warning');
-      setNotice('Select two panel lecturers for every edited student before saving. Your changes are still available.');
+    const incomplete = edits.filter(edit => !edit.panel_one_user_id || !edit.panel_two_user_id);
+    if (incomplete.length) {
+      const nextErrors = {};
+      for (const edit of incomplete) {
+        const row = rows.find(item => item.assignmentId === edit.assignment_id || item.projectAllocationId === edit.project_allocation_id);
+        if (!edit.panel_one_user_id) nextErrors[`${row.projectAllocationId}-0`] = 'Select a lecturer for Panel 1.';
+        if (!edit.panel_two_user_id) nextErrors[`${row.projectAllocationId}-1`] = 'Select a lecturer for Panel 2.';
+      }
+      setPanelFieldErrors(nextErrors);
+      setSelectedId(Number(Object.keys(nextErrors)[0].split('-')[0]));
+      setNotice('');
+      focusFirstInvalid(memberEditorRef);
       return;
     }
+    setPanelFieldErrors({});
     setWorkingAction('validate');
     try {
       const data = await panelApi.validateAll(edits);
@@ -246,7 +262,13 @@ export default function PanelAssignmentPage() {
 
   async function addConflict(event) {
     event.preventDefault();
-    if (busy || unsavedCount || !selected || !conflictLecturer || !conflictReason.trim()) return;
+    if (busy || unsavedCount || !selected || !conflictLecturer) return;
+    if (!conflictReason.trim()) {
+      setConflictReasonError('Describe the conflict before adding it.');
+      conflictReasonRef.current?.focus();
+      return;
+    }
+    setConflictReasonError('');
     setWorkingAction('conflict');
     try {
       applyPanelState(await panelApi.createConflict({ project_allocation_id: selected.projectAllocationId, lecturer_user_id: Number(conflictLecturer), reason: conflictReason.trim() }));
@@ -322,9 +344,9 @@ export default function PanelAssignmentPage() {
               <div className="panel-editor-heading"><div><h2>{selected.student}</h2><p>{selected.matricNo}</p></div><Badge tone={localEdits[selected.projectAllocationId] ? 'amber' : statusTone(selected.status)}>{localEdits[selected.projectAllocationId] ? 'Unsaved' : selected.status}</Badge></div>
               <div className="panel-selected-project"><strong>{selected.title}</strong><span>{selected.area}</span></div>
               <div className="panel-supervisor-lock"><div className="panel-lock-icon" aria-hidden="true">✓</div><div><span>SUPERVISOR</span><strong>{selected.supervisor}</strong></div></div>
-              <div className="panel-editor-section panel-member-editor">
+              <div ref={memberEditorRef} className="panel-editor-section panel-member-editor">
                 <div className="panel-editor-section-heading"><div><h3>Panel members</h3><p>Choose two different lecturers. Save all pending edits together.</p></div></div>
-                {[0, 1].map((slot) => <Field key={slot} label={`Panel ${slot + 1}`} hint={localEdits[selected.projectAllocationId] ? 'Manual change · eligibility checked when saved.' : selected.panelReasons[slot] || undefined}><select value={selectedPanelIds[slot] || ''} disabled={busy} onChange={(event) => updatePanel(slot, event.target.value)}><option value="">Select lecturer</option>{selectedPanelIds[slot] && !workload.some((lecturer) => lecturer.id === selectedPanelIds[slot]) && <option value={selectedPanelIds[slot]} disabled>{lecturerName(selectedPanelIds[slot])} · No longer active</option>}{workload.map((lecturer) => {
+                {[0, 1].map((slot) => <Field key={slot} label={`Panel ${slot + 1}`} error={panelFieldErrors[`${selected.projectAllocationId}-${slot}`]} hint={localEdits[selected.projectAllocationId] ? 'Manual change · eligibility checked when saved.' : selected.panelReasons[slot] || undefined}><select value={selectedPanelIds[slot] || ''} disabled={busy} onChange={(event) => updatePanel(slot, event.target.value)}><option value="">Select lecturer</option>{selectedPanelIds[slot] && !workload.some((lecturer) => lecturer.id === selectedPanelIds[slot]) && <option value={selectedPanelIds[slot]} disabled>{lecturerName(selectedPanelIds[slot])} · No longer active</option>}{workload.map((lecturer) => {
                   const reason = optionReason(lecturer, slot);
                   return <option key={lecturer.id} value={lecturer.id} disabled={Boolean(reason)}>{lecturer.name} · {lecturer.proposed}/{lecturer.capacity}{reason ? ` · ${reason}` : lecturer.proposed >= lecturer.capacity && lecturer.id !== selectedPanelIds[slot] ? ' · at capacity (swap required)' : ''}</option>;
                 })}</select></Field>)}
@@ -333,7 +355,7 @@ export default function PanelAssignmentPage() {
               </div>
               {selected.publishedPanelIds.some(Boolean) && <div className="panel-published-pair"><strong>Currently published</strong><p>{selected.publishedPanelIds.map((id, index) => selected.publishedPanelNames[index] || lecturerName(id)).join(' · ')}</p>{(selected.hasPendingRevision || localEdits[selected.projectAllocationId]) && <small>This pair remains visible until the replacement is published.</small>}</div>}
               <details className="panel-project-conflicts"><summary>Project conflicts <span>{selectedConflicts.length}</span></summary><p>Exclude a lecturer from this student’s project and record the reason.</p>{selectedConflicts.length > 0 && <ul>{selectedConflicts.map((conflict) => <li key={conflict.id}><div><strong>{lecturerName(conflict.lecturer_user_id)}</strong><small>{conflict.reason || 'Excluded from this project'}</small></div><button type="button" className="panel-text-button" disabled={busy || Boolean(unsavedCount)} onClick={() => removeConflict(conflict.id)} aria-label={`Remove conflict for ${lecturerName(conflict.lecturer_user_id)}`}>Remove</button></li>)}</ul>}
-                <form onSubmit={addConflict}><Field label="Lecturer"><select value={conflictLecturer} onChange={(event) => setConflictLecturer(event.target.value)} disabled={busy || Boolean(unsavedCount)} required><option value="">Select lecturer to exclude</option>{lecturers.filter((lecturer) => lecturer.id !== selected.supervisorId && !selectedConflicts.some((item) => item.lecturer_user_id === lecturer.id)).map((lecturer) => <option key={lecturer.id} value={lecturer.id}>{lecturer.name}</option>)}</select></Field><Field label="Reason"><input value={conflictReason} onChange={(event) => setConflictReason(event.target.value)} maxLength={500} placeholder="Describe the conflict" required disabled={busy || Boolean(unsavedCount)} /></Field><button type="submit" className="secondary-btn full" disabled={busy || Boolean(unsavedCount) || !conflictLecturer || !conflictReason.trim()}>Add conflict</button></form>{unsavedCount > 0 && <p className="panel-muted-note">Save or discard pending edits before changing conflicts.</p>}
+                <form onSubmit={addConflict}><Field label="Lecturer"><select value={conflictLecturer} onChange={(event) => setConflictLecturer(event.target.value)} disabled={busy || Boolean(unsavedCount)} required><option value="">Select lecturer to exclude</option>{lecturers.filter((lecturer) => lecturer.id !== selected.supervisorId && !selectedConflicts.some((item) => item.lecturer_user_id === lecturer.id)).map((lecturer) => <option key={lecturer.id} value={lecturer.id}>{lecturer.name}</option>)}</select></Field><Field label="Reason" error={conflictReasonError}><input ref={conflictReasonRef} value={conflictReason} onChange={(event) => { setConflictReason(event.target.value); if (event.target.value.trim()) setConflictReasonError(''); }} maxLength={500} placeholder="Describe the conflict" required disabled={busy || Boolean(unsavedCount)} /></Field><button type="submit" className="secondary-btn full" disabled={busy || Boolean(unsavedCount)}>Add conflict</button></form>{unsavedCount > 0 && <p className="panel-muted-note">Save or discard pending edits before changing conflicts.</p>}
               </details>
             </> : <div className="panel-empty-state">Select a confirmed student project to assign panels.</div>}
           </Card>

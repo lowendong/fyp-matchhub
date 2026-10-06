@@ -6,8 +6,28 @@ import { CompactSimilarityMatches, ProposalSimilarityPage, ProposalPageBack, pro
 import ApplicantDecisionDialog from '../components/ApplicantDecisionDialog.jsx';
 import SubmittedTitleDetails from '../components/SubmittedTitleDetails.jsx';
 import ActivityDeadlineNotice from '../components/ActivityDeadlineNotice.jsx';
-import { useActivityPolicies } from '../services/deadlinePolicy.js';
+import { livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import { authStorage, fypTitleApi, lecturerProfileApi, coordinatorProfileApi, applicationApi, academicProjectApi } from '../services/api';
+import { showAlert, confirmAction } from '../services/appDialogs.js';
+import { focusFirstInvalid, getApiFieldErrors, validateNativeFields } from '../services/formValidation.js';
+
+function useReviewClock() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
+function reviewOutcomeLabel(outcome, decisionReason) {
+  return outcome === 'Rejected' && [
+    'No decision submitted by supervisor before deadline.',
+    'Decision deadline passed without a lecturer decision.',
+  ].includes(decisionReason)
+    ? 'Rejected. Deadline passed'
+    : outcome;
+}
 
 function ApplicantDocumentCard({ doc, titleId, studentId, proposalId, onOpen }) {
   const [previewUrl, setPreviewUrl] = useState('');
@@ -428,12 +448,13 @@ export { default as LecturerDashboard } from './LecturerDashboard.jsx';
 
 export function LecturerProjects() {
   const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
+  const reviewNow = useReviewClock();
+  const refreshedReviewCutoffs = useRef('');
   const titlePolicy = getPolicy('lecturer_title_submission');
   const [mode, setMode] = useState('list');
   const [selectedProject, setSelectedProject] = useState(null);
   const [selectedDraft, setSelectedDraft] = useState(null);
   const [selectedStudent, setSelectedStudent] = useState(null);
-  const [approvedStudents, setApprovedStudents] = useState({});
   const [pendingDecision, setPendingDecision] = useState(null);
   const [isSavingDecision, setIsSavingDecision] = useState(false);
   const [decisionError, setDecisionError] = useState('');
@@ -457,6 +478,43 @@ const [applicantSort, setApplicantSort] = useState('action-unassigned-first');
 };
 
 const [formData, setFormData] = useState(emptyTitleForm);
+const [titleFieldErrors, setTitleFieldErrors] = useState({});
+const titleFormRef = useRef(null);
+const titleFieldLabels = {
+  title: 'Project title',
+  quota: 'No of Student',
+  potentialCollaborator: 'Potential collaborator',
+  requiredSkills: 'Required skills',
+  preferredSkills: 'Preferred skills',
+  prerequisiteCourses: 'Prerequisite courses',
+  tools: 'Tools',
+  description: 'Project description',
+  expectedOutcome: 'Expected outcome',
+};
+
+function getTitleFieldError(field, value) {
+  if (field === 'quota') {
+    const quota = Number(value);
+    return Number.isInteger(quota) && quota >= 1 && quota <= 6 ? '' : 'Please select a student quota from 1 to 6.';
+  }
+  if (String(value ?? '').trim()) return '';
+  return field === 'title' ? 'Please enter a project title.' : `${titleFieldLabels[field]} is required.`;
+}
+
+function validateTitleForm(submitting = false) {
+  const fields = submitting ? Object.keys(titleFieldLabels) : ['title'];
+  const errors = {};
+  for (const field of fields) {
+    const message = getTitleFieldError(field, formData[field]);
+    if (message) errors[field] = message;
+  }
+  setTitleFieldErrors(errors);
+  if (Object.keys(errors).length) {
+    focusFirstInvalid(titleFormRef);
+    return false;
+  }
+  return true;
+}
 
   function convertBackendTitle(title) {
   const statusMap = {
@@ -518,7 +576,7 @@ async function loadMyLecturerTitles() {
       convertedTitles.filter((title) => title.status === 'Draft')
     );
   } catch (error) {
-    alert(error.message || 'Failed to load lecturer titles.');
+    await showAlert(error.message || 'Failed to load lecturer titles.', { tone: 'error' });
   }
 }
 
@@ -575,6 +633,11 @@ function splitDocuments(value) {
       email: applicant.student_email || '-',
       choiceNo: applicant.rank_position,
       submittedAt: applicant.submitted_at || null,
+      applicationRound: Number(applicant.application_round || 1),
+      reviewPolicy: applicant.review_policy,
+      unassignPolicy: applicant.unassign_policy,
+      allocationId: applicant.project_allocation_id,
+      decisionReason: applicant.decision_reason || '',
 
       skills: splitTextToList(applicant.technical_skills),
       tools: splitTextToList(applicant.tools_proficiency),
@@ -596,7 +659,9 @@ function splitDocuments(value) {
         ? 'Assigned'
         : applicant.is_allocated_elsewhere
           ? 'Assigned to another project'
-          : applicant.review_status === 'Rejected' ? 'Rejected' : 'Ranked Applicant',
+          : applicant.review_status === 'Rejected'
+            ? 'Rejected'
+            : applicant.review_status === 'Approved' ? 'Approved' : 'Ranked Applicant',
 
       profileSummary:
         applicant.ai_summary ||
@@ -623,10 +688,21 @@ function splitDocuments(value) {
 
   useEffect(() => {
     setSelectedStudent((previous) => previous
-      ? currentApplicants.find((student) => student.id === previous.id) || previous
+      ? currentApplicants.find((student) => student.id === previous.id && student.applicationRound === previous.applicationRound) || previous
       : previous);
   }, [currentApplicants]);
 
+  const expiredReviewKey = currentApplicants
+    .filter((student) => student.status === 'Ranked Applicant' && (
+      (student.reviewPolicy?.closes_at && reviewNow >= Date.parse(student.reviewPolicy.closes_at))
+      || (student.reviewPolicy?.status === 'Not open yet' && student.reviewPolicy.opens_at && reviewNow >= Date.parse(student.reviewPolicy.opens_at))
+    ))
+    .map((student) => `${selectedProject?.id}:${student.id}:${student.applicationRound}:${student.reviewPolicy.status}:${student.reviewPolicy.closes_at}`).join('|');
+  useEffect(() => {
+    if (!expiredReviewKey || refreshedReviewCutoffs.current === expiredReviewKey || !selectedProject) return;
+    refreshedReviewCutoffs.current = expiredReviewKey;
+    loadApplicants(selectedProject.id);
+  }, [expiredReviewKey, selectedProject?.id]);
   const sortedApplicants = useMemo(() => {
     const compareNumber = (leftValue, rightValue, direction) => {
       const left = Number(leftValue);
@@ -719,26 +795,10 @@ function splitDocuments(value) {
     );
   }
 
-  function formatApplicantSubmittedAt(value) {
-    if (!value) return '—';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '—';
-
-    return date.toLocaleString('en-MY', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  }
-
   const selectedForProject = useMemo(() => {
     if (!selectedProject) return [];
-    const ids = approvedStudents[selectedProject.id] || [];
-    return ids.map((id) => currentApplicants.find((student) => student.id === id)).filter(Boolean);
-  }, [approvedStudents, currentApplicants, selectedProject]);
+    return [...new Map(currentApplicants.filter((student) => student.isAllocated).map((student) => [student.id, student])).values()];
+  }, [currentApplicants, selectedProject]);
 
   const isQuotaFull = selectedProject ? selectedForProject.length >= selectedProject.quota : false;
 
@@ -752,10 +812,6 @@ function splitDocuments(value) {
   try {
     const data = await applicationApi.getLecturerTitleApplicants(titleId);
     setApplicants(data);
-    setApprovedStudents((previous) => ({
-      ...previous,
-      [titleId]: data.filter((item) => item.is_allocated).map((item) => item.student_id),
-    }));
   } catch (error) {
     console.error('Failed to load applicants:', error);
     setApplicants([]);
@@ -789,6 +845,7 @@ function splitDocuments(value) {
 }
 
   function fillFormFromProject(project) {
+  setTitleFieldErrors({});
   setFormData({
     title: project.title || '',
     requiredSkills: Array.isArray(project.requiredSkills)
@@ -834,7 +891,9 @@ function splitDocuments(value) {
   }
 
   function requestStudentDecision(student, action) {
-    if (!selectedProject || student.isAllocated || student.isAllocatedElsewhere || student.status === 'Rejected') return;
+    const removing = action === 'remove';
+    if (!selectedProject || student.status !== (removing ? 'Assigned' : 'Ranked Applicant')) return;
+    if (!livePolicyState(removing ? student.unassignPolicy : student.reviewPolicy).can_submit) return;
     if (action === 'approve' && isQuotaFull) return;
     setDecisionError('');
     setPendingDecision({ student, action });
@@ -843,18 +902,28 @@ function splitDocuments(value) {
   async function confirmStudentDecision() {
     if (!selectedProject || !pendingDecision || isSavingDecision) return;
     const { student, action } = pendingDecision;
+    const removing = action === 'remove';
+    const currentStudent = currentApplicants.find((item) => item.id === student.id && item.applicationRound === student.applicationRound);
+    if (!currentStudent || currentStudent.status !== (removing ? 'Assigned' : 'Ranked Applicant')
+      || !livePolicyState(removing ? currentStudent.unassignPolicy : currentStudent.reviewPolicy).can_submit) {
+      setDecisionError('This application is no longer open for a lecturer decision. Close this dialog to view its latest status.');
+      await loadApplicants(selectedProject.id);
+      return;
+    }
     const titleId = selectedProject.id;
     setIsSavingDecision(true);
     setDecisionError('');
 
     try {
-      if (action === 'approve') {
-        await applicationApi.approveRankedTitleStudent(titleId, student.id);
+      if (removing) {
+        await applicationApi.removeRankedTitleStudent(titleId, student.id, student.applicationRound, student.allocationId);
+      } else if (action === 'approve') {
+        await applicationApi.approveRankedTitleStudent(titleId, student.id, student.applicationRound);
       } else {
-        await applicationApi.rejectRankedTitleStudent(titleId, student.id);
+        await applicationApi.rejectRankedTitleStudent(titleId, student.id, student.applicationRound);
       }
       setPendingDecision(null);
-      setApplicantNotice({ type: 'success', text: `${student.name}'s application was ${action === 'approve' ? 'approved' : 'rejected'}.` });
+      setApplicantNotice(null);
       await Promise.all([
         loadApplicants(titleId),
         loadMyLecturerTitles(),
@@ -867,11 +936,33 @@ function splitDocuments(value) {
   }
 
   function renderApplicantActions(student, showLabels = false) {
-    const unavailable = student.isAllocated || student.isAllocatedElsewhere || student.status === 'Rejected';
-    if (unavailable) {
-      return <span className="applicant-action-status">{student.status}</span>;
+    if (student.status === 'Assigned' && student.isAllocated) {
+      const policy = livePolicyState(student.unassignPolicy, reviewNow);
+      return (
+        <div className={`applicant-decision-actions${showLabels ? ' with-labels' : ''}`}>
+          <span className="applicant-action-status">Assigned</span>
+          <button
+            type="button"
+            className="applicant-decision-btn delete-title-icon-btn remove"
+            aria-label={`Remove ${student.name} from this title`}
+            title={policy.can_submit ? `Remove ${student.name} from this title` : policy.reason}
+            disabled={isSavingDecision || !policy.can_submit}
+            onClick={() => requestStudentDecision(student, 'remove')}
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" />
+            </svg>
+            {showLabels && <span>Remove student</span>}
+          </button>
+        </div>
+      );
     }
-    const reason = isQuotaFull ? 'Project quota is full' : '';
+    const unavailable = student.status !== 'Ranked Applicant';
+    if (unavailable) {
+      return <span className="applicant-action-status">{reviewOutcomeLabel(student.status, student.decisionReason)}</span>;
+    }
+    const reviewPolicy = livePolicyState(student.reviewPolicy, reviewNow);
+    const reason = !reviewPolicy.can_submit ? reviewPolicy.reason : isQuotaFull ? 'Project quota is full' : '';
     return (
       <div className={`applicant-decision-actions${showLabels ? ' with-labels' : ''}`}>
         <button
@@ -879,7 +970,7 @@ function splitDocuments(value) {
           className="applicant-decision-btn approve"
           aria-label={`Approve ${student.name}`}
           title={reason || `Approve ${student.name}`}
-          disabled={isQuotaFull || isSavingDecision}
+          disabled={isQuotaFull || isSavingDecision || !reviewPolicy.can_submit}
           onClick={() => requestStudentDecision(student, 'approve')}
         >
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
@@ -889,8 +980,8 @@ function splitDocuments(value) {
           type="button"
           className="applicant-decision-btn reject"
           aria-label={`Reject ${student.name}`}
-          title={`Reject ${student.name}`}
-          disabled={isSavingDecision}
+          title={!reviewPolicy.can_submit ? reviewPolicy.reason : `Reject ${student.name}`}
+          disabled={isSavingDecision || !reviewPolicy.can_submit}
           onClick={() => requestStudentDecision(student, 'reject')}
         >
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
@@ -918,16 +1009,32 @@ function splitDocuments(value) {
       ...current,
       [field]: value,
     }));
+    setTitleFieldErrors(current => {
+      if (!current[field]) return current;
+      const next = { ...current };
+      const message = getTitleFieldError(field, value);
+      if (message) next[field] = message;
+      else delete next[field];
+      return next;
+    });
+  }
+
+  function showTitleFieldErrors(error) {
+    const fields = getApiFieldErrors(error, {
+      title: 'title', quota: 'quota', required_skills: 'requiredSkills', preferred_skills: 'preferredSkills',
+      potential_collaborator: 'potentialCollaborator', tools: 'tools', prerequisite_courses: 'prerequisiteCourses',
+      description: 'description', expected_outcome: 'expectedOutcome',
+    });
+    if (!Object.keys(fields).length) return false;
+    setTitleFieldErrors(fields);
+    focusFirstInvalid(titleFormRef);
+    return true;
   }
 
     async function handleSubmitForReview() {
-  if (!titlePolicy.can_submit) { alert(titlePolicy.reason); return; }
+  if (!titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
+  if (!validateTitleForm(true)) return;
   const cleanTitle = formData.title.trim();
-
-  if (!cleanTitle) {
-    alert('Please enter a project title.');
-    return;
-  }
 
   try {
     const payload = {
@@ -945,24 +1052,25 @@ function splitDocuments(value) {
 
     if (mode === 'editDraft' && selectedDraft?.id) {
       await fypTitleApi.updateLecturerTitle(selectedDraft.id, payload);
-      alert('Draft submitted for coordinator review.');
+      await showAlert('Draft submitted for coordinator review.', { tone: 'success' });
     } else if (mode === 'projectDetail' && selectedProject?.id) {
       await fypTitleApi.updateLecturerTitle(selectedProject.id, payload);
-      alert('Revised title submitted for coordinator review.');
+      await showAlert('Revised title submitted for coordinator review.', { tone: 'success' });
     } else {
       await fypTitleApi.createLecturerTitle(payload);
-      alert('FYP title submitted for coordinator review.');
+      await showAlert('FYP title submitted for coordinator review.', { tone: 'success' });
     }
 
     await loadMyLecturerTitles();
     setMode('list');
   } catch (error) {
-    alert(error.message || 'Failed to submit title.');
+    if (!showTitleFieldErrors(error)) await showAlert(error.message || 'Failed to submit title.', { tone: 'error' });
     await refreshPolicies();
   }
 }
 
   async function handleSaveDraft() {
+  if (!validateTitleForm()) return;
   try {
     const payload = {
       title: formData.title,
@@ -979,31 +1087,31 @@ function splitDocuments(value) {
 
     if (mode === 'editDraft' && selectedDraft?.id) {
       await fypTitleApi.updateLecturerTitle(selectedDraft.id, payload);
-      alert('Draft updated successfully.');
+      await showAlert('Draft updated successfully.', { tone: 'success' });
     } else if (mode === 'projectDetail' && selectedProject?.id) {
       await fypTitleApi.updateLecturerTitle(selectedProject.id, payload);
-      alert('Changes saved. Submit the revised title for coordinator review when ready.');
+      await showAlert('Changes saved. Submit the revised title for coordinator review when ready.', { tone: 'success' });
     } else {
       await fypTitleApi.createLecturerTitle(payload);
-      alert('FYP title saved as draft.');
+      await showAlert('FYP title saved as draft.', { tone: 'success' });
     }
 
     await loadMyLecturerTitles();
     setMode('list');
   } catch (error) {
-    alert(error.message || 'Failed to save draft.');
+    if (!showTitleFieldErrors(error)) await showAlert(error.message || 'Failed to save draft.', { tone: 'error' });
   }
 }
 
 
 async function handleDeleteTitle(project) {
-  if (project.status !== 'Draft' && !titlePolicy.can_submit) { alert(titlePolicy.reason); return; }
+  if (project.status !== 'Draft' && !titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
   if (project.status === 'Approved') {
-    alert('Approved title cannot be deleted.');
+    await showAlert('Approved title cannot be deleted.', { tone: 'warning' });
     return;
   }
 
-  const confirmed = window.confirm(`Are you sure you want to delete "${project.title}"?`);
+  const confirmed = await confirmAction('Are you sure you want to delete this FYP title?', { details: project.title, tone: 'danger', confirmLabel: 'Delete' });
 
   if (!confirmed) {
     return;
@@ -1012,9 +1120,9 @@ async function handleDeleteTitle(project) {
   try {
     await fypTitleApi.deleteLecturerTitle(project.id);
     await loadMyLecturerTitles();
-    alert('FYP title deleted successfully.');
+    await showAlert('FYP title deleted successfully.', { tone: 'success' });
   } catch (error) {
-    alert(error.message || 'Failed to delete FYP title.');
+    await showAlert(error.message || 'Failed to delete FYP title.', { tone: 'error' });
   }
 }
 
@@ -1035,7 +1143,7 @@ async function handleViewApplicantDocument(doc) {
       URL.revokeObjectURL(fileUrl);
     }, 60000);
   } catch (error) {
-    alert(error.message || 'Failed to open document.');
+    await showAlert(error.message || 'Failed to open document.', { tone: 'error' });
   }
 }
 
@@ -1046,12 +1154,12 @@ async function handleViewApplicantDocument(doc) {
       ? 'Edit draft FYP title'
       : isSubmittedView
         ? `${getProjectStatusLabel(source.status)} FYP title`
-        : 'Create new FYP title';
+        : 'Create New FYP Title';
     const headerTrail = isDraft
       ? '⌂ FYP Project • Edit Draft'
       : isSubmittedView
         ? '⌂ FYP Project • View Project Title'
-        : '⌂ FYP Project • Create New Title';
+        : '⌂ FYP Project • Create New FYP Title';
 
     const defaultAllocated = source.allocated || 0;
     const primaryLabel = 'Submit';
@@ -1059,7 +1167,7 @@ async function handleViewApplicantDocument(doc) {
     const showFormButtons = mode === 'create' || mode === 'editDraft';
 
     return (
-      <div className={`page-stack lecturer-create-title-page${isSubmittedView ? ' is-submitted-title-view' : ''}`}>
+      <div ref={titleFormRef} className={`page-stack lecturer-create-title-page${isSubmittedView ? ' is-submitted-title-view' : ''}`}>
         <PageHeader
           title={title}
           description={headerTrail}
@@ -1073,16 +1181,15 @@ async function handleViewApplicantDocument(doc) {
           ) : (
             <>
           <div className="form-grid">
-            <label className="field field-span-2">
-              <span>Project title</span>
+            <Field label="Project title" required className="field-span-2" error={titleFieldErrors.title}>
               <input
                 value={formData.title}
                 minLength={1}
                 readOnly={isSubmittedView}
                 onChange={(event) => updateFormData('title', event.target.value)}
               />
-            </label>
-            <Field label="No of Student">
+            </Field>
+            <Field label="No of Student" required error={titleFieldErrors.quota}>
               <div className="student-count-input">
                 <strong className="student-count-current">{defaultAllocated}</strong>
                 <span>/</span>
@@ -1097,14 +1204,14 @@ async function handleViewApplicantDocument(doc) {
                 </select>
               </div>
             </Field>
-            <Field label="Potential collaborator">
+            <Field label="Potential collaborator" required error={titleFieldErrors.potentialCollaborator}>
               <input
                 value={formData.potentialCollaborator}
                 readOnly={isSubmittedView}
                 onChange={(event) => updateFormData('potentialCollaborator', event.target.value)}
               />
             </Field>
-            <Field label="Required skills">
+            <Field label="Required skills" required error={titleFieldErrors.requiredSkills}>
               <input
                 placeholder="e.g. Web Development, Database Design"
                 value={formData.requiredSkills}
@@ -1112,7 +1219,7 @@ async function handleViewApplicantDocument(doc) {
                 onChange={(event) => updateFormData('requiredSkills', event.target.value)}
               />
             </Field>
-            <Field label="Preferred skills">
+            <Field label="Preferred skills" required error={titleFieldErrors.preferredSkills}>
               <input
                 placeholder="e.g. Machine Learning, UI/UX Design"
                 value={formData.preferredSkills}
@@ -1120,7 +1227,7 @@ async function handleViewApplicantDocument(doc) {
                 onChange={(event) => updateFormData('preferredSkills', event.target.value)}
               />
             </Field>
-            <Field label="Prerequisite courses">
+            <Field label="Prerequisite courses" required error={titleFieldErrors.prerequisiteCourses}>
               <input
                 placeholder="e.g. Software Modelling, Mobile Application Development"
                 value={formData.prerequisiteCourses}
@@ -1128,7 +1235,7 @@ async function handleViewApplicantDocument(doc) {
                 onChange={(event) => updateFormData('prerequisiteCourses', event.target.value)}
               />
             </Field>
-            <Field label="Tools">
+            <Field label="Tools" required error={titleFieldErrors.tools}>
               <input
                 placeholder="e.g. FastAPI, MySQL, Scikit-learn"
                 value={formData.tools}
@@ -1137,7 +1244,7 @@ async function handleViewApplicantDocument(doc) {
               />
             </Field>
           </div>
-          <Field label="Project description">
+          <Field label="Project description" required error={titleFieldErrors.description}>
   <textarea
     rows="5"
     value={formData.description}
@@ -1145,7 +1252,7 @@ async function handleViewApplicantDocument(doc) {
     onChange={(event) => updateFormData('description', event.target.value)}
   />
 </Field>
-         <Field label="Expected outcome">
+         <Field label="Expected outcome" required error={titleFieldErrors.expectedOutcome}>
   <textarea
     rows="4"
     value={formData.expectedOutcome}
@@ -1154,8 +1261,7 @@ async function handleViewApplicantDocument(doc) {
   />
 </Field>
           {showFormButtons && (
-  <>
-  <ActivityDeadlineNotice policy={titlePolicy} submissionStatus={isDraft || mode === 'create' ? 'Draft' : 'Submitted'} />
+  <div className="lecturer-title-form-footer">
   <div className="sticky-actions align-right">
     <button
       type="button"
@@ -1174,7 +1280,7 @@ async function handleViewApplicantDocument(doc) {
       {primaryLabel}
     </button>
   </div>
-  </>
+  </div>
 )}
             </>
           )}
@@ -1199,6 +1305,8 @@ async function handleViewApplicantDocument(doc) {
         <Card className="student-project-title-card">
           <span>Project title</span>
           <h2>{selectedProject.title}</h2>
+          {selectedStudent.status !== 'Ranked Applicant' && <Badge tone={selectedStudent.status === 'Rejected' ? 'red' : selectedStudent.isAllocated ? 'green' : 'blue'}>{reviewOutcomeLabel(selectedStudent.status, selectedStudent.decisionReason)}</Badge>}
+          {selectedStudent.decisionReason && <span className="table-subtext">{selectedStudent.decisionReason}</span>}
         </Card>
         {applicantNotice && <p className={`form-alert ${applicantNotice.type}`} role={applicantNotice.type === 'error' ? 'alert' : 'status'}>{applicantNotice.text}</p>}
 
@@ -1343,12 +1451,12 @@ async function handleViewApplicantDocument(doc) {
               {selectedForProject.map((student) => (
                 <button key={student.id} type="button" onClick={() => setSelectedStudent(student)}>
                   <strong>{student.name}</strong>
-                  <span>Choice {student.choiceNo} • {student.allocationScore}% allocation</span>
+                  <span>Round {student.applicationRound} • Choice {student.choiceNo} • {student.allocationScore}% allocation</span>
                 </button>
               ))}
             </div>
           ) : (
-            <p className="empty-note">No student has been assigned for this title yet.</p>
+            <p className="empty-note">No student assigned.</p>
           )}
         </Card>
 
@@ -1362,7 +1470,6 @@ async function handleViewApplicantDocument(doc) {
             )}
           </div>
           {applicantNotice && <p className={`form-alert ${applicantNotice.type}`} role={applicantNotice.type === 'error' ? 'alert' : 'status'}>{applicantNotice.text}</p>}
-
           {isLoadingApplicants ? (
             <div className="applicant-loading-state" role="status" aria-live="polite">
               <span className="applicant-loading-spinner" aria-hidden="true" />
@@ -1385,10 +1492,6 @@ async function handleViewApplicantDocument(doc) {
                 label: renderApplicantSortHeader('Suggested Allocation', 'allocation-highest', 'allocation-lowest', '↓', '↑'),
               },
               {
-                key: 'submitted-at',
-                label: renderApplicantSortHeader('Date & Time', 'submitted-oldest', 'submitted-newest', '↑', '↓'),
-              },
-              {
                 key: 'action-status',
                 label: renderApplicantSortHeader('Action', 'action-unassigned-first', 'action-assigned-first', '↑', '↓'),
               },
@@ -1398,7 +1501,7 @@ async function handleViewApplicantDocument(doc) {
             renderRow={(student) => {
               const assigned = student.isAllocated || student.isAllocatedElsewhere;
               return (
-                <tr key={student.id} className={assigned ? 'assigned-applicant-row' : student.status === 'Rejected' ? 'rejected-applicant-row' : ''}>
+                <tr key={`${student.id}-${student.applicationRound}`} className={student.status === 'Rejected' ? 'rejected-applicant-row' : assigned ? 'assigned-applicant-row' : ''}>
                   <td>
                     <button type="button" className="table-link-name applicant-name-normal-link" onClick={() => setSelectedStudent(student)}>
                       {student.name}
@@ -1407,7 +1510,6 @@ async function handleViewApplicantDocument(doc) {
                   <td><span className="choice-normal-text">Choice {student.choiceNo}</span></td>
                   <td>{student.cgpa}</td>
                   <td className="applicant-allocation-cell"><ProgressBar value={student.allocationScore} /></td>
-                  <td className="applicant-submitted-cell">{formatApplicantSubmittedAt(student.submittedAt)}</td>
                   <td>
                     {renderApplicantActions(student)}
                   </td>
@@ -1444,11 +1546,14 @@ async function handleViewApplicantDocument(doc) {
           <div>
             <h2>Project List</h2>
           </div>
+          <div className="lecturer-title-list-actions">
+          <ActivityDeadlineNotice policy={titlePolicy} />
           <button
   type="button"
   className="primary-btn small"
   onClick={() => {
     setFormData(emptyTitleForm);
+    setTitleFieldErrors({});
     setSelectedDraft(null);
     setSelectedProject(null);
     setSelectedStudent(null);
@@ -1457,11 +1562,13 @@ async function handleViewApplicantDocument(doc) {
 >
   Create New Title
 </button>
+          </div>
         </div>
 
         <Table
   columns={['No.', 'Title', 'Applicants', 'Assigned / Quota', 'Student', 'Status', '']}
           rows={sortedProjects}
+          emptyMessage="No title."
           renderRow={(project, index) => {
             const isApproved = project.status === 'Approved';
             return (
@@ -1490,7 +1597,7 @@ async function handleViewApplicantDocument(doc) {
 
 <td className="project-row-action-cell">
   <div className="project-row-actions">
-    {project.status !== 'Approved' && (
+    {!isApproved && (
       <button
         type="button"
         className="delete-title-icon-btn"
@@ -1499,18 +1606,18 @@ async function handleViewApplicantDocument(doc) {
         aria-label="Delete title"
         disabled={!titlePolicy.can_submit}
       >
-        🗑
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" /></svg>
       </button>
     )}
 
-    <button
+    {isApproved && <button
       type="button"
       className="row-arrow-btn"
       aria-label={`View applicants for ${project.title}`}
       onClick={() => openApplicants(project)}
     >
       ›
-    </button>
+    </button>}
   </div>
 </td>
               </tr>
@@ -1530,6 +1637,7 @@ async function handleViewApplicantDocument(doc) {
         <Table
           columns={['No', 'Title', 'Last Edited', 'Status', '']}
           rows={backendDrafts}
+          emptyMessage="No draft."
           renderRow={(project, index) => (
             <tr key={project.id}>
               <td>{index + 1}</td>
@@ -1547,7 +1655,7 @@ async function handleViewApplicantDocument(doc) {
                     title="Delete draft"
                     aria-label="Delete draft"
                   >
-                    🗑
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" /></svg>
                   </button>
                   <button
                     type="button"
@@ -1570,9 +1678,10 @@ async function handleViewApplicantDocument(doc) {
 function formatLecturerProposalDate(value) {
   if (!value) return 'Not available';
 
-  const parsedDate = new Date(value);
+  const parsedDate = new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`);
   if (!Number.isNaN(parsedDate.getTime())) {
     return parsedDate.toLocaleString('en-GB', {
+      timeZone: 'Asia/Kuala_Lumpur',
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -1627,6 +1736,10 @@ function convertLecturerOwnProposal(proposal) {
     email: proposal.student_email || 'Not available',
     phone: 'Not available',
     submittedOn: formatLecturerProposalDate(proposal.submitted_at),
+    applicationRound: Number(proposal.application_round || 1),
+    canReview: proposal.can_review ?? reviewOutcome === 'Pending',
+    reviewBlockReason: proposal.review_block_reason || '',
+    decisionReason: proposal.decision_reason || proposal.lecturer_response || '',
     proposedTitle: proposal.title || 'Untitled proposal',
     projectArea: proposal.area || 'Not specified',
     potentialCollaborator: proposal.collaborator || 'Not specified',
@@ -1668,16 +1781,45 @@ export function LecturerApplicants({ routeParams = {} }) {
 
   async function loadLecturerOwnProposals() {
     setProposalLoading(true);
+    setProposalError('');
     try { const proposals = await applicationApi.getLecturerOwnProposals(); setProposalRows((proposals || []).map(convertLecturerOwnProposal)); }
     catch (error) { setProposalRows([]); setProposalError(error.message || 'Failed to load proposals.'); }
     finally { setProposalLoading(false); }
   }
-  useEffect(() => { loadLecturerOwnProposals(); }, []);
+  useEffect(() => { loadLecturerOwnProposals(); }, [location.pathname]);
   useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
+
+  useEffect(() => {
+    if (proposalLoading || proposalAction.id !== null || proposalDecision) return undefined;
+    let active = true;
+    let refreshing = false;
+    async function refreshSubmissions() {
+      if (document.visibilityState === 'hidden' || refreshing) return;
+      refreshing = true;
+      try {
+        const proposals = await applicationApi.getLecturerOwnProposals();
+        if (active) setProposalRows((proposals || []).map(convertLecturerOwnProposal));
+      } catch {
+        // Keep the current tables if a background refresh fails.
+      } finally {
+        refreshing = false;
+      }
+    }
+    const poll = setInterval(refreshSubmissions, 30000);
+    window.addEventListener('focus', refreshSubmissions);
+    document.addEventListener('visibilitychange', refreshSubmissions);
+    return () => {
+      active = false;
+      clearInterval(poll);
+      window.removeEventListener('focus', refreshSubmissions);
+      document.removeEventListener('visibilitychange', refreshSubmissions);
+    };
+  }, [proposalLoading, proposalAction.id, proposalDecision]);
 
   const selectedSubmission = proposalRows.find((item) => String(item.id) === selectedSubmissionId) || null;
   const approvedSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Approved');
   const pendingSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Pending');
+  const rejectedSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Rejected');
 
   function openSubmission(id) {
     navigate(proposalDetailPath(id), { state: { returnTo: location.pathname + location.search } });
@@ -1697,6 +1839,7 @@ export function LecturerApplicants({ routeParams = {} }) {
 
   function requestProposalDecision(item, decision) {
     if (proposalAction.id !== null || proposalLoading) return;
+    if (item.reviewOutcome !== 'Pending' || !item.canReview) return;
     if (decision === 'Approved' && !(item.similarityReview?.screening_available && item.similarityReview?.review_token)) return;
     setProposalDecision({ item, student: { name: item.studentName }, action: decision === 'Approved' ? 'approve' : 'reject' });
   }
@@ -1705,6 +1848,13 @@ export function LecturerApplicants({ routeParams = {} }) {
     if (!proposalDecision || proposalAction.id !== null) return;
     const submissionId = proposalDecision.item.id;
     const decision = proposalDecision.action === 'approve' ? 'Approved' : 'Rejected';
+    const currentItem = proposalRows.find((row) => row.id === submissionId);
+    if (!currentItem || currentItem.reviewOutcome !== 'Pending' || !currentItem.canReview) {
+      setProposalDecision(null);
+      await loadLecturerOwnProposals();
+      setProposalError('This proposal is no longer open for a lecturer decision. Its latest status is shown below.');
+      return;
+    }
     try {
       setProposalError('');
       setProposalAction({ id: submissionId, decision });
@@ -1739,19 +1889,20 @@ export function LecturerApplicants({ routeParams = {} }) {
   }
 
   function renderProposalActions(item) {
+    if (item.reviewOutcome !== 'Pending') return <Badge tone={item.reviewOutcome === 'Approved' ? 'green' : 'red'}>{reviewOutcomeLabel(item.reviewOutcome, item.decisionReason)}</Badge>;
     const saving = proposalAction.id !== null;
     const canApprove = item.similarityReview?.screening_available && item.similarityReview?.review_token;
     return (
       <div className="applicant-decision-actions" aria-busy={proposalAction.id === item.id}>
         <button type="button" className="applicant-decision-btn approve"
           aria-label={`Approve proposal from ${item.studentName}`}
-          title={canApprove ? 'Approve proposal' : 'Similarity screening must be available before approval'}
-          disabled={saving || proposalLoading || !canApprove} onClick={() => requestProposalDecision(item, 'Approved')}>
+          title={!item.canReview ? item.reviewBlockReason : canApprove ? 'Approve proposal' : 'Similarity screening must be available before approval'}
+          disabled={saving || proposalLoading || !canApprove || !item.canReview} onClick={() => requestProposalDecision(item, 'Approved')}>
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
         </button>
         <button type="button" className="applicant-decision-btn reject"
-          aria-label={`Reject proposal from ${item.studentName}`} title="Reject proposal"
-          disabled={saving || proposalLoading} onClick={() => requestProposalDecision(item, 'Rejected')}>
+          aria-label={`Reject proposal from ${item.studentName}`} title={!item.canReview ? item.reviewBlockReason : 'Reject proposal'}
+          disabled={saving || proposalLoading || !item.canReview} onClick={() => requestProposalDecision(item, 'Rejected')}>
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
       </div>
@@ -1891,7 +2042,6 @@ export function LecturerApplicants({ routeParams = {} }) {
 
       {proposalError && <div className="form-alert error">{proposalError}</div>}
       {renderProposalDecisionDialog()}
-
       <Card className="approved-own-proposal-card">
         <div className="lecturer-card-heading-row">
           <div>
@@ -1899,12 +2049,10 @@ export function LecturerApplicants({ routeParams = {} }) {
           </div>
           <Badge tone="green">{approvedSubmissions.length} approved</Badge>
         </div>
-        {proposalLoading ? (
-          <p className="empty-note">Loading approved student own-proposed titles...</p>
-        ) : approvedSubmissions.length > 0 ? (
           <Table
             columns={['Student', 'Approved title', 'Approved on']}
             rows={approvedSubmissions}
+            emptyMessage={proposalLoading ? 'Loading approved titles…' : 'No approved titles.'}
             renderRow={(item) => (
               <tr key={`approved-${item.id}`}>
                 <td>
@@ -1930,25 +2078,20 @@ export function LecturerApplicants({ routeParams = {} }) {
               </tr>
             )}
           />
-        ) : (
-          <p className="empty-note">No student-submitted title has been approved yet.</p>
-        )}
       </Card>
 
       <Card className="own-proposal-inbox-card">
         <div className="lecturer-card-heading-row">
           <div>
-            <h2>Submission List</h2>
+            <h2>Pending</h2>
           </div>
           <Badge tone="blue">{pendingSubmissions.length} pending</Badge>
         </div>
 
-        {proposalLoading ? (
-          <p className="empty-note">Loading pending student own-proposed titles...</p>
-        ) : pendingSubmissions.length > 0 ? (
           <Table
             columns={['Student', 'Submitted title', 'Submitted on', 'Action']}
             rows={pendingSubmissions}
+            emptyMessage={proposalLoading ? 'Loading pending titles…' : 'No pending titles.'}
             renderRow={(item) => {
               return (
                 <tr key={item.id}>
@@ -1978,9 +2121,19 @@ export function LecturerApplicants({ routeParams = {} }) {
               );
             }}
           />
-        ) : (
-          <p className="empty-note">No pending student own-proposed titles.</p>
-        )}
+      </Card>
+
+      <Card className="own-proposal-inbox-card">
+        <div className="lecturer-card-heading-row"><h2>Rejected</h2><Badge tone="red">{rejectedSubmissions.length} rejected</Badge></div>
+          <Table columns={['Student', 'Submitted title', 'Submitted on', 'Decision']} rows={rejectedSubmissions}
+            emptyMessage={proposalLoading ? 'Loading rejected titles…' : 'No rejected titles.'} renderRow={(item) => (
+            <tr key={item.id}>
+              <td><button type="button" className="table-link-name student-name-normal" onClick={() => openSubmission(item.id)}>{item.studentName}</button><span className="table-subtext">{item.matricNo}</span></td>
+              <td><button type="button" className="table-link-name proposal-title-normal-link" onClick={() => openSubmission(item.id)}>{item.proposedTitle}</button></td>
+              <td>{item.submittedOn}</td>
+              <td>{renderProposalActions(item)}</td>
+            </tr>
+          )} />
       </Card>
     </div>
   );
@@ -2014,12 +2167,20 @@ const [isUploadingProfilePicture, setIsUploadingProfilePicture] = useState(false
 const [isRemovingProfilePicture, setIsRemovingProfilePicture] = useState(false);
 const [profileMessage, setProfileMessage] = useState('');
 const [profileError, setProfileError] = useState('');
+const [profileFieldErrors, setProfileFieldErrors] = useState({});
+const [profilePictureError, setProfilePictureError] = useState('');
+const profileFormRef = useRef(null);
 
 function updateProfileField(field, value) {
   setProfileForm((current) => ({
     ...current,
     [field]: value,
   }));
+  setProfileFieldErrors(current => {
+    const next = { ...current };
+    delete next[field];
+    return next;
+  });
 }
 
 function fillProfileFromBackend(profile) {
@@ -2063,6 +2224,8 @@ async function loadLecturerProfile() {
 async function handleSaveLecturerProfile() {
   setProfileMessage('');
   setProfileError('');
+  if (!validateNativeFields(profileFormRef)) return;
+  setProfileFieldErrors({});
   setIsSavingProfile(true);
 
   try {
@@ -2108,7 +2271,11 @@ if (storedUser) {
 
 setProfileMessage(`${profileRoleLabel} profile saved successfully.`);
   } catch (error) {
-    setProfileError(error.message || `Failed to save ${profileRole} profile.`);
+    const fields = getApiFieldErrors(error, Object.fromEntries(Object.keys(profileForm).map(key => [key, key])));
+    if (Object.keys(fields).length) {
+      setProfileFieldErrors(fields);
+      focusFirstInvalid(profileFormRef);
+    } else setProfileError(error.message || `Failed to save ${profileRole} profile.`);
   } finally {
     setIsSavingProfile(false);
   }
@@ -2118,15 +2285,16 @@ function handleProfilePictureSelection(event) {
   const file = event.target.files?.[0] || null;
   setProfileError('');
   setProfileMessage('');
+  setProfilePictureError('');
 
   if (!file) return;
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    setProfileError('Please choose a PNG, JPG, JPEG, or WEBP image.');
+    setProfilePictureError('Please choose a PNG, JPG, JPEG, or WEBP image.');
     event.target.value = '';
     return;
   }
   if (file.size > 5 * 1024 * 1024) {
-    setProfileError('Profile picture size cannot exceed 5 MB.');
+    setProfilePictureError('Profile picture size cannot exceed 5 MB.');
     event.target.value = '';
     return;
   }
@@ -2159,7 +2327,7 @@ async function handleUploadProfilePicture() {
 }
 
 async function handleRemoveProfilePicture() {
-  if (!window.confirm('Remove your current profile picture?')) return;
+  if (!(await confirmAction('Remove your current profile picture?', { tone: 'danger', confirmLabel: 'Remove' }))) return;
 
   setProfileError('');
   setProfileMessage('');
@@ -2181,20 +2349,8 @@ async function handleRemoveProfilePicture() {
 }
 
   return (
-    <div className="page-stack lecturer-profile-student-layout">
-      <PageHeader
-        title="My Profile"
-        action={
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={handleSaveLecturerProfile}
-            disabled={isSavingProfile}
-          >
-            {isSavingProfile ? 'Saving...' : 'Save Profile'}
-          </button>
-        }
-      />
+    <div ref={profileFormRef} className="page-stack lecturer-profile-student-layout">
+      <PageHeader title="My Profile" />
 
       {profileError && <div className="form-alert error">{profileError}</div>}
       {profileMessage && <div className="form-alert success">{profileMessage}</div>}
@@ -2203,32 +2359,32 @@ async function handleRemoveProfilePicture() {
         <div className="lecturer-profile-left-column">
           <Card className="lecturer-profile-main-card">
             <div className="form-grid lecturer-profile-form-grid">
-              <Field label="Full name">
+              <Field label="Full name" error={profileFieldErrors.full_name}>
                 <input
                   value={profileForm.full_name}
                   onChange={(event) => updateProfileField('full_name', event.target.value)}
                 />
               </Field>
-              <Field label="Staff ID">
+              <Field label="Staff ID" error={profileFieldErrors.staff_id}>
                 <input
                   value={profileForm.staff_id}
                   onChange={(event) => updateProfileField('staff_id', event.target.value)}
                 />
               </Field>
-              <Field label="Email address">
+              <Field label="Email address" error={profileFieldErrors.email}>
                 <input
                   type="email"
                   value={profileForm.email}
                   onChange={(event) => updateProfileField('email', event.target.value)}
                 />
               </Field>
-              <Field label="Phone number">
+              <Field label="Phone number" error={profileFieldErrors.phone_number}>
                 <input
                   value={profileForm.phone_number}
                   onChange={(event) => updateProfileField('phone_number', event.target.value)}
                 />
               </Field>
-              <Field label="Department">
+              <Field label="Department" error={profileFieldErrors.department}>
                 <select
                   value={profileForm.department}
                   onChange={(event) => updateProfileField('department', event.target.value)}
@@ -2241,13 +2397,13 @@ async function handleRemoveProfilePicture() {
                   <option value="Multimedia">Multimedia</option>
                 </select>
               </Field>
-              <Field label="Office location">
+              <Field label="Office location" error={profileFieldErrors.office_location}>
                 <input
                   value={profileForm.office_location}
                   onChange={(event) => updateProfileField('office_location', event.target.value)}
                 />
               </Field>
-              <Field label="Consultation hours">
+              <Field label="Consultation hours" error={profileFieldErrors.consultation_hours}>
                 <input
                   value={profileForm.consultation_hours}
                   onChange={(event) => updateProfileField('consultation_hours', event.target.value)}
@@ -2255,7 +2411,7 @@ async function handleRemoveProfilePicture() {
               </Field>
             </div>
 
-            <Field label="Expertise / Research area">
+            <Field label="Expertise / Research area" error={profileFieldErrors.expertise_research_area}>
               <textarea
                 className="organized-textarea"
                 rows={4}
@@ -2269,14 +2425,14 @@ async function handleRemoveProfilePicture() {
             <SectionTitle title="Student Own-proposed Titles" />
 
             <div className="profile-two-textarea-row lecturer-proposal-textarea-row">
-              <Field label="Preferred scope">
+              <Field label="Preferred scope" error={profileFieldErrors.preferred_scope}>
                 <textarea
                   className="organized-textarea"
                   value={profileForm.preferred_scope}
                   onChange={(event) => updateProfileField('preferred_scope', event.target.value)}
                 />
               </Field>
-              <Field label="Expected FYP level">
+              <Field label="Expected FYP level" error={profileFieldErrors.expected_fyp_level}>
                 <textarea
                   className="organized-textarea"
                   value={profileForm.expected_fyp_level}
@@ -2345,6 +2501,8 @@ async function handleRemoveProfilePicture() {
               <button
                 type="button"
                 className="profile-picture-camera"
+                aria-invalid={profilePictureError ? true : undefined}
+                aria-describedby={profilePictureError ? 'staff-profile-picture-error' : undefined}
                 onClick={() => profilePictureInputRef.current?.click()}
                 disabled={isUploadingProfilePicture || isRemovingProfilePicture}
                 aria-label="Choose a new profile picture"
@@ -2361,6 +2519,7 @@ async function handleRemoveProfilePicture() {
             {selectedProfilePicture && (
               <span className="profile-picture-hint">{selectedProfilePicture.name}</span>
             )}
+            {profilePictureError && <small id="staff-profile-picture-error" className="field-error" role="alert">{profilePictureError}</small>}
 
             <div className="profile-picture-actions">
               {selectedProfilePicture && (
@@ -2463,8 +2622,8 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
           {error && <div className="form-alert error lecturer-submission-alert">{error}</div>}
           <Table
             columns={activeType === 'final_report'
-              ? ['Student', 'Project', 'Updated', 'Link']
-              : ['Student', 'Project', 'Updated', 'Link', 'Evaluation']}
+              ? ['Student', 'Project', 'Last updated', 'Link']
+              : ['Student', 'Project', 'Last updated', 'Link', 'Evaluation']}
             rows={visibleSubmissions}
             renderRow={(submission) => (
               <tr key={submission.id}>
@@ -2501,7 +2660,7 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
           />
 
           {!isLoading && visibleSubmissions.length === 0 && !error && (
-            <div className="lecturer-submission-empty">No evaluations are available for this view.</div>
+            <div className="lecturer-submission-empty">No evaluations.</div>
           )}
           {isLoading && <div className="lecturer-submission-empty">Loading student evaluations...</div>}
         </Card>

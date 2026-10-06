@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 class RankingSubmitRequest(BaseModel):
     ranked_title_ids: List[int] = Field(..., min_length=1, max_length=5)
+    application_round: int | None = Field(default=None, ge=1, le=2)
 
 
 class RankingItemResponse(BaseModel):
@@ -15,6 +16,11 @@ class RankingItemResponse(BaseModel):
     project_title: str
     supervisor_name: str | None = None
     submitted_at: datetime
+    application_round: int = 1
+    review_status: str = "Pending"
+    reviewed_at: datetime | None = None
+    decision_reason: str | None = None
+    review_policy: dict | None = None
 
     class Config:
         from_attributes = True
@@ -26,6 +32,7 @@ class RankingSubmitResponse(BaseModel):
 
 class OwnProposalCreateRequest(BaseModel):
     lecturer_user_id: int
+    application_round: int | None = Field(default=None, ge=1, le=2)
     title: str = Field(..., min_length=1, max_length=255)
     area: str | None = None
     collaborator: str | None = None
@@ -76,6 +83,10 @@ class OwnProposalResponse(BaseModel):
     coordinator_response: str | None = None
     originality_status: str = "pending"
     similarity_review: dict | None = None
+    application_round: int = 1
+    decision_reason: str | None = None
+    can_review: bool = False
+    review_block_reason: str | None = None
 
 
 class ApprovedOwnProposalResponse(BaseModel):
@@ -102,6 +113,7 @@ class ProposalLecturerSubmissionResponse(BaseModel):
     title: str
     submitted_at: datetime
     status: str
+    application_round: int = 1
 
 
 class ProposalLecturerResponse(BaseModel):

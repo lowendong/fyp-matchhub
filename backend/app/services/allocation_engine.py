@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import text
+from app.services.deadline_policy import current_application_round
 
 from app.services.suitability_engine import (
     calculate_suitability,
@@ -180,13 +181,15 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
             r.student_id,
             r.fyp_title_id,
             r.rank_position,
+            r.application_round,
 
             u.first_name AS student_first_name,
             u.last_name AS student_last_name,
             u.email AS student_email,
 
             ft.title AS project_title,
-            ft.quota,
+            ft.quota - (SELECT COUNT(*) FROM student_project_allocations a
+                        WHERE a.fyp_title_id = ft.id AND a.is_active = 1) AS quota,
             ft.lecturer_user_id,
 
             lu.first_name AS lecturer_first_name,
@@ -215,7 +218,13 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
         LEFT JOIN student_profiles sp ON sp.user_id = u.id
 
         WHERE ft.status = 'approved'
-          AND r.review_status <> 'Rejected'
+          AND r.review_status = 'Pending'
+          AND NOT EXISTS (SELECT 1 FROM student_project_allocations a
+                          WHERE a.student_user_id = r.student_id AND a.is_active = 1)
+          AND NOT EXISTS (SELECT 1 FROM student_own_proposals p
+                          WHERE p.student_id = r.student_id AND p.status = 'Approved')
+          AND NOT EXISTS (SELECT 1 FROM student_fyp_rankings approved
+                          WHERE approved.student_id = r.student_id AND approved.review_status = 'Approved')
     """
 
     params = {}
@@ -228,9 +237,14 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
 
     rows = db.execute(text(sql), params).mappings().all()
     normalized_rows = []
+    active_rounds = {}
 
     for row in rows:
         data = dict(row)
+        if data["student_id"] not in active_rounds:
+            active_rounds[data["student_id"]] = current_application_round(db, data["student_id"])
+        if data["application_round"] != active_rounds[data["student_id"]] or int(data["quota"] or 0) <= 0:
+            continue
         data["student_name"] = build_student_display_name(data)
         data["lecturer_name"] = build_name(
             data.get("lecturer_first_name"),
@@ -597,6 +611,7 @@ def prepare_ga_input(rows: list[dict]) -> tuple[list[dict], dict[int, dict]]:
                 "student_id": student_id,
                 "student_name": row.get("student_name") or "Unknown Student",
                 "student_email": row.get("student_email"),
+                "application_round": row.get("application_round", 1),
                 "choices": [],
             }
 
@@ -1007,6 +1022,7 @@ def build_candidate_record(
         "student_id": student_id,
         "student_name": student["student_name"],
         "student_email": student["student_email"],
+        "application_round": student.get("application_round", 1),
 
         "fyp_title_id": title_id,
         "project_title": projects[title_id]["project_title"],

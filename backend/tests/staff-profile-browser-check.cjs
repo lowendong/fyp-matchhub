@@ -57,6 +57,12 @@ const fields = {
         const send = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
         if (endpoint === '/api/auth/me') return send(user);
         if (endpoint.includes('/messages/')) return send({ unread_count: 0 });
+        if (role === 'coordinator' && method === 'GET') {
+          if (endpoint === '/api/topic-review/coordinator') return send({ topics: [], approved_topics: [], rejected_topics: [], screening_available: false });
+          if (endpoint === '/api/deadlines/coordinator') return send([]);
+          if (endpoint === '/api/template-files') return send([]);
+          if (endpoint === '/api/panels/coordinator/assignments') return send({ assignments: [], lecturers: [], conflicts: [], issues: [] });
+        }
         if (endpoint === profilePath && method === 'GET') {
           if (failure === 'load') return send({ detail: 'Profile temporarily unavailable.' }, 503);
           return send(profile);
@@ -155,12 +161,22 @@ const fields = {
       await page.getByText('Profile picture updated everywhere successfully.', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Upload photo', exact: true }).count(), 0);
       assert.equal(await page.locator('.profile-chip-button img').getAttribute('src'), photo);
-      page.on('dialog', dialog => dialog.accept());
+      const removeConfirmation = page.locator('.app-message-dialog');
+      const writesBeforeCancel = writes.length;
+      await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      await removeConfirmation.waitFor({ state: 'visible' });
+      assert.equal(writes.length, writesBeforeCancel, 'Opening photo removal confirmation must not send a request.');
+      await removeConfirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await removeConfirmation.waitFor({ state: 'hidden' });
+      assert.equal(writes.length, writesBeforeCancel, 'Cancelling photo removal must not send a request.');
+      assert.equal(await page.locator('.profile-chip-button img').getAttribute('src'), photo);
       failure = 'remove';
       await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      await removeConfirmation.getByRole('button', { name: 'Remove', exact: true }).click();
       await page.getByText('Photo removal failed.', { exact: true }).waitFor();
       failure = '';
       await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      await removeConfirmation.getByRole('button', { name: 'Remove', exact: true }).click();
       await page.getByText('Profile picture removed. Your initials are now shown as the fallback.', { exact: true }).waitFor();
       assert.equal(await page.locator('.profile-chip-button img').count(), 0);
       assert.equal(await page.getByRole('button', { name: 'Remove', exact: true }).count(), 0);

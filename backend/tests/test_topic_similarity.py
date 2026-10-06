@@ -293,6 +293,29 @@ class TopicSimilarityTest(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 404)
         self.db.rollback()
 
+    def test_coordinator_revision_action_is_rejected_without_changing_the_title(self):
+        from app.db import get_db
+        from app.routers.auth import get_current_user
+        from app.routers.topic_review import router
+
+        title = self.title("Pending proposal", [1, 0])
+        self.db.commit()
+        current = self.current(f"lecturer:{title.id}")
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: self.db
+        app.dependency_overrides[get_current_user] = lambda: self.coordinator
+        with TestClient(app) as client:
+            response = client.post(f"/api/topic-review/coordinator/proposals/lecturer:{title.id}", json={
+                "content_hash": current["content_hash"], "review_token": current["review_token"],
+                "decision": "revision", "reason": "Request a revision",
+            })
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertTrue(any(error["loc"][-1] == "decision" for error in response.json()["detail"]))
+        self.db.refresh(title)
+        self.assertEqual(title.status, FypTitleStatus.pending)
+        self.assertEqual(self.db.query(TopicClearance).count(), 0)
+
     def test_missing_or_changed_content_token_prevents_approval(self):
         a=self.title("A", [1, 0]); self.db.commit()
         old=self.current(f"lecturer:{a.id}")

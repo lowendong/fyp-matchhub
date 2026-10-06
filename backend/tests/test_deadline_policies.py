@@ -235,6 +235,34 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.assertEqual(replacement['status'], 'Closed')
         self.assertEqual(self.report_write().status_code, 409)
 
+    def test_delete_legacy_events_is_not_blocked_by_an_unrelated_invalid_schedule(self):
+        from app.services.deadline_policy import policy_key
+        with self.Session() as db:
+            rows = [
+                DeadlineEvent(title='Ranking decisions', activity_id='lecturer_ranking_review', application_round=1,
+                    policy_key=policy_key('lecturer_ranking_review', 0), opens_at=NOW, closes_at=NOW + timedelta(days=1)),
+                DeadlineEvent(title='Ranking submissions', activity_id='student_ranking', application_round=1,
+                    policy_key=policy_key('student_ranking', 0), opens_at=NOW - timedelta(days=1), closes_at=NOW + timedelta(hours=1)),
+                DeadlineEvent(title='Own Title', activity_id='student_own_title_submission', application_round=1,
+                    policy_key=policy_key('student_own_title_submission', 0), opens_at=NOW - timedelta(days=2), closes_at=NOW - timedelta(days=1)),
+                DeadlineEvent(title='Own Title', activity_id='student_ranking', application_round=2,
+                    policy_key=policy_key('student_ranking', 0, 2), opens_at=NOW + timedelta(days=1), closes_at=NOW + timedelta(days=2)),
+            ]
+            db.add_all(rows)
+            db.commit()
+            kept_ids = [rows[0].id, rows[1].id]
+            deleted_ids = [rows[2].id, rows[3].id]
+        # The first-round decision starts before ranking submissions finish.
+        # It must not block cleanup of either of the unrelated legacy rows.
+        for event_id in deleted_ids:
+            response = self.client.delete(f'/api/deadlines/coordinator/{event_id}')
+            self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual([row['id'] for row in self.client.get('/api/deadlines/coordinator').json()], kept_ids)
+        with self.Session() as db:
+            self.assertEqual(db.query(StudentProjectAllocation).count(), 1)
+        invalid_write = self.client.post('/api/deadlines/coordinator', json=self.policy_payload('final_report'))
+        self.assertEqual(invalid_write.status_code, 409, 'Create/update schedule validation must remain enforced')
+
     def test_delete_is_coordinator_only_and_missing_events_return_not_found(self):
         saved = self.create_policy('general')
         for actor_id in (self.student_id, self.lecturer_id):

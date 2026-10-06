@@ -61,6 +61,7 @@ class FypTitleOut(BaseModel):
 
     lecturer_name: str | None = None
     applicant_count: int = 0
+    pending_applicant_count: int = 0
     student_names: list[str] = Field(default_factory=list)
 
     model_config = {

@@ -1,4 +1,4 @@
-"""Idempotent additive migration for existing MySQL and SQLite installations."""
+"""Idempotent deadline migration for existing MySQL and SQLite installations."""
 from datetime import datetime, time, timedelta, timezone
 
 from sqlalchemy import inspect, text
@@ -18,6 +18,7 @@ def ensure_deadline_policy_schema(engine):
     columns = {item["name"] for item in inspect(engine).get_columns("deadline_events")}
     additions = {
         "activity_id": "VARCHAR(50) NOT NULL DEFAULT 'general'",
+        "application_round": "INTEGER NOT NULL DEFAULT 1",
         "academic_period_id": "INTEGER NULL REFERENCES academic_periods(id)",
         "policy_key": "VARCHAR(80) NULL",
         "opens_at": "DATETIME NULL", "due_at": "DATETIME NULL", "closes_at": "DATETIME NULL",
@@ -53,4 +54,7 @@ def ensure_deadline_policy_schema(engine):
         # due timestamp, so use it when there is no saved closing timestamp.
         for event in db.query(DeadlineEvent).filter(DeadlineEvent.closes_at.is_(None), DeadlineEvent.due_at.is_not(None)):
             event.closes_at = event.due_at
+        # Pathway 2 proposals no longer have a lecturer review deadline.
+        # Reopening audits retain their event snapshot; application results stay intact.
+        db.query(DeadlineEvent).filter_by(activity_id="lecturer_proposal_review").delete(synchronize_session=False)
         db.commit()

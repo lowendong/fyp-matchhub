@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Field } from '../components/UI.jsx';
 import { authApi, authStorage } from '../services/api.js';
+import { getApiFieldErrors } from '../services/formValidation.js';
 
 const roleOptions = [
   { value: 'student', label: 'Student' },
@@ -89,6 +90,7 @@ function PasswordInput({
   minLength,
   required = true,
   leadingIcon = false,
+  ...inputProps
 }) {
   const [isVisible, setIsVisible] = useState(false);
 
@@ -96,6 +98,7 @@ function PasswordInput({
     <div className={`password-input-wrapper${leadingIcon ? ' auth-icon-control' : ''}`}>
       {leadingIcon && <AuthFieldIcon kind="password" />}
       <input
+        {...inputProps}
         type={isVisible ? 'text' : 'password'}
         placeholder={placeholder}
         value={value}
@@ -121,16 +124,19 @@ export default function AuthPages({ onAuthSuccess }) {
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [collaboratorCode, setCollaboratorCode] = useState('');
   const [sendingCode, setSendingCode] = useState(false);
 
-  async function sendCollaboratorCode() {
+  async function sendCollaboratorCode(event) {
+    const form = event.currentTarget.form;
     clearStatus();
+    if (!showFieldErrors({ email: getEmailError(signupForm.email) }, form)) return;
     setSendingCode(true);
     try {
       const result = await authApi.requestCollaboratorCode(signupForm.email.trim());
       setMessage(result.message);
-    } catch (err) { setError(err.message); }
+    } catch (err) { handleAuthError(err, { email: 'email' }, form, 'Unable to send verification code.'); }
     finally { setSendingCode(false); }
   }
 
@@ -158,24 +164,56 @@ export default function AuthPages({ onAuthSuccess }) {
   });
 
   function updateResetField(field, value) {
-    setResetForm((current) => ({ ...current, [field]: value }));
+    const nextForm = { ...resetForm, [field]: value };
+    setResetForm(nextForm);
+    refreshFieldErrors(getResetErrors(nextForm, resetStep));
   }
 
   const passwordsDoNotMatch =
     signupForm.confirmPassword.length > 0 && signupForm.password !== signupForm.confirmPassword;
 
   function updateLoginField(field, value) {
-    setLoginForm((current) => ({ ...current, [field]: value }));
+    const nextForm = { ...loginForm, [field]: value };
+    setLoginForm(nextForm);
+    refreshFieldErrors(getLoginErrors(nextForm));
   }
 
   function updateSignupField(field, value) {
     if (field === 'email' || field === 'role') setCollaboratorCode('');
-    setSignupForm((current) => ({ ...current, [field]: value }));
+    const nextForm = { ...signupForm, [field]: value };
+    setSignupForm(nextForm);
+    refreshFieldErrors(getSignupErrors(nextForm, field === 'email' || field === 'role' ? '' : collaboratorCode));
+  }
+
+  function updateCollaboratorCode(value) {
+    setCollaboratorCode(value);
+    refreshFieldErrors(getSignupErrors(signupForm, value));
+  }
+
+  function refreshFieldErrors(nextErrors) {
+    setFieldErrors((current) => Object.fromEntries(
+      Object.keys(current).filter((field) => nextErrors[field]).map((field) => [field, nextErrors[field]])
+    ));
+  }
+
+  function showFieldErrors(errors, form) {
+    const activeErrors = Object.fromEntries(Object.entries(errors).filter(([, message]) => message));
+    setFieldErrors(activeErrors);
+    const firstField = Object.keys(activeErrors)[0];
+    if (firstField) form?.elements.namedItem(firstField)?.focus();
+    return !firstField;
+  }
+
+  function handleAuthError(err, fields, form, fallback) {
+    const errors = getApiFieldErrors(err, fields);
+    if (Object.keys(errors).length) showFieldErrors(errors, form);
+    else setError(err.message || fallback);
   }
 
   function clearStatus() {
   setError('');
   setMessage('');
+  setFieldErrors({});
 }
 
 function isValidEmail(email) {
@@ -203,18 +241,57 @@ function getStrongPasswordMessage() {
   return 'Password must be at least 8 characters and include uppercase letter, lowercase letter, number, and special symbol.';
 }
 
+function getEmailError(email) {
+  if (!email.trim()) return 'Email address is required.';
+  if (!isValidEmail(email)) return 'Enter a valid email address.';
+  return '';
+}
+
+function getPasswordError(password) {
+  if (!password.trim()) return 'Password is required.';
+  if (password.length < 8) return 'Password must be at least 8 characters.';
+  if (!isStrongPassword(password)) return getStrongPasswordMessage();
+  return '';
+}
+
+function getLoginErrors(form) {
+  return { email: getEmailError(form.email), password: form.password.trim() ? '' : 'Password is required.' };
+}
+
+function getSignupErrors(form, verificationCode) {
+  return {
+    firstName: form.firstName.trim() ? '' : 'First name is required.',
+    lastName: form.lastName.trim() ? '' : 'Last name is required.',
+    email: getEmailError(form.email),
+    ...(form.role === 'collaborator' ? {
+      collaboratorCode: !verificationCode.trim() ? 'Enter the verification code sent to your email.'
+        : verificationCode.length !== 6 ? 'Verification code must be 6 digits.' : '',
+    } : {}),
+    password: getPasswordError(form.password),
+    confirmPassword: !form.confirmPassword.trim() ? 'Confirm your password.'
+      : form.password !== form.confirmPassword ? 'Passwords do not match.' : '',
+  };
+}
+
+function getResetErrors(form, step) {
+  return {
+    email: getEmailError(form.email),
+    ...(step === 'code' ? {
+      code: !form.code.trim() ? 'Enter the verification code sent to your email.'
+        : form.code.length !== 6 ? 'Verification code must be 6 digits.' : '',
+      newPassword: getPasswordError(form.newPassword),
+      confirmNewPassword: !form.confirmNewPassword.trim() ? 'Confirm your new password.'
+        : form.newPassword !== form.confirmNewPassword ? 'New password and confirm password do not match.' : '',
+    } : {}),
+  };
+}
+
  async function handleLogin(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   clearStatus();
 
-  const invalidEmail = !isValidEmail(loginForm.email.trim());
-  const invalidPassword = !loginForm.password.trim();
-  if (invalidEmail || invalidPassword) {
-    setError(invalidEmail && invalidPassword
-      ? 'Invalid email or password'
-      : invalidEmail ? 'Invalid email' : 'Invalid password');
-    return;
-  }
+  if (!showFieldErrors(getLoginErrors(loginForm), form)) return;
 
   setIsLoading(true);
 
@@ -227,7 +304,7 @@ function getStrongPasswordMessage() {
     authStorage.saveSession(result);
     onAuthSuccess(result.user);
   } catch (err) {
-    setError(err.message || 'Login failed. Please check your email and password.');
+    handleAuthError(err, { email: 'email', password: 'password' }, form, 'Login failed. Please check your email and password.');
   } finally {
     setIsLoading(false);
   }
@@ -235,44 +312,10 @@ function getStrongPasswordMessage() {
 
   async function handleRegister(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   clearStatus();
 
-    if (
-    !signupForm.firstName.trim() ||
-    !signupForm.lastName.trim() ||
-    !signupForm.email.trim() ||
-    !signupForm.password.trim() ||
-    !signupForm.confirmPassword.trim()
-  ) {
-    setError('Please fill in all required information.');
-    return;
-  }
-
-  if (!isValidEmail(signupForm.email)) {
-    setError('Please enter a valid email address.');
-    return;
-  }
-
-  if (signupForm.password.length < 8) {
-    setError('Password must be at least 8 characters.');
-    return;
-  }
-
-  if (passwordsDoNotMatch) {
-    setError('Passwords do not match.');
-    return;
-  }
-
-
-  if (passwordsDoNotMatch) {
-    setError('Passwords do not match.');
-    return;
-  }
-
-  if (!isStrongPassword(signupForm.password)) {
-  setError(getStrongPasswordMessage());
-  return;
-}
+  if (!showFieldErrors(getSignupErrors(signupForm, collaboratorCode), form)) return;
 
   setIsLoading(true);
 
@@ -305,7 +348,7 @@ function getStrongPasswordMessage() {
 
     setMode('login');
   } catch (err) {
-    setError(err.message || 'Account registration failed.');
+    handleAuthError(err, { first_name: 'firstName', last_name: 'lastName', email: 'email', password: 'password', confirm_password: 'confirmPassword', verification_code: 'collaboratorCode' }, form, 'Account registration failed.');
   } finally {
     setIsLoading(false);
   }
@@ -313,17 +356,10 @@ function getStrongPasswordMessage() {
 
   async function handlePasswordResetRequest(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   clearStatus();
 
-  if (!resetForm.email.trim()) {
-    setError('Please enter your registered email address.');
-    return;
-  }
-
-  if (!isValidEmail(resetForm.email)) {
-    setError('Please enter a valid email address.');
-    return;
-  }
+  if (!showFieldErrors(getResetErrors(resetForm, 'email'), form)) return;
 
   setIsLoading(true);
 
@@ -332,7 +368,7 @@ function getStrongPasswordMessage() {
     setMessage(result.message || 'Verification code sent.');
     setResetStep('code');
   } catch (err) {
-    setError(err.message || 'Unable to send verification code.');
+    handleAuthError(err, { email: 'email' }, form, 'Unable to send verification code.');
   } finally {
     setIsLoading(false);
   }
@@ -340,37 +376,10 @@ function getStrongPasswordMessage() {
 
 async function handlePasswordResetConfirm(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   clearStatus();
 
-  if (
-    !resetForm.email.trim() ||
-    !resetForm.code.trim() ||
-    !resetForm.newPassword.trim() ||
-    !resetForm.confirmNewPassword.trim()
-  ) {
-    setError('Please fill in all required fields.');
-    return;
-  }
-
-  if (!isValidEmail(resetForm.email)) {
-    setError('Please enter a valid email address.');
-    return;
-  }
-
-  if (resetForm.code.length !== 6) {
-    setError('Verification code must be 6 digits.');
-    return;
-  }
-
-  if (resetForm.newPassword !== resetForm.confirmNewPassword) {
-  setError('New password and confirm password do not match.');
-  return;
-}
-
-if (!isStrongPassword(resetForm.newPassword)) {
-  setError(getStrongPasswordMessage());
-  return;
-}
+  if (!showFieldErrors(getResetErrors(resetForm, 'code'), form)) return;
 
   setIsLoading(true);
 
@@ -391,7 +400,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
       confirmNewPassword: '',
     });
   } catch (err) {
-    setError(err.message || 'Unable to reset password.');
+    handleAuthError(err, { email: 'email', code: 'code', new_password: 'newPassword', confirm_new_password: 'confirmNewPassword' }, form, 'Unable to reset password.');
   } finally {
     setIsLoading(false);
   }
@@ -434,14 +443,15 @@ if (!isStrongPassword(resetForm.newPassword)) {
         {message && <div className="auth-message success-message">{message}</div>}
 
         {mode === 'login' && (
-          <form className="form-stack" onSubmit={handleLogin}noValidate>
+          <form className="form-stack" onSubmit={handleLogin} noValidate>
             
 
-            <Field label="Email address">
+            <Field label="Email address" error={fieldErrors.email}>
               <div className="auth-icon-control">
                 <AuthFieldIcon kind="email" />
                 <input
                 type="email"
+                name="email"
                 placeholder="name@siswa.um.edu.my"
                 value={loginForm.email}
                 onChange={(event) => updateLoginField('email', event.target.value)}
@@ -450,8 +460,11 @@ if (!isStrongPassword(resetForm.newPassword)) {
               </div>
             </Field>
 
-            <Field label="Password">
+            <Field label="Password" error={fieldErrors.password} errorId="login-password-error">
              <PasswordInput leadingIcon
+               name="password"
+               aria-invalid={fieldErrors.password ? 'true' : undefined}
+               aria-describedby={fieldErrors.password ? 'login-password-error' : undefined}
                placeholder="Enter your password"
                value={loginForm.password}
                onChange={(event) => updateLoginField('password', event.target.value)}
@@ -487,27 +500,29 @@ if (!isStrongPassword(resetForm.newPassword)) {
         )}
 
         {mode === 'signup' && (
-          <form className="form-stack" onSubmit={handleRegister}noValidate>
+          <form className="form-stack" onSubmit={handleRegister} noValidate>
             <div></div>
             
 
             <div className="form-grid compact-form-grid">
-              <Field label="First name">
+              <Field label="First name" error={fieldErrors.firstName}>
                 <div className="auth-icon-control">
 <AuthFieldIcon kind="person" />
 <input
                   placeholder="First name"
+                  name="firstName"
                   value={signupForm.firstName}
                   onChange={(event) => updateSignupField('firstName', event.target.value)}
                   required
                 />
 </div>
               </Field>
-              <Field label="Last name">
+              <Field label="Last name" error={fieldErrors.lastName}>
                 <div className="auth-icon-control">
 <AuthFieldIcon kind="person" />
 <input
                   placeholder="Last name"
+                  name="lastName"
                   value={signupForm.lastName}
                   onChange={(event) => updateSignupField('lastName', event.target.value)}
                   required
@@ -516,7 +531,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
               </Field>
             </div>
 
-            <Field label="Email">
+            <Field label="Email" error={fieldErrors.email}>
               <div className="auth-icon-control">
 <AuthFieldIcon kind="email" />
 <input
@@ -524,6 +539,7 @@ if (!isStrongPassword(resetForm.newPassword)) {
                 placeholder="name@siswa.um.edu.my"
                 value={signupForm.email}
                 autoComplete="email"
+                name="email"
                 onChange={(event) => updateSignupField('email', event.target.value)}
                 required
               />
@@ -545,20 +561,23 @@ if (!isStrongPassword(resetForm.newPassword)) {
             </Field>
 
             {signupForm.role === 'collaborator' && (
-              <Field label="Email verification code">
+              <Field label="Email verification code" error={fieldErrors.collaboratorCode}>
                 <small>Use the email approved by the FYP coordinator. Existing account holders should sign in with their current role.</small>
-                <button type="button" className="secondary-btn" disabled={sendingCode || isLoading || !isValidEmail(signupForm.email)} onClick={sendCollaboratorCode}>
+                <button type="button" className="secondary-btn" disabled={sendingCode || isLoading} onClick={sendCollaboratorCode}>
                   {sendingCode ? 'Sending…' : 'Send verification code'}
                 </button>
                 <div className="auth-icon-control">
 <AuthFieldIcon kind="code" />
-<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={collaboratorCode} onChange={e => setCollaboratorCode(e.target.value.replace(/\D/g, ''))} required />
+<input name="collaboratorCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={collaboratorCode} onChange={e => updateCollaboratorCode(e.target.value.replace(/\D/g, ''))} required />
 </div>
               </Field>
             )}
 
-            <Field label="Password">
+            <Field label="Password" error={fieldErrors.password} errorId="signup-password-error">
               <PasswordInput leadingIcon
+                 name="password"
+                 aria-invalid={fieldErrors.password ? 'true' : undefined}
+                 aria-describedby={fieldErrors.password ? 'signup-password-error' : undefined}
                  placeholder="Example: Student123!"
                  value={signupForm.password}
                  onChange={(event) => updateSignupField('password', event.target.value)}
@@ -566,34 +585,35 @@ if (!isStrongPassword(resetForm.newPassword)) {
               />
             </Field>
 
-            <Field label="Confirm password">
+            <Field label="Confirm password" error={fieldErrors.confirmPassword || (passwordsDoNotMatch ? 'Passwords do not match.' : '')} errorId="signup-confirm-password-error">
               <PasswordInput leadingIcon
+                 name="confirmPassword"
+                 aria-invalid={fieldErrors.confirmPassword || passwordsDoNotMatch ? 'true' : undefined}
+                 aria-describedby={fieldErrors.confirmPassword || passwordsDoNotMatch ? 'signup-confirm-password-error' : undefined}
                  placeholder="Confirm password"
                  value={signupForm.confirmPassword}
                  onChange={(event) => updateSignupField('confirmPassword', event.target.value)}
               />
-              {passwordsDoNotMatch && (
-                 <small className="input-error">Passwords do not match.</small>
-              )}
             </Field>
 
-            <button type="submit" className="primary-btn full" disabled={passwordsDoNotMatch || isLoading || sendingCode || (signupForm.role === 'collaborator' && collaboratorCode.length !== 6)}>
+            <button type="submit" className="primary-btn full" disabled={isLoading || sendingCode}>
               {isLoading ? 'Creating account...' : 'Create account'}
             </button>
           </form>
         )}
 
         {mode === 'reset' && resetStep === 'email' && (
-  <form className="form-stack" onSubmit={handlePasswordResetRequest}noValidate>
+  <form className="form-stack" onSubmit={handlePasswordResetRequest} noValidate>
             <div></div>
     
 
-    <Field label="Registered email">
+    <Field label="Registered email" error={fieldErrors.email}>
       <div className="auth-icon-control">
 <AuthFieldIcon kind="email" />
 <input
         type="email"
         placeholder="name@siswa.um.edu.my"
+        name="email"
         value={resetForm.email}
         onChange={(event) => updateResetField('email', event.target.value)}
         required
@@ -612,17 +632,18 @@ if (!isStrongPassword(resetForm.newPassword)) {
 )}
 
 {mode === 'reset' && resetStep === 'code' && (
-  <form className="form-stack" onSubmit={handlePasswordResetConfirm}noValidate>
+  <form className="form-stack" onSubmit={handlePasswordResetConfirm} noValidate>
     <div>
       <h2>Enter verification code</h2>
       
     </div>
 
-    <Field label="Email">
+    <Field label="Email" error={fieldErrors.email}>
       <div className="auth-icon-control">
 <AuthFieldIcon kind="email" />
 <input
         type="email"
+        name="email"
         value={resetForm.email}
         onChange={(event) => updateResetField('email', event.target.value)}
         required
@@ -630,11 +651,12 @@ if (!isStrongPassword(resetForm.newPassword)) {
 </div>
     </Field>
 
-    <Field label="6-digit verification code">
+    <Field label="6-digit verification code" error={fieldErrors.code}>
       <div className="auth-icon-control">
 <AuthFieldIcon kind="code" />
 <input
         type="text"
+        name="code"
         placeholder="Example: 123456"
         value={resetForm.code}
         onChange={(event) => updateResetField('code', event.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -644,8 +666,11 @@ if (!isStrongPassword(resetForm.newPassword)) {
 </div>
     </Field>
 
-    <Field label="New password">
+    <Field label="New password" error={fieldErrors.newPassword} errorId="reset-new-password-error">
       <PasswordInput leadingIcon
+         name="newPassword"
+         aria-invalid={fieldErrors.newPassword ? 'true' : undefined}
+         aria-describedby={fieldErrors.newPassword ? 'reset-new-password-error' : undefined}
          placeholder="Enter new password"
          value={resetForm.newPassword}
          onChange={(event) => updateResetField('newPassword', event.target.value)}
@@ -653,8 +678,11 @@ if (!isStrongPassword(resetForm.newPassword)) {
       />
     </Field>
 
-    <Field label="Confirm new password">
+    <Field label="Confirm new password" error={fieldErrors.confirmNewPassword} errorId="reset-confirm-password-error">
       <PasswordInput leadingIcon
+        name="confirmNewPassword"
+        aria-invalid={fieldErrors.confirmNewPassword ? 'true' : undefined}
+        aria-describedby={fieldErrors.confirmNewPassword ? 'reset-confirm-password-error' : undefined}
         placeholder="Confirm new password"
         value={resetForm.confirmNewPassword}
         onChange={(event) => updateResetField('confirmNewPassword', event.target.value)}

@@ -5,7 +5,10 @@ export default function ApplicantDecisionDialog({ decision, projectTitle, subjec
   const dialogRef = useRef(null);
   const cancelRef = useRef(null);
   const approving = decision.action === 'approve';
+  const removing = decision.action === 'remove';
   const reviewingProposal = subject === 'proposal';
+  const actionLabel = removing ? 'Remove' : approving ? 'Approve' : 'Reject';
+  const dialogLabel = removing ? 'Remove assigned student?' : `${actionLabel} ${reviewingProposal ? 'proposal' : `this ${subject}`}?`;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -28,44 +31,33 @@ export default function ApplicantDecisionDialog({ decision, projectTitle, subjec
       ref={dialogRef}
       className="applicant-decision-dialog"
       role="alertdialog"
-      aria-labelledby="applicant-decision-title"
-      aria-describedby={reviewingProposal ? 'applicant-decision-project applicant-decision-student' : 'applicant-decision-description'}
+      aria-label={dialogLabel}
+      aria-describedby="applicant-decision-description applicant-decision-project"
       aria-busy={saving}
       onCancel={(event) => {
         event.preventDefault();
         if (!saving) onCancel();
       }}
     >
-      {!reviewingProposal && (
-        <div className="applicant-decision-symbol" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d={approving ? 'm5 12 4 4L19 6' : 'm6 6 12 12M18 6 6 18'} /></svg>
-        </div>
-      )}
-      <h2 id="applicant-decision-title">{approving ? 'Approve' : 'Reject'} {reviewingProposal ? 'proposal' : `this ${subject}`}?</h2>
-      {!reviewingProposal && (
-        <p id="applicant-decision-description">
-          Are you sure you want to {approving ? 'approve' : 'reject'} <strong>{decision.student.name}</strong> for this project?
-        </p>
-      )}
+      <p id="applicant-decision-description">
+        {removing ? 'Remove this student from the project?' : reviewingProposal
+          ? `${actionLabel} this proposal?`
+          : `Are you sure you want to ${approving ? 'approve' : 'reject'} this ${subject}?`}
+      </p>
       <div id="applicant-decision-project" className={`applicant-decision-project${reviewingProposal ? ' proposal-decision-project' : ''}`}>
-        {reviewingProposal ? <strong>{projectTitle}</strong> : projectTitle}
+        <strong>{projectTitle}</strong>
+        <p id="applicant-decision-student" className="proposal-decision-student">Student: {decision.student.name}</p>
       </div>
-      {reviewingProposal && <p id="applicant-decision-student" className="proposal-decision-student">Student: {decision.student.name}</p>}
-      {!reviewingProposal && (
-        <p className="applicant-decision-hint">
-          {approving ? 'This will confirm the student’s assignment to this project.' : 'This application will be marked as rejected. The student’s other choices will remain available.'}
-        </p>
-      )}
       {error && <p className="form-alert error" role="alert">{error}</p>}
       <div className="applicant-decision-footer">
         <button ref={cancelRef} type="button" className="secondary-btn" disabled={saving} onClick={onCancel}>Cancel</button>
         <button
           type="button"
-          className={`applicant-decision-confirm ${approving ? 'approve' : 'reject'}`}
+          className={`applicant-decision-confirm ${removing ? 'remove' : approving ? 'approve' : 'reject'}`}
           disabled={saving}
           onClick={onConfirm}
         >
-          {saving ? 'Saving…' : reviewingProposal ? approving ? 'Approve' : 'Reject' : approving ? 'Yes, approve' : 'Yes, reject'}
+          {saving ? 'Saving…' : removing ? 'Yes, remove' : reviewingProposal ? approving ? 'Approve' : 'Reject' : approving ? 'Yes, approve' : 'Yes, reject'}
         </button>
       </div>
     </dialog>,

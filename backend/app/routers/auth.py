@@ -6,6 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.lecturer_profile import LecturerProfile
+from app.models.collaborator_profile import CollaboratorProfile
 from app.models.student_profile import StudentProfile
 from app.models.user import User
 from app.models.user import UserRole
@@ -51,6 +52,10 @@ def get_saved_profile_full_name(db: Session, user: User) -> str | None:
 
     if role in {"lecturer", "coordinator"}:
         profile = db.query(LecturerProfile).filter(LecturerProfile.user_id == user.id).first()
+        return profile.full_name if profile else None
+
+    if role == "collaborator":
+        profile = db.query(CollaboratorProfile).filter_by(user_id=user.id).first()
         return profile.full_name if profile else None
 
     return None

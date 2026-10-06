@@ -14,16 +14,24 @@ from app.models.application import StudentFypRanking, StudentOwnProposal
 from app.models.deadline_event import DeadlineEvent
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentDocument, StudentProfile
+from app.services.deadline_policy import ACTIVITIES, activity_state, current_application_round, finalize_expired_applications, has_assigned_title
 
 
 FREE_TIER_MODELS = {"gemini-3.5-flash-lite"}
 GUIDE = """FYP MatchHub application guide (based on the implemented application):
 - Complete My Profile, including programme, skills, tools, courses and project experience.
-- For lecturer-posted titles, choose exactly five distinct approved titles from your
-  department, rank them 1 to 5 and submit via Application. Rank 1 is most preferred.
+- For lecturer-posted titles, choose up to five distinct approved titles with available
+  places from your department and submit via Application. Rank 1 is most preferred.
 - Students can alternatively submit their own title to up to five different lecturers.
   The title needs a description, expected outcome and supervisor review. These are
-  alternative application pathways; an existing own proposal locks ranked submissions.
+  alternative application pathways; use one pathway per application round.
+- Pathway 1 ranked applications have a lecturer decision deadline. Unanswered ranked
+  applications become rejected at the cutoff with a recorded reason in Status.
+  Pathway 2 own-title proposals have a student submission deadline but no lecturer
+  review deadline; they await a lecturer decision without automatic deadline rejection.
+  After the Pathway 1 round-one decision deadline, students without an approved title
+  may join ranking round two when the coordinator opens it or switch to Pathway 2
+  while its submission window is open. Approved students cannot apply again.
 - Suitability compares required skills, preferred skills, tools, prerequisite courses,
   and relevance of previous project/internship/research experience to project context.
   Weights depend on the project's requirement structure. Unassessed components are
@@ -68,18 +76,26 @@ def short(value, limit=1000):
 
 def build_context(db, user):
     """Every private query is scoped to the authenticated user, never a request ID."""
+    finalize_expired_applications(db)
+    db.commit()
+    application_round = current_application_round(db, user.id)
     profile = db.query(StudentProfile).filter_by(user_id=user.id).first()
-    rankings = db.query(StudentFypRanking).filter_by(student_id=user.id).order_by(StudentFypRanking.rank_position).limit(5).all()
-    proposals = db.query(StudentOwnProposal).filter_by(student_id=user.id).order_by(StudentOwnProposal.id.desc()).limit(5).all()
+    rankings = db.query(StudentFypRanking).filter_by(student_id=user.id, application_round=application_round).order_by(StudentFypRanking.rank_position).limit(5).all()
+    proposals = db.query(StudentOwnProposal).filter_by(student_id=user.id, application_round=application_round).order_by(StudentOwnProposal.id.desc()).limit(5).all()
     allocation = db.query(StudentProjectAllocation).filter_by(student_user_id=user.id, is_active=True).first()
     documents = db.query(StudentDocument).filter_by(student_user_id=user.id).order_by(StudentDocument.id.desc()).limit(10).all()
-    deadlines = db.query(DeadlineEvent).filter(DeadlineEvent.deadline_date.is_not(None)).order_by(DeadlineEvent.deadline_date.desc(), DeadlineEvent.id.desc()).limit(20).all()
+    deadlines = db.query(DeadlineEvent).filter(DeadlineEvent.activity_id.in_(ACTIVITIES), DeadlineEvent.deadline_date.is_not(None)).order_by(DeadlineEvent.deadline_date.desc(), DeadlineEvent.id.desc()).limit(20).all()
     # Deliberately omit names, email, matric number, CGPA, document contents and paths.
     records = {
         "as_of_malaysia": datetime.now(timezone(timedelta(hours=8))).isoformat(),
+        "application_round": application_round,
+        "has_approved_title": has_assigned_title(db, user.id),
+        "application_windows": [{key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in activity_state(db, activity, user.id, application_round=application_round).items()}
+            for activity in ('student_ranking', 'student_own_title_submission', 'lecturer_ranking_review')],
         "profile": {key: short(getattr(profile, key)) for key in ("programme", "technical_skills", "tools_proficiency", "completed_courses", "project_experience")} if profile else None,
-        "saved_rankings": [{"rank": row.rank_position, "title": short(row.fyp_title.title, 255), "required_skills": short(row.fyp_title.required_skills, 500), "preferred_skills": short(row.fyp_title.preferred_skills, 500)} for row in rankings if row.fyp_title],
-        "own_proposals": [{"title": short(row.title, 255), "status": row.status, "lecturer_feedback": short(row.lecturer_response, 500)} for row in proposals],
+        "saved_rankings": [{"rank": row.rank_position, "title": short(row.fyp_title.title, 255), "status": row.review_status, "decision_reason": short(row.decision_reason, 500), "required_skills": short(row.fyp_title.required_skills, 500), "preferred_skills": short(row.fyp_title.preferred_skills, 500)} for row in rankings if row.fyp_title],
+        "own_proposals": [{"title": short(row.title, 255), "status": row.status, "decision_reason": short(row.decision_reason, 500), "lecturer_feedback": short(row.lecturer_response, 500)} for row in proposals],
         "confirmed_allocation": {"title": short(allocation.project_title, 255), "pathway": allocation.source_type, "selected_rank": allocation.selected_rank} if allocation else None,
         "profile_documents": [{"type": short(row.document_type, 80), "status": row.status} for row in documents],
         "coordinator_deadlines_latest_20": [{"event": short(row.title, 255), "date": row.deadline_date.isoformat()} for row in deadlines],

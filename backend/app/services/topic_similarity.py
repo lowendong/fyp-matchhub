@@ -119,7 +119,7 @@ def load_topics(db):
         for row in rows:
             key = f"{source}:{row.id}"
             status = row.status.value if hasattr(row.status, "value") else row.status
-            if status in {"draft", "rejected", "Rejected"} and key not in active:
+            if status in {"draft", "rejected", "Rejected", "Withdrawn"} and key not in active:
                 continue
             text = proposal_text(row.title, row.description, row.expected_outcome)
             topics.append({

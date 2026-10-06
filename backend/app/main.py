@@ -1,3 +1,7 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -32,6 +36,7 @@ from app.routers.fyp_titles import router as fyp_titles_router
 from app.models.lecturer_profile import LecturerProfile
 from app.routers.lecturer_profile import router as lecturer_profile_router
 from app.routers.coordinator_profile import router as coordinator_profile_router
+from app.routers.collaborator_profile import router as collaborator_profile_router
 
 from app.routers.suitability import router as suitability_router
 from app.routers.application import router as application_router
@@ -51,7 +56,9 @@ from app.routers.topic_review import router as topic_review_router
 from app.services.topic_review_schema import ensure_topic_status_schema
 from app.services.student_profile_schema import ensure_student_experience_schema, ensure_user_profile_picture_schema
 from app.services.application_schema import ensure_ranking_review_schema
+from app.services.project_allocation_schema import ensure_project_allocation_history_schema
 from app.services.deadline_schema import ensure_deadline_policy_schema
+from app.services.deadline_policy import finalize_expired_applications
 from app.routers.chatbot import router as chatbot_router
 
 settings = get_settings()
@@ -59,6 +66,7 @@ settings = get_settings()
 Base.metadata.create_all(bind=engine)
 ensure_deadline_policy_schema(engine)
 ensure_ranking_review_schema(engine)
+ensure_project_allocation_history_schema(engine)
 ensure_student_experience_schema(engine)
 ensure_user_profile_picture_schema(engine)
 ensure_topic_status_schema(engine)
@@ -71,7 +79,35 @@ with SessionLocal() as db:
     sync_collaborator_assignments(db)
     db.commit()
 
-app = FastAPI(title=settings.app_name)
+def sweep_application_deadlines():
+    with SessionLocal() as db:
+        finalize_expired_applications(db)
+        db.commit()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # Reads also finalize synchronously, so results are current even between
+    # sweeps. The background task handles deadlines when nobody visits the UI.
+    async def sweep_periodically():
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await asyncio.to_thread(sweep_application_deadlines)
+            except Exception:
+                logging.getLogger(__name__).exception("Application decision deadline sweep failed")
+
+    await asyncio.to_thread(sweep_application_deadlines)
+    task = asyncio.create_task(sweep_periodically())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -90,6 +126,7 @@ app.include_router(student_profile_router, prefix="/api")
 app.include_router(fyp_titles_router, prefix="/api")
 app.include_router(lecturer_profile_router, prefix="/api")
 app.include_router(coordinator_profile_router, prefix="/api")
+app.include_router(collaborator_profile_router, prefix="/api")
 app.include_router(suitability_router, prefix="/api")
 app.include_router(application_router, prefix="/api")
 app.include_router(allocation_router, prefix="/api")

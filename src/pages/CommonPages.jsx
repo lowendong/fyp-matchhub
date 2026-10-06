@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Avatar, ProfilePictureViewer, Breadcrumb, Card, PageHeader, SectionTitle, StatusPill } from '../components/UI.jsx';
+import { Avatar, ProfilePictureViewer, Breadcrumb, Card, Field, PageHeader, SectionTitle, StatusPill } from '../components/UI.jsx';
 import { messageApi } from '../services/api.js';
+import MessageEmojiPicker from '../components/MessageEmojiPicker.jsx';
 export { default as ChatbotPage } from './ChatbotPage.jsx';
 
 function formatMessageTime(value) {
@@ -219,10 +220,13 @@ export function MessagesPage({ currentUser }) {
   const [meetingActionId, setMeetingActionId] = useState(null);
   const [rangeSelections, setRangeSelections] = useState({});
   const [meetingError, setMeetingError] = useState('');
+  const [meetingFieldErrors, setMeetingFieldErrors] = useState({});
+  const meetingFieldRefs = useRef({});
   const [viewedProfilePicture, setViewedProfilePicture] = useState(null);
   const [error, setError] = useState('');
   const fileInputRef = useRef(null);
   const replyInputRef = useRef(null);
+  const replySelectionRef = useRef({ start: 0, end: 0 });
   const threadRef = useRef(null);
 
   const active = useMemo(
@@ -360,9 +364,27 @@ export function MessagesPage({ currentUser }) {
     }
   }
 
+  function rememberReplySelection(event) {
+    replySelectionRef.current = { start: event.target.selectionStart, end: event.target.selectionEnd };
+  }
+
+  function insertReplyEmoji(emoji) {
+    if (sending) return;
+    const start = Math.min(replySelectionRef.current.start, reply.length);
+    const end = Math.min(replySelectionRef.current.end, reply.length);
+    const next = reply.slice(0, start) + emoji + reply.slice(end);
+    const cursor = start + emoji.length;
+    setReply(next);
+    replySelectionRef.current = { start: cursor, end: cursor };
+    requestAnimationFrame(() => {
+      replyInputRef.current?.focus({ preventScroll: true });
+      replyInputRef.current?.setSelectionRange(cursor, cursor);
+    });
+  }
+
   async function sendReply() {
     const body = reply.trim();
-    if (!active || (!body && !selectedFile)) return;
+    if (sending || !active || (!body && !selectedFile)) return;
 
     try {
       setSending(true);
@@ -373,6 +395,7 @@ export function MessagesPage({ currentUser }) {
         await messageApi.sendMessage(active.id, body);
       }
       setReply('');
+      replySelectionRef.current = { start: 0, end: 0 };
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       const data = await messageApi.listMessages(active.id);
@@ -397,6 +420,7 @@ export function MessagesPage({ currentUser }) {
     }
     setMeetingDraft(draft);
     setMeetingError('');
+    setMeetingFieldErrors({});
     setMeetingModalOpen(true);
   }
 
@@ -407,6 +431,7 @@ export function MessagesPage({ currentUser }) {
         optionIndex === index ? { ...option, ...changes } : option
       )),
     }));
+    if (changes.start && !Number.isNaN(Date.parse(changes.start))) setMeetingFieldErrors(current => ({ ...current, [`option-${index}`]: '' }));
   }
 
   function updateMeetingRange(index, changes) {
@@ -416,6 +441,13 @@ export function MessagesPage({ currentUser }) {
         rangeIndex === index ? { ...range, ...changes } : range
       )),
     }));
+    const next = { ...meetingDraft.ranges[index], ...changes };
+    const from = Date.parse(`${next.startDate}T${next.startTime}`);
+    const to = Date.parse(`${next.endDate}T${next.endTime}`);
+    setMeetingFieldErrors(current => ({ ...current,
+      ...(!Number.isNaN(from) ? { [`range-from-${index}`]: '' } : {}),
+      ...(!Number.isNaN(to) && to > from ? { [`range-to-${index}`]: '' } : {}),
+    }));
   }
 
   async function sendMeetingProposal(event) {
@@ -423,8 +455,25 @@ export function MessagesPage({ currentUser }) {
     if (!active || !meetingDraft) return;
 
     const title = meetingDraft.title.trim();
-    if (!title) {
-      setMeetingError('Enter a meeting title.');
+    const nextErrors = {};
+    if (!title) nextErrors.title = 'Enter a meeting title.';
+    if (meetingDraft.mode === 'options') {
+      meetingDraft.options.forEach((option, index) => {
+        if (!option.start || Number.isNaN(Date.parse(option.start))) nextErrors[`option-${index}`] = 'Choose a meeting date and time.';
+      });
+    } else {
+      (meetingDraft.ranges || []).forEach((range, index) => {
+        const from = Date.parse(`${range.startDate}T${range.startTime}`);
+        const to = Date.parse(`${range.endDate}T${range.endTime}`);
+        if (!range.startDate || !range.startTime || Number.isNaN(from)) nextErrors[`range-from-${index}`] = 'Choose a start date and time.';
+        if (!range.endDate || !range.endTime || Number.isNaN(to)) nextErrors[`range-to-${index}`] = 'Choose an end date and time.';
+        else if (!Number.isNaN(from) && to <= from) nextErrors[`range-to-${index}`] = 'Choose an end date and time after the start.';
+      });
+    }
+    setMeetingFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length) {
+      setMeetingError('');
+      meetingFieldRefs.current[Object.keys(nextErrors)[0]]?.focus();
       return;
     }
 
@@ -440,22 +489,16 @@ export function MessagesPage({ currentUser }) {
           };
         });
       if (options.length === 0) {
-        setMeetingError('Add at least one date and time.');
+        setMeetingFieldErrors({ 'option-0': 'Add at least one date and time.' });
+        meetingFieldRefs.current['option-0']?.focus();
         return;
       }
       payload = { mode: 'options', options };
     } else {
       const ranges = meetingDraft.ranges || [];
-      if (ranges.length === 0 || ranges.some(({ startDate, endDate, startTime, endTime }) => (
-        !startDate || !endDate || !startTime || !endTime
-      ))) {
-        setMeetingError('Complete every date and time range.');
-        return;
-      }
-      if (ranges.some(({ startDate, endDate, startTime, endTime }) => (
-        new Date(`${endDate}T${endTime}`).getTime() <= new Date(`${startDate}T${startTime}`).getTime()
-      ))) {
-        setMeetingError('Choose valid date and time ranges.');
+      if (ranges.length === 0) {
+        setMeetingFieldErrors({ 'range-from-0': 'Add at least one date and time range.' });
+        meetingFieldRefs.current['range-from-0']?.focus();
         return;
       }
       payload = {
@@ -578,7 +621,7 @@ export function MessagesPage({ currentUser }) {
                 <input
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Search messages or people..."
+                  placeholder="Search users"
                 />
               </div>
               <button
@@ -640,7 +683,7 @@ export function MessagesPage({ currentUser }) {
               {loadingConversations && <p className="conversation-empty-note">Loading conversations...</p>}
               {!loadingConversations && filteredConversations.length === 0 && (
                 <p className="conversation-empty-note">
-                  No conversations yet. Select + to find a user and start messaging.
+                  No conversations yet. Start a new conversation to send a message..
                 </p>
               )}
             </div>
@@ -741,10 +784,10 @@ export function MessagesPage({ currentUser }) {
                                   <div className="meeting-option-list">
                                     {(meeting.data.options || []).map((option, optionIndex) => (
                                       <div className="meeting-option-row" key={`${message.id}-${option.start}`}>
-                                        <span>
+                                        <div className="meeting-option-details">
                                           <strong>Option {optionIndex + 1}</strong>
-                                          {formatMeetingDateTime(option.start)}
-                                        </span>
+                                          <time dateTime={option.start}>{formatMeetingDateTime(option.start)}</time>
+                                        </div>
                                         {!outgoing && (
                                           <button
                                             type="button"
@@ -911,7 +954,9 @@ export function MessagesPage({ currentUser }) {
                   <input
                     ref={replyInputRef}
                     value={reply}
-                    onChange={(event) => setReply(event.target.value)}
+                    onChange={(event) => { setReply(event.target.value); rememberReplySelection(event); }}
+                    onSelect={rememberReplySelection}
+                    onBlur={rememberReplySelection}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' && !event.shiftKey) {
                         event.preventDefault();
@@ -919,17 +964,18 @@ export function MessagesPage({ currentUser }) {
                       }
                     }}
                     placeholder="Type your message..."
+                    aria-label="Message"
                   />
-                  <button type="button" className="emoji-btn" onClick={() => setReply((current) => `${current}☺`)}>☺</button>
-                  <button type="button" className="send-btn-pro" disabled={sending || (!reply.trim() && !selectedFile)} onClick={sendReply}>
+                  <MessageEmojiPicker key={`${currentUser?.id}:${activeId}`} userId={currentUser?.id} onSelect={insertReplyEmoji} disabled={sending} />
+                  <button type="button" className="send-btn-pro" aria-label="Send message" title="Send message" disabled={sending || (!reply.trim() && !selectedFile)} onClick={sendReply}>
                     {sending ? '…' : '➤'}
                   </button>
                 </div>
               </>
             ) : (
               <div className="chat-empty-state full-height">
-                <strong>Your messages</strong>
-                <p>Select an existing conversation or press + to message any student, lecturer, coordinator, collaborator, or admin.</p>
+                <strong>Select a conversation</strong>
+                <p>Choose a conversation from the list or start a new one.</p>
                 <button type="button" className="primary-btn" onClick={() => setShowUserSearch(true)}>Start New Conversation</button>
               </div>
             )}
@@ -962,34 +1008,34 @@ export function MessagesPage({ currentUser }) {
             </div>
 
             {!meetingDraft.replacesId && (
-              <label className="meeting-form-field">
-                <span>Meeting title</span>
+              <Field label="Meeting title" className="meeting-form-field" error={meetingFieldErrors.title}>
                 <input
+                  ref={element => { meetingFieldRefs.current.title = element; }}
                   type="text"
                   maxLength={150}
                   value={meetingDraft.title}
-                  onChange={(event) => setMeetingDraft((current) => ({
-                    ...current,
-                    title: event.target.value,
-                  }))}
+                  onChange={(event) => {
+                    setMeetingDraft((current) => ({ ...current, title: event.target.value }));
+                    if (event.target.value.trim()) setMeetingFieldErrors(current => ({ ...current, title: '' }));
+                  }}
                   placeholder="Enter meeting title"
                   required
                 />
-              </label>
+              </Field>
             )}
 
             <div className="meeting-mode-tabs" role="tablist" aria-label="Meeting date selection mode">
               <button
                 type="button"
                 className={meetingDraft.mode === 'options' ? 'active' : ''}
-                onClick={() => setMeetingDraft((current) => ({ ...current, mode: 'options' }))}
+                onClick={() => { setMeetingDraft((current) => ({ ...current, mode: 'options' })); setMeetingFieldErrors({}); }}
               >
                 Specific times
               </button>
               <button
                 type="button"
                 className={meetingDraft.mode === 'range' ? 'active' : ''}
-                onClick={() => setMeetingDraft((current) => ({ ...current, mode: 'range' }))}
+                onClick={() => { setMeetingDraft((current) => ({ ...current, mode: 'range' })); setMeetingFieldErrors({}); }}
               >
                 Date and time range
               </button>
@@ -999,18 +1045,17 @@ export function MessagesPage({ currentUser }) {
               <div className="meeting-option-editor">
                 {meetingDraft.options.map((option, index) => (
                   <div className="meeting-option-editor-row" key={index}>
-                    <label>
-                      <span>Date and time {index + 1}</span>
+                    <Field label={`Date and time ${index + 1}`} error={meetingFieldErrors[`option-${index}`]}>
                       <input
+                        ref={element => { meetingFieldRefs.current[`option-${index}`] = element; }}
                         type="datetime-local"
                         min={formatLocalInput(new Date())}
                         value={option.start}
                         onChange={(event) => updateMeetingOption(index, { start: event.target.value })}
                         required
                       />
-                    </label>
-                    <label>
-                      <span>Duration</span>
+                    </Field>
+                    <Field label="Duration">
                       <select
                         value={option.duration}
                         onChange={(event) => updateMeetingOption(index, { duration: Number(event.target.value) })}
@@ -1021,7 +1066,7 @@ export function MessagesPage({ currentUser }) {
                         <option value={90}>1.5 hours</option>
                         <option value={120}>2 hours</option>
                       </select>
-                    </label>
+                    </Field>
                     {meetingDraft.options.length > 1 && (
                       <button
                         type="button"
@@ -1077,9 +1122,9 @@ export function MessagesPage({ currentUser }) {
                         </button>
                       )}
                     </div>
-                    <label>
-                      <span>From</span>
+                    <Field label="From" error={meetingFieldErrors[`range-from-${index}`]}>
                       <input
+                        ref={element => { meetingFieldRefs.current[`range-from-${index}`] = element; }}
                         type="datetime-local"
                         value={`${range.startDate}T${range.startTime}`}
                         onChange={(event) => {
@@ -1088,10 +1133,10 @@ export function MessagesPage({ currentUser }) {
                         }}
                         required
                       />
-                    </label>
-                    <label>
-                      <span>To</span>
+                    </Field>
+                    <Field label="To" error={meetingFieldErrors[`range-to-${index}`]}>
                       <input
+                        ref={element => { meetingFieldRefs.current[`range-to-${index}`] = element; }}
                         type="datetime-local"
                         min={`${range.startDate}T${range.startTime}`}
                         value={`${range.endDate}T${range.endTime}`}
@@ -1101,7 +1146,7 @@ export function MessagesPage({ currentUser }) {
                         }}
                         required
                       />
-                    </label>
+                    </Field>
                   </div>
                 ))}
                 {meetingDraft.ranges.length < 5 && (

@@ -69,6 +69,7 @@ def create_ranked_project_allocation(
     student: User,
     fyp_title: FypTitle,
     rank_position: int,
+    application_round: int = 1,
 ) -> StudentProjectAllocation:
     lock_topic_registry(db)
     ranking = (
@@ -77,6 +78,7 @@ def create_ranked_project_allocation(
         .filter(
             StudentFypRanking.student_id == student.id,
             StudentFypRanking.fyp_title_id == fyp_title.id,
+            StudentFypRanking.application_round == application_round,
         )
         .first()
     )
@@ -129,7 +131,7 @@ def create_ranked_project_allocation(
             lecturer_profile.department if lecturer_profile else None
         ),
         selected_rank=rank_position,
-        source_reference=f"Ranked title · Choice {rank_position} allocated",
+        source_reference=f"Round {application_round} · Ranked title · Choice {rank_position} allocated",
         is_active=True,
     )
     db.add(allocation)
@@ -173,7 +175,7 @@ def create_own_proposal_project_allocation(
         project_title=proposal.title,
         project_area=proposal.area,
         selected_rank=None,
-        source_reference="Own title · supervisor accepted",
+        source_reference=f"Round {proposal.application_round} · Own title · supervisor accepted",
         is_active=True,
     )
     db.add(allocation)

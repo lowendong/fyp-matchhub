@@ -8,9 +8,11 @@ from app.db import get_db
 from app.models.collaborator_request import CollaboratorRequest
 from app.models.collaborator_tracking import ProjectCollaboratorAssignment
 from app.models.panel_assignment import StudentProjectAllocation
+from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
 from app.services.collaborator_tracking import ensure_collaborator_assignment_for_allocation
+from app.services.panel_allocation_engine import user_display_name
 
 router = APIRouter(prefix='/collaborator-requests', tags=['Collaborator requests'])
 
@@ -93,6 +95,37 @@ def submit_request(payload: RequestInput, db: Session = Depends(get_db), current
     return student_request(db, current_user)
 
 
+@router.get('/lecturer')
+def lecturer_requests(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    require_role(current_user, UserRole.lecturer)
+    rows = (
+        db.query(CollaboratorRequest, StudentProjectAllocation, User, StudentProfile)
+        .join(StudentProjectAllocation, StudentProjectAllocation.id == CollaboratorRequest.project_allocation_id)
+        .join(User, User.id == StudentProjectAllocation.student_user_id)
+        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+        .filter(
+            StudentProjectAllocation.supervisor_user_id == current_user.id,
+            StudentProjectAllocation.is_active.is_(True),
+            CollaboratorRequest.status == 'approved',
+        )
+        .order_by(CollaboratorRequest.reviewed_at.desc(), CollaboratorRequest.id.desc())
+        .all()
+    )
+    return {'requests': [
+        {
+            'id': row.id,
+            'project_allocation_id': project.id,
+            'source_type': project.source_type,
+            'project_title': project.project_title,
+            'student_name': user_display_name(student, profile),
+            'matric_number': profile.matric_number if profile else None,
+            'name': row.name,
+            'email': row.email,
+        }
+        for row, project, student, profile in rows
+    ]}
+
+
 @router.get('/coordinator')
 def coordinator_requests(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_role(current_user, UserRole.coordinator)
@@ -130,4 +163,3 @@ def review_request(request_id: int, payload: ReviewInput, db: Session = Depends(
         db.query(ProjectCollaboratorAssignment).filter_by(project_allocation_id=project.id).delete()
     db.commit()
     return request_dict(db, row)
-

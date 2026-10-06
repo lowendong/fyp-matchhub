@@ -36,14 +36,9 @@
 .ld-metric { min-width: 0; display: flex; flex-direction: column; justify-content: center; text-align: left; background: white; border: 1px solid var(--ld-line); border-radius: 12px; padding: 19px 21px; color: var(--ld-ink); box-shadow: 0 3px 10px #132d4e03; transition: border-color .15s, box-shadow .15s; }
 .ld-metric:hover { border-color: #acbddc; box-shadow: 0 4px 16px #132d4e08; }
 .ld-metric-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; font-weight: 600; }
-.ld-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; }
-.ld-icon-blue { background: #eef3ff; color: #3762ce; }
-.ld-icon-amber { background: #fff5e5; color: #ae711e; }
-.ld-icon-purple { background: #f2effa; color: #7a60ae; }
 .ld-metric-heading { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .ld-metric-heading > strong { flex-shrink: 0; font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.ld-metric-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.ld-metric-actions > .ld-metric-arrow { width: 14px; height: 14px; color: #9aabc0; }
+.ld-metric-top > .ld-metric-arrow { width: 14px; height: 14px; color: #9aabc0; }
 .ld-columns { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 20px; align-items: stretch; }
 .ld-panel { display: flex; flex-direction: column; min-width: 0; background: #fff; border: 1px solid var(--ld-line); border-radius: 12px; overflow: hidden; box-shadow: 0 3px 10px #132d4e03; }
 .ld-panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 23px 22px 19px; }
@@ -97,7 +92,6 @@
   .ld-columns { grid-template-columns: 1fr; }
   .ld-metric { padding: 16px; }
   .ld-metric-top { font-size: 12px; }
-  .ld-metric-top .ld-icon { display: none; }
   .ld-shortcuts button > span > span { display: none; }
 }
 @media (max-width: 600px) {

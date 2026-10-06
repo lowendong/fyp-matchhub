@@ -24,6 +24,7 @@ build/
 
 # Local verification screenshots and temporary files
 /tmp/
+/round-ui-artifacts/
 
 # Isolated dependencies used for topic-review verification on this host
 backend/tmp/topic-review-test-deps/

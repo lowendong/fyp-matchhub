@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -150,6 +152,52 @@ class ExperiencePersistenceTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("previous projects, internship tasks, or research experience",
                       response.json()["submission_missing_fields"])
+
+    def test_profile_email_matches_login_account_and_repairs_existing_contact_email(self):
+        profile = StudentProfile(user_id=self.user.id, email="old-contact@example.com")
+        self.db.add(profile)
+        self.db.commit()
+        response = self.client.get("/student/me/profile")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["email"], self.user.email)
+        self.db.refresh(profile)
+        self.assertEqual(profile.email, self.user.email)
+
+    def test_profile_save_cannot_override_or_clear_registered_email(self):
+        registered_email = self.user.email
+        for attempted_email in ("different@example.com", None, "invalid"):
+            with self.subTest(attempted_email=attempted_email):
+                response = self.client.put("/student/me/profile", json={
+                    "email": attempted_email, "matric_number": "23052865",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["email"], registered_email)
+                self.assertEqual(response.json()["matric_number"], "23052865")
+                self.db.refresh(self.user)
+                self.assertEqual(self.user.email, registered_email)
+
+    def test_document_upload_and_recalculation_cannot_replace_registered_email(self):
+        registered_email = self.user.email
+        with TemporaryDirectory(prefix="fyp-student-email-") as directory, \
+                patch("app.routers.student_profile.UPLOAD_DIR", Path(directory)), \
+                patch("app.routers.student_profile.extract_text_from_file", return_value="CV text"), \
+                patch("app.routers.student_profile.extract_student_profile", return_value={
+                    "email": "cv-contact@example.com", "technical_skills": "Python",
+                }):
+            documents = []
+            for filename in ("first.txt", "second.txt"):
+                response = self.client.post("/student/me/documents/extract",
+                    files={"file": (filename, b"CV text", "text/plain")})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["profile"]["email"], registered_email)
+                self.assertEqual(response.json()["profile"]["technical_skills"], "Python")
+                documents.append(response.json()["document"]["id"])
+            for document_id in documents:
+                response = self.client.delete(f"/student/me/documents/{document_id}")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["profile"]["email"], registered_email)
+        self.db.refresh(self.user)
+        self.assertEqual(self.user.email, registered_email)
 
     def test_submitted_application_cannot_clear_required_profile_fields(self):
         complete = {

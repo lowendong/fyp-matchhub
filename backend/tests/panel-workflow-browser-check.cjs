@@ -197,9 +197,12 @@ function updateWorkload(state) {
     assert(await panel(1).isEnabled());
     await panel(1).selectOption('2');
     await save();
-    await page.getByRole('alert').filter({ hasText: 'Select two panel lecturers' }).waitFor();
+    await page.locator('.field-error').getByText('Select a lecturer for Panel 2.', { exact: true }).waitFor();
+    assert.equal(await panel(2).getAttribute('aria-invalid'), 'true');
+    assert(await panel(2).evaluate(element => element === document.activeElement), 'Missing panel member should receive focus.');
     assert.equal(writes.length, 0);
     await panel(2).selectOption('4');
+    assert.notEqual(await panel(2).getAttribute('aria-invalid'), 'true', 'Selecting a member should clear the field error.');
     assert.match(await row('Unassigned Ben').innerText(), /Unsaved changes/);
     assert.match(await page.locator('.panel-workload-item').filter({ hasText: 'Dr Alpha' }).innerText(), /1\/6.*2\/6/s);
     assert(await page.getByRole('button', { name: 'Generate missing assignments', exact: true }).isDisabled());

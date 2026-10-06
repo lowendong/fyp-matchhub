@@ -9,7 +9,6 @@ class StudentProfileUpdate(BaseModel):
     matric_number: str | None = Field(default=None, max_length=50)
     programme: str | None = Field(default=None, max_length=160)
     cgpa: float | None = None
-    email: str | None = Field(default=None, max_length=255)
 
     tools_proficiency: str | None = None
     technical_skills: str | None = None

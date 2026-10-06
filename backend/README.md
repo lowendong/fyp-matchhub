@@ -89,6 +89,7 @@ and lecturer maximum loads are enforced during generation and manual overrides.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/api/applications/lecturer/titles/{title_id}/allocations/{student_id}` | Confirm a ranked-title student and supervisor |
+| DELETE | `/api/applications/lecturer/titles/{title_id}/allocations/{student_id}?application_round=1&allocation_id=42` | Remove an assigned ranked-title student during the related review window |
 | GET | `/api/panels/coordinator/assignments` | Load projects, panels, workload, and validation state |
 | POST | `/api/panels/coordinator/generate` | Generate missing assignments, or rebalance unpublished assignments |
 | PUT | `/api/panels/coordinator/assignments/{assignment_id}` | Persist a manual two-panel override |
@@ -97,6 +98,15 @@ and lecturer maximum loads are enforced during generation and manual overrides.
 | PATCH | `/api/panels/coordinator/lecturers/{lecturer_user_id}` | Set panel capacity and availability |
 | POST / DELETE | `/api/panels/coordinator/conflicts[/{conflict_id}]` | Add or remove a declared project conflict |
 | GET | `/api/panels/me` | Return published panels relevant to the signed-in user |
+
+The supervising lecturer can remove an assigned Pathway 1 student from the
+applicant list or student profile until that application's review deadline.
+Removal frees the title's place and reopens the student's choices in the same
+round that were closed automatically by the assignment. Manual rejections stay
+rejected. Reassignment creates a new allocation; previous allocations and their
+linked submissions, panels and collaborator records remain as inactive history.
+Backend startup upgrades existing allocation uniqueness to allow history while
+still enforcing one active project per student.
 
 Generation defaults to `{ "mode": "missing" }`. It preserves existing assignments
 and reserves their workload before assigning two distinct lecturers to each new

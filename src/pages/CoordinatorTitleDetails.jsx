@@ -22,8 +22,7 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
   const [reviewError, setReviewError] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
-  const [showDecision, setShowDecision] = useState(location.state?.reviewAction === 'reject');
-  const [reason, setReason] = useState('');
+  const [decision, setDecision] = useState(null);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -67,6 +66,7 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
   }, [projectId, retry]);
 
   async function save(decision) {
+    if (!['approved', 'rejected'].includes(decision)) return;
     if (!canReview || (decision === 'approved' && !canApprove)) return;
     const id = projectId;
     setSaving(true);
@@ -75,15 +75,16 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
     try {
       await topicReviewApi.reviewProposal(review.key, {
         content_hash: review.content_hash, review_token: review.review_token, decision,
-        reason: decision === 'approved' ? 'Approved after reviewing project scope and similarity matches.' : reason.trim(),
+        reason: { approved: 'Approved by FYP coordinator.', rejected: 'Rejected by FYP coordinator.' }[decision],
       });
       if (!mounted.current) return;
-      setProject(current => ({ ...current, status: { approved: 'approved', rejected: 'rejected', revision: 'revision_requested' }[decision] }));
-      setShowDecision(false);
+      setProject(current => ({ ...current, status: decision }));
+      setDecision(null);
       setReview(null);
       setNotice(decision === 'approved' ? 'Topic approved and published.' : 'Proposal decision saved.');
     } catch (failure) {
       if (!mounted.current) return;
+      setDecision(null);
       await loadReview(id);
       if (mounted.current) setReviewError(failure.message || 'Failed to save proposal decision.');
     } finally {
@@ -101,7 +102,7 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
   const status = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected', revision_requested: 'Revision requested' }[project?.status];
   const returnTo = '/coordinator/title-review';
   return <div className="page-stack lecturer-create-title-page is-submitted-title-view coordinator-title-details-page">
-    <PageHeader title={status ? `${status} FYP title` : 'Project details'} description="⌂ FYP Coordinator • View Project Title"
+    <PageHeader title={status ? `${status} FYP Title` : 'Project details'} description="⌂ Pending FYP Title • Project Details"
       backAction={<ProposalPageBack to={returnTo} label={location.state?.reviewContext?.selectedKey ? 'Back to similarity review' : 'Back to title review'} />} />
     <Card className="lecturer-create-form-card is-read-only-title">
       {loading ? <p role="status">Loading project details…</p> : error ? <>
@@ -128,11 +129,11 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
         </div>
         <div className="applicant-decision-actions" aria-busy={saving}>
           <button type="button" className="applicant-decision-btn approve" aria-label="Approve proposal" title="Approve proposal"
-            disabled={!canApprove} onClick={() => save('approved')}>
+            disabled={!canApprove} onClick={() => setDecision('approved')}>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
           </button>
-          <button type="button" className="applicant-decision-btn reject" aria-label="Reject proposal" title="Reject / review"
-            disabled={!canReview} onClick={() => setShowDecision(true)}>
+          <button type="button" className="applicant-decision-btn reject" aria-label="Reject proposal" title="Reject proposal"
+            disabled={!canReview} onClick={() => setDecision('rejected')}>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
           </button>
         </div>
@@ -141,8 +142,8 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
       {!reviewLoading && (reviewAlert || !review?.screening_available) && <button type="button" className="secondary-btn small"
         disabled={saving} onClick={() => setRetry(count => count + 1)}>Retry screening</button>}
     </Card>}
-    {project?.status === 'pending' && showDecision && <CoordinatorProposalDecisionDialog projectTitle={project.title}
-      reason={reason} onReasonChange={setReason} saving={saving} canReview={canReview} error={reviewAlert}
-      onCancel={() => setShowDecision(false)} onSave={save} />}
+    {project?.status === 'pending' && decision && <CoordinatorProposalDecisionDialog projectTitle={project.title}
+      decision={decision} saving={saving} canReview={decision === 'approved' ? canApprove : canReview} error={reviewAlert}
+      onCancel={() => setDecision(null)} onSave={save} />}
   </div>;
 }

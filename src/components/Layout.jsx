@@ -188,7 +188,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
             {menu.map(([key, label]) => {
               const isActive = currentPage === key
                 || (key === 'applicationPath' && ['applicationPath', 'ranking', 'proposal'].includes(currentPage))
-                || (key === 'status' && currentPage === 'ownProposalStatusDetail')
+                || (key === 'status' && ['ownProposalStatusDetail', 'rankedTitleStatusDetail'].includes(currentPage))
                 || (key === 'lecturerAcademicProject' && currentPage === 'lecturerEvaluation');
               const isMessages = key === 'messages';
               return (

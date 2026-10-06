@@ -14,6 +14,8 @@ const initialProposals = () => Array.from({ length: 5 }, (_, index) => ({
   submitted_at: '2026-09-26T10:00:00',
 }));
 let proposals = initialProposals();
+let submissionOpen = true;
+let delayLecturerLoad = false;
 const otherStudentSubmission = {
   id: 900, student_id: 21, student_name: 'Another Student', lecturer_user_id: 101,
   title: 'Another student topic', status: 'Submitted', submitted_at: '2026-09-27T10:00:00',
@@ -24,7 +26,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
   email: `lecturer${index + 1}@test.local`, proposal_quota: 2,
   accepted_scope: 'Academic software systems.', expected_level: 'An evaluated prototype.',
   submissions: [
-    ...proposals.filter(item => item.lecturer_user_id === 101 + index),
+    ...proposals.filter(item => item.lecturer_user_id === 101 + index && item.status !== 'Withdrawn'),
     ...(index === 0 ? [otherStudentSubmission] : []),
   ],
   own_submission: proposals.find(item => item.lecturer_user_id === 101 + index) || null,
@@ -43,7 +45,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     });
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-    const writes = [], errors = [];
+    const writes = [], withdrawals = [], errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       sessionStorage.setItem('fypAuthToken', 'student-proposal-test-token');
@@ -58,21 +60,38 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
           cgpa: 3.5, email: 'student@test.local', technical_skills: 'Python', tools_proficiency: 'React',
           completed_courses: 'Database', submission_missing_fields: [] };
       } else if (endpoint.endsWith('/deadlines/policies/me')) body = {
-        student_own_title_submission: { activity_id: 'student_own_title_submission', status: 'Open', can_submit: true, reason: 'Submissions are open.' },
+        student_own_title_submission: { activity_id: 'student_own_title_submission', application_round: 1, status: submissionOpen ? 'Open' : 'Closed', can_submit: submissionOpen, reason: submissionOpen ? 'Submissions are open.' : 'The submission cutoff has been reached.' },
       };
-      else if (endpoint.endsWith('/applications/student/own-proposals/lecturers')) body = lecturerData();
+      else if (endpoint.endsWith('/applications/student/application-state')) body = {
+        application_round: 1, has_title: false, can_apply: true, selected_pathway: 'pathway2', reason: 'Round 1 applications are open.',
+        rounds: [{ application_round: 1, rankings: [], proposals }, { application_round: 2, rankings: [], proposals: [] }],
+      };
+      else if (endpoint.endsWith('/applications/student/own-proposals/lecturers')) {
+        if (delayLecturerLoad) await new Promise(resolve => setTimeout(resolve, 300));
+        body = lecturerData();
+      }
+      else if (/\/applications\/student\/own-proposals\/\d+\/withdraw$/.test(endpoint)) {
+        const proposalId = Number(endpoint.split('/').at(-2));
+        const existing = proposals.find(item => item.id === proposalId);
+        assert(existing && existing.status === 'Submitted');
+        assert(submissionOpen);
+        withdrawals.push(proposalId);
+        Object.assign(existing, { status: 'Withdrawn', decision_reason: 'Withdrawn by student.' });
+        body = existing;
+      }
       else if (endpoint.endsWith('/applications/student/own-proposals') && request.method() === 'POST') {
         const payload = request.postDataJSON();
+        assert.equal(payload.application_round, 1, 'Own proposals must use the single application window');
         writes.push(payload);
         let existing = proposals.find(item => item.lecturer_user_id === payload.lecturer_user_id);
-        if (proposals.filter(item => item.status !== 'Rejected').length >= 5) {
+        if (proposals.filter(item => !['Rejected', 'Withdrawn'].includes(item.status)).length >= 5) {
           return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ detail: 'Maximum of 5 active proposals.' }) });
         }
         if (!existing) {
           existing = { id: 200 + proposals.length, student_id: 20, student_name: 'Student Test', lecturer_name: 'Lecturer 6' };
           proposals.push(existing);
         }
-        Object.assign(existing, payload, { status: 'Submitted', submitted_at: '2026-09-30T10:00:00' });
+        Object.assign(existing, payload, { status: 'Submitted', submitted_at: '2026-10-06T14:30:00Z', decision_reason: null });
         body = existing;
       } else if (endpoint.endsWith('/applications/student/own-proposals')) body = proposals;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -93,6 +112,80 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
       await page.getByRole('button', { name: 'Submitted', exact: true }).waitFor();
     };
 
+    const checkListScrollReturn = async useBrowserBack => {
+      await open(proposalPath);
+      const lastView = page.locator('.proposal-lecturer-table tbody tr').last().getByRole('button', { name: 'View', exact: true });
+      await lastView.scrollIntoViewIfNeeded();
+      const previousPosition = await page.evaluate(() => ({
+        top: window.scrollY, left: window.scrollX,
+        tableLeft: document.querySelector('.proposal-lecturer-table-wrap').scrollLeft,
+      }));
+      assert(previousPosition.top > 100, 'The list should be scrolled before opening a lecturer');
+      await lastView.click();
+      await page.waitForURL(`${base}${proposalPath}/107`);
+      await page.waitForFunction(() => window.scrollY === 0);
+      delayLecturerLoad = true;
+      if (useBrowserBack) await page.goBack();
+      else await back();
+      await page.waitForURL(`${base}${proposalPath}`);
+      await page.waitForFunction(position => Math.abs(window.scrollY - position.top) <= 1
+        && Math.abs(document.querySelector('.proposal-lecturer-table-wrap').scrollLeft - position.tableLeft) <= 1, previousPosition);
+      await page.waitForLoadState('networkidle');
+      const restoredPosition = await page.evaluate(() => ({
+        top: window.scrollY, left: window.scrollX,
+        tableLeft: document.querySelector('.proposal-lecturer-table-wrap').scrollLeft,
+      }));
+      assert.deepEqual(restoredPosition, previousPosition, 'Returning should retain window and table scrolling after the list refresh');
+      delayLecturerLoad = false;
+    };
+    await checkListScrollReturn(false);
+    await checkListScrollReturn(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkListScrollReturn(false);
+    await page.screenshot({ path: `${output}/supervisor-list-scroll-restored-mobile.png`, fullPage: false });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    await open(`${proposalPath}/101`);
+    const withdraw = page.getByRole('button', { name: 'Withdraw application', exact: true });
+    await withdraw.waitFor();
+    assert(await withdraw.isEnabled());
+    await page.screenshot({ path: `${output}/withdraw-application.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(await withdraw.isEnabled());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Withdrawal controls should fit mobile');
+    await page.screenshot({ path: `${output}/withdraw-application-mobile.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await withdraw.click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(withdrawals.length, 0, 'Cancelling must leave the application submitted');
+    await withdraw.click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Withdraw', exact: true }).click();
+    await page.getByRole('button', { name: '+ Resubmit', exact: true }).waitFor();
+    assert.equal(withdrawals.length, 1);
+    assert.equal(await page.locator('.proposal-own-submission-row').count(), 0, 'Withdrawn applications leave the submitted-title table');
+    await open('/student/status');
+    assert.equal(await page.locator('.own-proposal-detail-table').getByText('Withdrawn', { exact: true }).count(), 1, 'Withdrawn applications remain in student history');
+    await open(`${proposalPath}/101`);
+    await back();
+    await countIs('4/5');
+    await open(`${proposalPath}/101`);
+    await page.getByRole('button', { name: '+ Resubmit', exact: true }).click();
+    assert.equal(await page.getByLabel('Project title', { exact: true }).inputValue(), 'Original topic 1');
+    await fillProposal('A better revised title');
+    await submit(101);
+    assert.equal(proposals.length, 5, 'Resubmission must reuse the withdrawn application');
+    assert.equal(proposals[0].title, 'A better revised title');
+    assert.match(await page.locator('.proposal-own-submission-row td').nth(3).innerText(), /6 Oct 2026.*22:30/, 'The table must use the latest submission time in Malaysia');
+    submissionOpen = false;
+    await open(`${proposalPath}/101`);
+    assert(await withdraw.isDisabled(), 'Withdrawal closes with the submission window');
+    submissionOpen = true;
+    proposals[0].status = 'Approved';
+    await open(`${proposalPath}/101`);
+    assert.equal(await withdraw.count(), 0, 'An approved application cannot be withdrawn');
+
+    proposals = initialProposals();
+    writes.length = 0;
     await open(proposalPath);
     await countIs('5/5');
     // Rejection in another lecturer session refreshes the count when the student returns.
@@ -147,9 +240,9 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     assert.equal(writes.length, 2);
 
     await open('/student/status');
-    await page.getByText('Submit Own FYP Title', { exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pathway 2 · Propose Own Title', exact: true }).waitFor();
+    assert.equal(await page.getByLabel('View application round').count(), 0);
     assert.equal(await page.getByText(/\([0-9]\/5 supervisors\)/).count(), 0);
-    await page.getByRole('button', { name: 'View Details', exact: true }).click();
     assert.equal(await page.locator('.own-proposal-detail-table tbody tr').count(), 6, 'Rejected proposals remain visible in status history');
     assert.equal(await page.locator('.own-proposal-detail-table').getByText('Rejected', { exact: true }).count(), 1);
     await page.screenshot({ path: `${output}/status-with-history.png`, fullPage: true });
@@ -172,7 +265,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     });
     assert(mobileHeadingLines.every(line => mobileArrow.x + mobileArrow.width <= line.x || line.x + line.width <= mobileArrow.x || mobileArrow.y + mobileArrow.height <= line.y || line.y + line.height <= mobileArrow.y), `Mobile back arrow must not cover title text: ${JSON.stringify({ mobileArrow, mobileHeadingLines })}`);
     assert.deepEqual(errors, []);
-    console.log('PASS: rejection changes 5/5 to 4/5, both resubmission paths restore 5/5, own row is highlighted by proposal ID, shortened button labels render, direct forms enforce the limit, rejected history remains, and mobile layout fits; all APIs mocked.');
+    console.log('PASS: Supervisor List restores window/table scrolling after the back arrow and browser Back, including mobile and delayed refreshes; withdrawal/edit/resubmit timestamps, deadlines, active slots, history and mobile layouts pass; all APIs mocked.');
   } finally {
     if (browser) await browser.close();
     server.kill();

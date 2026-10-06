@@ -3,6 +3,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { auditLog, pendingTitles, users } from '../data/mockData.js';
 import { Breadcrumb, Badge, Card, Field, PageHeader, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
 import { announcementApi, fypTitleApi, templateFileApi } from '../services/api';
+import { focusFirstInvalid, getApiFieldErrors } from '../services/formValidation.js';
+
+function uploadRequirement(file) {
+  if (!file) return 'Choose a file to upload.';
+  const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  if (!['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.txt', '.zip'].includes(extension)) return 'Choose a PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, or ZIP file.';
+  if (!file.size) return 'Choose a file that is not empty.';
+  if (file.size > 25 * 1024 * 1024) return 'File size cannot exceed 25 MB.';
+  return '';
+}
 
 function CoordinatorHeroHeader({ eyebrow, title, description, breadcrumb, action, backAction, inlineBackWithTitle = false }) {
   return (
@@ -37,62 +47,7 @@ function ReviewDisplayField({ label, value, className = '', multiline = false })
   );
 }
 
-export function CoordinatorDashboard({ setCurrentPage }) {
-  return (
-    <div className="project-browser-page coordinator-module-page">
-      <CoordinatorHeroHeader
-        title="Dashboard"
-        breadcrumb="⌂ FYP Coordinator • Dashboard"
-      />
-      <section className="project-browser-content coordinator-module-content">
-        <div className="stats-grid four coordinator-stats-grid">
-          <StatCard label="Pending title review" value="3" helper="Need decision" tone="amber" />
-          <StatCard label="Approved titles" value="42" helper="Published to students" tone="green" />
-          <StatCard label="Files uploaded" value="8" helper="Visible in student template page" tone="blue" />
-          <StatCard label="Panels assigned" value="27" helper="Monitoring and viva" tone="purple" />
-        </div>
-        <div className="two-column coordinator-dashboard-grid">
-          <Card>
-            <SectionTitle title="Coordinator tasks" />
-            <div className="coordinator-action-list">
-              <button onClick={() => setCurrentPage('titleReview')}>
-                <span>Title Review</span>
-                <strong>Approve, reject, or review duplicate title risk.</strong>
-              </button>
-              <button onClick={() => setCurrentPage('deadlines')}>
-                <span>Deadline</span>
-                <strong>Choose dates and publish important deadlines.</strong>
-              </button>
-              <button onClick={() => setCurrentPage('coordinatorFiles')}>
-                <span>Upload Files</span>
-                <strong>Upload templates and briefing materials for students.</strong>
-              </button>
-              <button onClick={() => setCurrentPage('coordinatorAnnouncements')}>
-                <span>Announcements</span>
-                <strong>Post updates that appear on the student dashboard.</strong>
-              </button>
-              <button onClick={() => setCurrentPage('panelAssignment')}>
-                <span>Panel Assignment</span>
-                <strong>Assign monitoring and viva panels to each project.</strong>
-              </button>
-            </div>
-          </Card>
-          <Card>
-            <SectionTitle title="Recent records" />
-            <div className="audit-list compact">
-              {auditLog.map((log) => (
-                <div key={`${log.action}-${log.date}`}>
-                  <strong>{log.action}</strong>
-                  <span>{log.actor} • {log.module} • {log.date}</span>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
-      </section>
-    </div>
-  );
-}
+export { default as CoordinatorDashboard } from './CoordinatorDashboard.jsx';
 
 export function TitleReviewPage({ routeParams = {} }) {
   return <TopicReviewPage projectId={routeParams.titleId} />;
@@ -102,6 +57,8 @@ export { default as DeadlinePage } from './DeadlinePage.jsx';
 
 export function CoordinatorFilesPage() {
   const fileInputRef = useRef(null);
+  const fileTitleRef = useRef(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [files, setFiles] = useState([]);
   const [fileTitle, setFileTitle] = useState('');
   const [visibility, setVisibility] = useState('Students');
@@ -153,8 +110,15 @@ export function CoordinatorFilesPage() {
   }, []);
 
   async function addFile() {
-    if (!fileTitle.trim() || !selectedFile || publishing) {
-      setError('Enter a file title and choose a file before publishing.');
+    if (publishing) return;
+    const nextErrors = {};
+    if (!fileTitle.trim()) nextErrors.title = 'Enter a file title.';
+    const fileRequirement = uploadRequirement(selectedFile);
+    if (fileRequirement) nextErrors.file = fileRequirement;
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length) {
+      setError('');
+      (nextErrors.title ? fileTitleRef : fileInputRef).current?.focus();
       return;
     }
 
@@ -170,7 +134,12 @@ export function CoordinatorFilesPage() {
       await loadFiles();
       setSuccess(`File published successfully. Visible to ${visibility.toLowerCase()}.`);
     } catch (uploadError) {
-      setError(uploadError.message || 'Failed to publish file.');
+      const inputErrors = getApiFieldErrors(uploadError, { title: 'title', file: 'file', visibility: 'visibility' });
+      if (uploadError.status === 400 && /file|format/i.test(uploadError.message)) inputErrors.file = uploadError.message;
+      if (Object.keys(inputErrors).length) {
+        setFieldErrors(inputErrors);
+        focusFirstInvalid(document.querySelector('.file-upload-card'));
+      } else setError(uploadError.message || 'Failed to publish file.');
     } finally {
       setPublishing(false);
     }
@@ -208,19 +177,26 @@ export function CoordinatorFilesPage() {
           <SectionTitle title="Upload new file" />
           {error && <div className="form-alert error">{error}</div>}
           {success && <div className="form-alert success">{success}</div>}
-          <Field label="File title">
-            <input value={fileTitle} onChange={(event) => setFileTitle(event.target.value)} placeholder="Example: Final Report Template 2026" />
+          <Field label="File title" error={fieldErrors.title}>
+            <input ref={fileTitleRef} value={fileTitle} onChange={(event) => {
+              setFileTitle(event.target.value);
+              if (event.target.value.trim()) setFieldErrors(current => ({ ...current, title: '' }));
+            }} placeholder="Example: Final Report Template 2026" />
           </Field>
-          <Field label="Upload file">
+          <Field label="Upload file" error={fieldErrors.file}>
             <input
               ref={fileInputRef}
               type="file"
               accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.zip"
-              onChange={(event) => setSelectedFile(event.target.files?.[0] || null)}
+              onChange={(event) => {
+                const file = event.target.files?.[0] || null;
+                setSelectedFile(file);
+                setFieldErrors(current => ({ ...current, file: file ? uploadRequirement(file) : current.file }));
+              }}
             />
           </Field>
-          <Field label="Visible to">
-            <select value={visibility} onChange={(event) => setVisibility(event.target.value)}>
+          <Field label="Visible to" error={fieldErrors.visibility}>
+            <select value={visibility} onChange={(event) => { setVisibility(event.target.value); setFieldErrors(current => ({ ...current, visibility: '' })); }}>
               <option value="Students">Students</option>
               <option value="Lecturers">Lecturers</option>
               <option value="Students & Lecturers">Students & Lecturers</option>
@@ -230,7 +206,7 @@ export function CoordinatorFilesPage() {
             <button
               type="button"
               className="primary-btn"
-              disabled={!fileTitle.trim() || !selectedFile || publishing}
+              disabled={publishing}
               onClick={addFile}
             >
               {publishing ? 'Publishing...' : 'Publish'}
@@ -273,6 +249,9 @@ export function CoordinatorFilesPage() {
 }
 
 export function CoordinatorAnnouncementsPage() {
+  const titleRef = useRef(null);
+  const messageRef = useRef(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [form, setForm] = useState({ title: '', audience: 'All Department', message: '' });
   const [announcements, setAnnouncements] = useState([]);
   const [editingId, setEditingId] = useState(null);
@@ -315,8 +294,14 @@ export function CoordinatorAnnouncementsPage() {
   }, []);
 
   async function publishAnnouncement() {
-    if (!form.title.trim() || !form.message.trim() || publishing) {
-      setError('Enter an announcement title and message.');
+    if (publishing) return;
+    const nextErrors = {};
+    if (!form.title.trim()) nextErrors.title = 'Enter an announcement title.';
+    if (!form.message.trim()) nextErrors.message = 'Write an announcement message.';
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length) {
+      setError('');
+      (nextErrors.title ? titleRef : messageRef).current?.focus();
       return;
     }
 
@@ -342,13 +327,18 @@ export function CoordinatorAnnouncementsPage() {
       setForm({ title: '', audience: 'All Department', message: '' });
       await loadAnnouncements();
     } catch (publishError) {
-      setError(publishError.message || 'Failed to publish announcement.');
+      const inputErrors = getApiFieldErrors(publishError, { title: 'title', message: 'message', audience: 'audience' });
+      if (Object.keys(inputErrors).length) {
+        setFieldErrors(inputErrors);
+        focusFirstInvalid(document.querySelector('.announcement-editor-card'));
+      } else setError(publishError.message || 'Failed to publish announcement.');
     } finally {
       setPublishing(false);
     }
   }
 
   function editAnnouncement(announcement) {
+    setFieldErrors({});
     setEditingId(announcement.id);
     setForm({
       title: announcement.title,
@@ -361,6 +351,7 @@ export function CoordinatorAnnouncementsPage() {
   }
 
   function cancelEdit() {
+    setFieldErrors({});
     setEditingId(null);
     setForm({ title: '', audience: 'All Department', message: '' });
     setError('');
@@ -378,11 +369,14 @@ export function CoordinatorAnnouncementsPage() {
           {error && <div className="form-alert error">{error}</div>}
           {success && <div className="form-alert success">{success}</div>}
           <div className="form-grid two">
-            <Field label="Announcement title">
-              <input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="Example: Student Ranking Reminder" />
+            <Field label="Announcement title" error={fieldErrors.title}>
+              <input ref={titleRef} value={form.title} onChange={(event) => {
+                setForm({ ...form, title: event.target.value });
+                if (event.target.value.trim()) setFieldErrors(current => ({ ...current, title: '' }));
+              }} placeholder="Example: Student Ranking Reminder" />
             </Field>
-            <Field label="Target audience">
-              <select value={form.audience} onChange={(event) => setForm({ ...form, audience: event.target.value })}>
+            <Field label="Target audience" error={fieldErrors.audience}>
+              <select value={form.audience} onChange={(event) => { setForm({ ...form, audience: event.target.value }); setFieldErrors(current => ({ ...current, audience: '' })); }}>
                 <option>All Department</option>
                 <option>Software Engineering</option>
                 <option>Artificial Intelligence</option>
@@ -393,15 +387,18 @@ export function CoordinatorAnnouncementsPage() {
               </select>
             </Field>
           </div>
-          <Field label="Message">
-            <textarea value={form.message} onChange={(event) => setForm({ ...form, message: event.target.value })} placeholder="Write announcement message here." rows={5} />
+          <Field label="Message" error={fieldErrors.message}>
+            <textarea ref={messageRef} value={form.message} onChange={(event) => {
+              setForm({ ...form, message: event.target.value });
+              if (event.target.value.trim()) setFieldErrors(current => ({ ...current, message: '' }));
+            }} placeholder="Write announcement message here." rows={5} />
           </Field>
           <div className="sticky-actions align-right">
             {editingId && <button type="button" className="secondary-btn" onClick={cancelEdit}>Cancel</button>}
             <button
               type="button"
               className="primary-btn"
-              disabled={!form.title.trim() || !form.message.trim() || publishing}
+              disabled={publishing}
               onClick={publishAnnouncement}
             >
               {publishing ? 'Saving...' : editingId ? 'Update Announcement' : 'Publish Announcement'}

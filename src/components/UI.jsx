@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { getApiAssetUrl } from '../services/api.js';
+import { getFieldValidationMessage } from '../services/formValidation.js';
 
 const toneMap = {
   blue: 'badge blue',
@@ -11,7 +12,8 @@ const toneMap = {
 };
 
 export function Badge({ children, tone = 'gray' }) {
-  return <span className={toneMap[tone] || toneMap.gray}>{children}</span>;
+  const label = children === 'Not open yet' ? 'Upcoming' : children;
+  return <span className={toneMap[tone] || toneMap.gray}>{label}</span>;
 }
 
 export function Card({ children, className = '', ...props }) {
@@ -78,12 +80,57 @@ export function ProgressBar({ value = 0, label }) {
   );
 }
 
-export function Field({ label, children, hint }) {
+export function Field({ label, children, hint, error = '', errorId, className = '', required = false, invalid = false }) {
+  const id = useId();
+  const [nativeError, setNativeError] = useState('');
+  const fieldRef = useRef(null);
+  const message = error || nativeError;
+  const isInvalid = Boolean(message || invalid);
+  const messageId = errorId || `${id}-error`;
+  const hintId = `${id}-hint`;
+  const labelId = `${id}-label`;
+
+  useEffect(() => {
+    if (!nativeError) return;
+    const controls = [...(fieldRef.current?.querySelectorAll('input, select, textarea') || [])];
+    if (controls.every(control => control.validity.valid)) setNativeError('');
+  }, [children, nativeError]);
+
+  function annotateControls(content) {
+    return Children.map(content, child => {
+      if (!isValidElement(child)) return child;
+      const control = ['input', 'select', 'textarea'].includes(child.type);
+      if (control) {
+        const descriptions = [child.props['aria-describedby'], hint && hintId, message && messageId].filter(Boolean).join(' ');
+        return cloneElement(child, {
+          'aria-invalid': isInvalid ? true : child.props['aria-invalid'],
+          'aria-required': required && !child.props.readOnly && !child.props.disabled ? true : child.props['aria-required'],
+          'aria-describedby': descriptions || undefined,
+          'aria-labelledby': child.props['aria-labelledby'] || (child.props['aria-label'] ? undefined : labelId),
+        });
+      }
+      return child.props.children ? cloneElement(child, { children: annotateControls(child.props.children) }) : child;
+    });
+  }
+
+  function handleInvalid(event) {
+    event.preventDefault();
+    const control = event.target;
+    setNativeError(getFieldValidationMessage(control, label));
+    const first = control.form?.querySelector('input:invalid:not(:disabled), select:invalid:not(:disabled), textarea:invalid:not(:disabled)');
+    if (!first || first === control) requestAnimationFrame(() => control.focus());
+  }
+
   return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
+    <label ref={fieldRef} className={`field ${className}${isInvalid ? ' field-invalid' : ''}`}
+      onInvalidCapture={handleInvalid}
+      onChangeCapture={event => {
+        if (nativeError && event.target.validity) setNativeError(event.target.validity.valid ? '' : getFieldValidationMessage(event.target, label));
+      }}>
+      <span id={labelId}>{label}{required && <span className="field-required-mark" aria-hidden="true"> *</span>}</span>
+      {annotateControls(children)}
+      {hint && <small id={hintId}>{hint}</small>}
+      {message && <small id={messageId} className="field-error" role="alert">{message}</small>}
     </label>
   );
 }
@@ -99,7 +146,7 @@ export function SectionTitle({ title, subtitle }) {
   );
 }
 
-export function Table({ columns, rows, renderRow }) {
+export function Table({ columns, rows, renderRow, emptyMessage }) {
   return (
     <div className="table-shell">
       <table>
@@ -115,7 +162,9 @@ export function Table({ columns, rows, renderRow }) {
             })}
           </tr>
         </thead>
-        <tbody>{rows.map(renderRow)}</tbody>
+        <tbody>{rows.length === 0 && emptyMessage
+          ? <tr><td colSpan={columns.length} className="empty-table-message">{emptyMessage}</td></tr>
+          : rows.map(renderRow)}</tbody>
       </table>
     </div>
   );

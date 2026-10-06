@@ -19,10 +19,35 @@ from app.schemas.fyp_title import (
     RejectTitleRequest,
 )
 from app.services.topic_similarity import lock_topic_registry, record_proposal_version
-from app.services.deadline_policy import enforce_activity, lock_policy_registry
+from app.services.deadline_policy import enforce_activity, finalize_expired_applications, lock_policy_registry
 from app.routers.topic_review import ProposalDecision, review_proposal
 
 router = APIRouter(prefix="/fyp-titles", tags=["FYP Titles"])
+
+
+TITLE_SUBMISSION_FIELDS = {
+    "title": "Project title",
+    "potential_collaborator": "Potential collaborator",
+    "required_skills": "Required skills",
+    "preferred_skills": "Preferred skills",
+    "prerequisite_courses": "Prerequisite courses",
+    "tools": "Tools",
+    "description": "Project description",
+    "expected_outcome": "Expected outcome",
+}
+
+
+def validate_title_submission(values):
+    errors = [
+        {"loc": ["body", field], "msg": f"{label} is required.", "type": "value_error"}
+        for field, label in TITLE_SUBMISSION_FIELDS.items()
+        if not (values.get(field) or "").strip()
+    ]
+    quota = values.get("quota")
+    if not isinstance(quota, int) or not 1 <= quota <= 6:
+        errors.append({"loc": ["body", "quota"], "msg": "Please select a student quota from 1 to 6.", "type": "value_error"})
+    if errors:
+        raise HTTPException(status_code=422, detail=errors)
 
 
 def require_lecturer(user: User):
@@ -155,6 +180,7 @@ def create_fyp_title(
 ):
     require_lecturer(current_user)
     if payload.submit:
+        validate_title_submission(payload.model_dump())
         enforce_activity(db, "lecturer_title_submission", current_user.id)
     lock_topic_registry(db)
 
@@ -192,6 +218,8 @@ def get_my_lecturer_titles(
     db: Session = Depends(get_db),
 ):
     require_lecturer(current_user)
+    finalize_expired_applications(db)
+    db.commit()
 
     titles = (
         db.query(FypTitle)
@@ -201,12 +229,18 @@ def get_my_lecturer_titles(
     )
 
     applicant_counts, student_names = get_ranked_title_directory_metadata(titles, db)
+    pending_counts = dict(db.query(StudentFypRanking.fyp_title_id, func.count(StudentFypRanking.id)).filter(
+        StudentFypRanking.fyp_title_id.in_([title.id for title in titles]),
+        StudentFypRanking.review_status == "Pending",
+        ~StudentFypRanking.student_id.in_(db.query(StudentProjectAllocation.student_user_id).filter_by(is_active=True)),
+    ).group_by(StudentFypRanking.fyp_title_id).all())
 
     responses = []
     for title in titles:
         response = build_fyp_title_response(title, db)
         assigned_names = student_names.get(title.id, [])
         response["applicant_count"] = applicant_counts.get(title.id, 0)
+        response["pending_applicant_count"] = pending_counts.get(title.id, 0)
         response["student_names"] = assigned_names
         response["allocated_count"] = len(assigned_names)
         responses.append(response)
@@ -246,6 +280,11 @@ def update_my_lecturer_title(
     update_data = payload.model_dump(exclude_unset=True)
 
     submit = update_data.pop("submit", False)
+
+    if submit:
+        # A partial update must also validate the fields already saved in the draft.
+        values = {field: getattr(fyp_title, field) for field in (*TITLE_SUBMISSION_FIELDS, "quota")}
+        validate_title_submission({**values, **update_data})
 
     for field, value in update_data.items():
         setattr(fyp_title, field, value)
@@ -379,6 +418,36 @@ def reject_fyp_title(
     return to_title_out(fyp_title)
 
 
+@router.get("/student/titles/{title_id}", response_model=FypTitleOut)
+def get_student_title_details(
+    title_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_student(current_user)
+    title = db.get(FypTitle, title_id)
+    assigned = db.query(StudentProjectAllocation.id).filter_by(
+        student_user_id=current_user.id, fyp_title_id=title_id, is_active=True,
+    ).first()
+    if not title or (title.status != FypTitleStatus.approved and not assigned):
+        raise HTTPException(status_code=404, detail="FYP title details were not found.")
+
+    students = db.query(User, StudentProfile).join(
+        StudentProjectAllocation, StudentProjectAllocation.student_user_id == User.id,
+    ).outerjoin(StudentProfile, StudentProfile.user_id == User.id).filter(
+        StudentProjectAllocation.fyp_title_id == title_id,
+        StudentProjectAllocation.is_active.is_(True),
+    ).order_by(StudentProjectAllocation.id).all()
+    response = build_fyp_title_response(title, db)
+    response["student_names"] = [
+        (profile.full_name if profile else None)
+        or f"{student.first_name or ''} {student.last_name or ''}".strip() or "Student"
+        for student, profile in students
+    ]
+    response["allocated_count"] = len(response["student_names"])
+    return response
+
+
 @router.get("/student/approved", response_model=list[FypTitleOut])
 def get_approved_titles_for_students(
     current_user: User = Depends(get_current_user),
@@ -414,5 +483,6 @@ def get_approved_titles_for_students(
     for title in titles:
         response = build_fyp_title_response(title, db)
         response["student_names"] = student_names.get(title.id, [])
+        response["allocated_count"] = len(response["student_names"])
         responses.append(response)
     return responses

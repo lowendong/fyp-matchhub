@@ -6,14 +6,14 @@ const fs = require('node:fs');
 
 const port = Number(process.env.DASHBOARD_CHECK_PORT || 5182);
 const base = `http://127.0.0.1:${port}`;
-const output = 'output/lecturer-dashboard';
+const output = process.env.DASHBOARD_CHECK_OUTPUT || 'output/lecturer-dashboard';
 const titles = [
   { id: 101, title: 'Accessible Campus Navigation Platform', status: 'approved', allocated_count: 1, student_names: ['Sara Lim'] },
   { id: 102, title: 'Research Dataset Discovery Portal', status: 'approved', allocated_count: 0, student_names: [] },
   { id: 103, title: 'Energy Usage Analytics for University Buildings', status: 'pending', allocated_count: 0, student_names: [] },
   { id: 104, title: 'Community Equipment Lending System', status: 'draft', allocated_count: 0, student_names: [] },
 ].map((item, index) => ({
-  ...item, lecturer_user_id: 7, quota: 1, similarity_score: 0, duplicate_risk: 'Low',
+  ...item, lecturer_user_id: 7, quota: 1, similarity_score: 0, duplicate_risk: 'Low', pending_applicant_count: 0,
   description: 'A focused academic project with an evaluated prototype.',
   required_skills: 'React, Python', preferred_skills: '', tools: 'React, FastAPI',
   created_at: `2026-09-${14 - index}T09:00:00`, updated_at: `2026-09-${14 - index}T09:00:00`,
@@ -25,6 +25,14 @@ const proposals = [
   { id: 204, title: 'Archived Student Proposal', student_name: 'Daniel Lee', status: 'Rejected' },
 ].map((item, index) => ({
   ...item, student_id: 20 + index, lecturer_user_id: 7,
+  application_round: 1,
+  review_policy: {
+    activity_id: 'lecturer_proposal_review', application_round: 1,
+    status: ['Approved', 'Rejected'].includes(item.status) ? 'Completed' : 'Open',
+    can_submit: !['Approved', 'Rejected'].includes(item.status),
+    opens_at: '2020-01-01T00:00:00Z', closes_at: '2099-01-01T00:00:00Z',
+    reason: 'Lecturer decisions are open.',
+  },
   submitted_at: `2026-09-${14 - index}T10:00:00`, originality_status: 'pending',
   description: 'A student-proposed academic project.', outcome: 'An evaluated prototype.',
 }));

@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models.application import StudentFypRanking, StudentOwnProposal
+from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES, StudentFypRanking, StudentOwnProposal
 from app.models.fyp_title import FypTitle
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
@@ -28,7 +28,13 @@ from app.schemas.application import (
 )
 from app.services.allocation_engine import generate_allocation
 from app.services.profile_completion import missing_submission_profile_fields
-from app.services.deadline_policy import enforce_activity, lock_policy_registry, lock_rankings_after_decision, user_scope
+from app.services.application_messages import decision_message
+from app.services.deadline_policy import (
+    ASSIGNED_ELSEWHERE_REASON, activity_state, confirmed_application_for_allocation,
+    current_application_round, enforce_activity, enforce_review_activity,
+    finalize_expired_applications, has_assigned_title, lock_policy_registry,
+    lock_rankings_after_decision, user_scope,
+)
 from app.services.panel_allocation_engine import (
     PanelAllocationError,
     create_own_proposal_project_allocation,
@@ -41,6 +47,64 @@ OWN_PROPOSAL_LECTURER_LIMIT = 5
 DEFAULT_PROPOSAL_QUOTA = 2
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
+
+
+def refresh_application_deadlines(db):
+    """Persist cutoff decisions even when a subsequent write is refused."""
+    finalize_expired_applications(db)
+    db.commit()
+
+
+def application_round_for(db, student_id, requested=None, *, submitting=False):
+    current = current_application_round(db, student_id)
+    if requested is not None and requested not in (1, 2):
+        raise HTTPException(422, "Application round must be 1 or 2.")
+    if submitting and requested is not None and requested != current:
+        raise HTTPException(409, "The application round has changed. Refresh this page before submitting.")
+    return current if requested is None else requested
+
+
+def review_policy_for(db, item, activity):
+    policy = activity_state(db, activity, item.student_id, application_round=item.application_round)
+    status = item.review_status if isinstance(item, StudentFypRanking) else item.status
+    if status == "Withdrawn":
+        policy.update(can_submit=False, status="Withdrawn", reason="This application was withdrawn by the student.")
+    elif status in {"Approved", "Rejected"}:
+        policy.update(can_submit=False, status="Completed", reason="This application already has a final decision.")
+    elif has_assigned_title(db, item.student_id):
+        policy.update(can_submit=False, status="Closed", reason="This student already has an approved FYP title.")
+    return policy
+
+
+def own_proposal_review_eligibility(db, proposal):
+    if proposal.status == "Withdrawn":
+        reason = "This application was withdrawn by the student."
+    elif proposal.status not in PENDING_OWN_PROPOSAL_STATUSES:
+        reason = "This application already has a final decision."
+    elif db is not None and has_assigned_title(db, proposal.student_id):
+        reason = "This student already has an approved FYP title."
+    else:
+        reason = None
+    return {"can_review": reason is None, "review_block_reason": reason}
+
+
+def close_other_applications(db, student_id, *, approved_ranking_id=None, approved_proposal_id=None):
+    """One confirmed title closes all other pending choices in the same transaction."""
+    now = datetime.utcnow()
+    reason = ASSIGNED_ELSEWHERE_REASON
+    for ranking in db.query(StudentFypRanking).filter_by(student_id=student_id, review_status="Pending").all():
+        if ranking.id != approved_ranking_id:
+            ranking.review_status = "Rejected"
+            ranking.reviewed_at = now
+            ranking.decision_reason = reason
+    for proposal in db.query(StudentOwnProposal).filter(
+        StudentOwnProposal.student_id == student_id,
+        StudentOwnProposal.status.in_(("Submitted", "Pending", "Under Review", "Revision Requested")),
+    ).all():
+        if proposal.id != approved_proposal_id:
+            proposal.status = "Rejected"
+            proposal.reviewed_at = now
+            proposal.decision_reason = reason
 
 
 def get_role_value(user: User) -> str:
@@ -158,6 +222,7 @@ def build_own_proposal_response(
     student_profile: StudentProfile | None = None,
     lecturer_profile: LecturerProfile | None = None,
     student_documents: list[StudentDocument] | None = None,
+    db: Session | None = None,
 ):
     student = student or proposal.student
     lecturer = lecturer or proposal.lecturer
@@ -194,6 +259,9 @@ def build_own_proposal_response(
         "reviewed_at": proposal.reviewed_at,
         "coordinator_response": None,
         "originality_status": "approved" if proposal.status == "Approved" else "pending",
+        "application_round": proposal.application_round,
+        "decision_reason": decision_message(proposal.decision_reason),
+        **own_proposal_review_eligibility(db, proposal),
     }
 
 
@@ -209,6 +277,7 @@ def build_lecturer_submission_summary(
         "title": proposal.title,
         "submitted_at": proposal.submitted_at,
         "status": proposal.status,
+        "application_round": proposal.application_round,
     }
 
 
@@ -223,7 +292,7 @@ def get_lecturer_or_404(db: Session, lecturer_user_id: int) -> User:
         raise HTTPException(status_code=404, detail="Lecturer not found.")
 
     return lecturer
-def build_ranking_response(ranking: StudentFypRanking):
+def build_ranking_response(ranking: StudentFypRanking, db: Session | None = None):
     title = ranking.fyp_title
 
     lecturer_name = None
@@ -239,6 +308,11 @@ def build_ranking_response(ranking: StudentFypRanking):
         "project_title": title.title if title else "",
         "supervisor_name": lecturer_name,
         "submitted_at": ranking.submitted_at,
+        "application_round": ranking.application_round,
+        "review_status": ranking.review_status,
+        "reviewed_at": ranking.reviewed_at,
+        "decision_reason": decision_message(ranking.decision_reason),
+        "review_policy": review_policy_for(db, ranking, "lecturer_ranking_review") if db is not None else None,
     }
 
 
@@ -246,17 +320,74 @@ def build_ranking_response(ranking: StudentFypRanking):
 def get_my_rankings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
 ):
     ensure_student(current_user)
+    refresh_application_deadlines(db)
+    selected_round = application_round_for(db, current_user.id, application_round)
 
     rankings = (
         db.query(StudentFypRanking)
-        .filter(StudentFypRanking.student_id == current_user.id)
+        .filter(StudentFypRanking.student_id == current_user.id, StudentFypRanking.application_round == selected_round)
         .order_by(StudentFypRanking.rank_position.asc())
         .all()
     )
 
-    return [build_ranking_response(ranking) for ranking in rankings]
+    return [build_ranking_response(ranking, db) for ranking in rankings]
+
+
+@router.get("/student/application-state")
+def get_my_application_state(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_student(current_user)
+    refresh_application_deadlines(db)
+    selected_round = current_application_round(db, current_user.id)
+    rankings = db.query(StudentFypRanking).filter_by(student_id=current_user.id).order_by(
+        StudentFypRanking.application_round, StudentFypRanking.rank_position,
+    ).all()
+    proposals = db.query(StudentOwnProposal).filter_by(student_id=current_user.id).order_by(
+        StudentOwnProposal.application_round, StudentOwnProposal.submitted_at,
+    ).all()
+    ranking_policy = activity_state(db, "student_ranking", current_user.id, application_round=selected_round)
+    proposal_policy = activity_state(db, "student_own_title_submission", current_user.id)
+    selected_pathway = "pathway1" if any(r.review_status in {"Pending", "Approved"} for r in rankings) else (
+        "pathway2" if any(p.status not in INACTIVE_OWN_PROPOSAL_STATUSES for p in proposals) else None
+    )
+    has_title = has_assigned_title(db, current_user.id)
+    can_apply = not has_title and (
+        ranking_policy["can_submit"] if selected_pathway == "pathway1" else
+        proposal_policy["can_submit"] if selected_pathway == "pathway2" else
+        ranking_policy["can_submit"] or proposal_policy["can_submit"]
+    )
+    reason = "Your FYP title is confirmed; further applications are closed." if has_title else (
+        "Applications are open. Choose an available pathway." if can_apply else
+        ranking_policy["reason"] if selected_pathway != "pathway2" else proposal_policy["reason"]
+    )
+    allocation = db.query(StudentProjectAllocation).filter_by(student_user_id=current_user.id, is_active=True).first()
+    confirmed_project = None
+    if allocation:
+        supervisor = db.get(User, allocation.supervisor_user_id)
+        supervisor_profile = db.query(LecturerProfile).filter_by(user_id=allocation.supervisor_user_id).first()
+        confirmed_project = {
+            "title": allocation.project_title,
+            "supervisor_name": get_user_display_name(supervisor, supervisor_profile),
+            "fyp_title_id": allocation.fyp_title_id,
+            "own_proposal_id": allocation.own_proposal_id,
+        }
+    return {
+        "application_round": selected_round, "has_title": has_title, "can_apply": can_apply,
+        "confirmed_project": confirmed_project,
+        "reason": reason, "selected_pathway": selected_pathway,
+        "ranking_policy": ranking_policy, "proposal_policy": proposal_policy,
+        "own_proposals": [build_own_proposal_response(p, db=db) for p in proposals],
+        "rounds": [{
+            "application_round": number,
+            "rankings": [build_ranking_response(r, db) for r in rankings if r.application_round == number],
+            "proposals": [build_own_proposal_response(p, db=db) for p in proposals if p.application_round == number],
+        } for number in (1, 2)],
+    }
 
 
 @router.post("/student/rankings", response_model=RankingSubmitResponse)
@@ -266,11 +397,13 @@ def submit_my_rankings(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
-    enforce_activity(db, "student_ranking", current_user.id)
+    refresh_application_deadlines(db)
+    application_round = application_round_for(db, current_user.id, payload.application_round, submitting=True)
+    enforce_activity(db, "student_ranking", current_user.id, application_round=application_round)
 
     existing_own_proposal_count = (
         db.query(StudentOwnProposal)
-        .filter(StudentOwnProposal.student_id == current_user.id)
+        .filter(StudentOwnProposal.student_id == current_user.id, StudentOwnProposal.status.notin_(INACTIVE_OWN_PROPOSAL_STATUSES))
         .count()
     )
     if existing_own_proposal_count > 0:
@@ -308,6 +441,11 @@ def submit_my_rankings(
             detail="All selected FYP titles must be approved titles.",
         )
 
+    for title in approved_titles:
+        allocated_count = db.query(StudentProjectAllocation).filter_by(fyp_title_id=title.id, is_active=True).count()
+        if allocated_count >= max(1, min(6, int(title.quota or 1))):
+            raise HTTPException(409, f"{title.title} has no remaining places. Select another available title.")
+
     student_profile = (
         db.query(StudentProfile)
         .filter(StudentProfile.user_id == current_user.id)
@@ -331,7 +469,8 @@ def submit_my_rankings(
 
     # Remove old ranking first.
     db.query(StudentFypRanking).filter(
-        StudentFypRanking.student_id == current_user.id
+        StudentFypRanking.student_id == current_user.id,
+        StudentFypRanking.application_round == application_round,
     ).delete()
 
     submitted_at = datetime.utcnow()
@@ -343,6 +482,7 @@ def submit_my_rankings(
             student_id=current_user.id,
             fyp_title_id=title_id,
             rank_position=index,
+            application_round=application_round,
             submitted_at=submitted_at,
         )
 
@@ -356,7 +496,7 @@ def submit_my_rankings(
 
     return {
         "message": "FYP title ranking submitted successfully.",
-        "rankings": [build_ranking_response(ranking) for ranking in new_rankings],
+        "rankings": [build_ranking_response(ranking, db) for ranking in new_rankings],
     }
 
 
@@ -364,13 +504,16 @@ def submit_my_rankings(
 def delete_my_rankings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
 ):
     ensure_student(current_user)
-    enforce_activity(db, "student_ranking", current_user.id)
+    refresh_application_deadlines(db)
+    application_round = application_round_for(db, current_user.id, application_round, submitting=True)
+    enforce_activity(db, "student_ranking", current_user.id, application_round=application_round)
 
     deleted_count = (
         db.query(StudentFypRanking)
-        .filter(StudentFypRanking.student_id == current_user.id)
+        .filter(StudentFypRanking.student_id == current_user.id, StudentFypRanking.application_round == application_round)
         .delete()
     )
 
@@ -390,7 +533,7 @@ def get_proposal_lecturers(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
-
+    refresh_application_deadlines(db)
     lecturers = (
         db.query(User)
         .filter(User.role == UserRole.lecturer)
@@ -419,9 +562,12 @@ def get_proposal_lecturers(
     own_proposals_by_lecturer: dict[int, StudentOwnProposal] = {}
 
     for proposal in proposals:
-        proposals_by_lecturer.setdefault(proposal.lecturer_user_id, []).append(proposal)
+        if proposal.status != "Withdrawn":
+            proposals_by_lecturer.setdefault(proposal.lecturer_user_id, []).append(proposal)
         if proposal.student_id == current_user.id:
-            own_proposals_by_lecturer[proposal.lecturer_user_id] = proposal
+            previous = own_proposals_by_lecturer.get(proposal.lecturer_user_id)
+            if previous is None or (previous.status in INACTIVE_OWN_PROPOSAL_STATUSES and proposal.status not in INACTIVE_OWN_PROPOSAL_STATUSES):
+                own_proposals_by_lecturer[proposal.lecturer_user_id] = proposal
 
     response = []
 
@@ -464,6 +610,7 @@ def get_proposal_lecturers(
                 lecturer,
                 student_profiles.get(current_user.id),
                 profile,
+                db=db,
             ) if own_proposal else None,
         })
 
@@ -476,6 +623,7 @@ def get_approved_own_proposals(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
+    refresh_application_deadlines(db)
     rows = (
         db.query(StudentOwnProposal, User)
         .join(User, User.id == StudentOwnProposal.lecturer_user_id)
@@ -522,9 +670,10 @@ def get_approved_own_proposals(
 def get_my_own_proposals(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
 ):
     ensure_student(current_user)
-
+    refresh_application_deadlines(db)
     proposals = (
         db.query(StudentOwnProposal)
         .filter(StudentOwnProposal.student_id == current_user.id)
@@ -550,6 +699,7 @@ def get_my_own_proposals(
             lecturers.get(proposal.lecturer_user_id),
             student_profile,
             lecturer_profiles.get(proposal.lecturer_user_id),
+            db=db,
         )
         for proposal in proposals
     ]
@@ -562,12 +712,16 @@ def submit_my_own_proposal(
     current_user: User = Depends(get_current_user),
 ):
     ensure_student(current_user)
-    enforce_activity(db, "student_own_title_submission", current_user.id)
+    refresh_application_deadlines(db)
+    if payload.application_round not in (None, 1):
+        raise HTTPException(status_code=409, detail="Pathway 2 has a single application window. Refresh the application page.")
+    application_round = 1
+    enforce_activity(db, "student_own_title_submission", current_user.id, application_round=application_round)
     lock_topic_registry(db)
 
     existing_ranking_count = (
         db.query(StudentFypRanking)
-        .filter(StudentFypRanking.student_id == current_user.id)
+        .filter(StudentFypRanking.student_id == current_user.id, StudentFypRanking.review_status == "Pending")
         .count()
     )
     if existing_ranking_count > 0:
@@ -603,35 +757,37 @@ def submit_my_own_proposal(
             StudentOwnProposal.student_id == current_user.id,
             StudentOwnProposal.lecturer_user_id == payload.lecturer_user_id,
         )
-        .first()
+        .order_by(StudentOwnProposal.status.in_(INACTIVE_OWN_PROPOSAL_STATUSES).asc(), StudentOwnProposal.submitted_at.desc(), StudentOwnProposal.id.desc())
+        .populate_existing().first()
     )
 
-    if existing_proposal and existing_proposal.status not in {"Revision Requested", "Rejected"}:
+    if existing_proposal and existing_proposal.status not in {"Revision Requested", *INACTIVE_OWN_PROPOSAL_STATUSES}:
         raise HTTPException(
             status_code=400,
             detail="You already submitted one own FYP title to this lecturer. Please choose a different lecturer.",
         )
 
     active_submission_count = (
-        db.query(StudentOwnProposal)
+        db.query(StudentOwnProposal.lecturer_user_id)
         .filter(
             StudentOwnProposal.student_id == current_user.id,
-            StudentOwnProposal.status != "Rejected",
+            StudentOwnProposal.status.notin_(INACTIVE_OWN_PROPOSAL_STATUSES),
         )
-        .count()
+        .distinct().count()
     )
 
-    uses_new_slot = not existing_proposal or existing_proposal.status == "Rejected"
+    uses_new_slot = not existing_proposal or existing_proposal.status in INACTIVE_OWN_PROPOSAL_STATUSES
     if uses_new_slot and active_submission_count >= OWN_PROPOSAL_LECTURER_LIMIT:
         raise HTTPException(
             status_code=400,
-            detail="You can have at most 5 active own FYP proposals. A rejected proposal frees a submission slot.",
+            detail="You can have at most 5 active own FYP proposals. A rejected or withdrawn proposal frees a submission slot.",
         )
 
     if not existing_proposal:
         existing_proposal = StudentOwnProposal(
             student_id=current_user.id,
             lecturer_user_id=payload.lecturer_user_id,
+            application_round=application_round,
         )
         db.add(existing_proposal)
 
@@ -645,6 +801,7 @@ def submit_my_own_proposal(
     existing_proposal.lecturer_response = None
     existing_proposal.submitted_at = datetime.utcnow()
     existing_proposal.reviewed_at = None
+    existing_proposal.decision_reason = None
     record_proposal_version(db, "student", existing_proposal)
 
     db.commit()
@@ -656,7 +813,36 @@ def submit_my_own_proposal(
         lecturer,
         student_profile,
         lecturer_profile,
+        db=db,
     )
+
+
+@router.post("/student/own-proposals/{proposal_id}/withdraw", response_model=OwnProposalResponse)
+def withdraw_my_own_proposal(
+    proposal_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_student(current_user)
+    refresh_application_deadlines(db)
+    lock_policy_registry(db)
+    lock_topic_registry(db)
+    proposal = db.query(StudentOwnProposal).filter(
+        StudentOwnProposal.id == proposal_id,
+        StudentOwnProposal.student_id == current_user.id,
+    ).populate_existing().with_for_update().first()
+    if not proposal:
+        raise HTTPException(404, "Own proposal submission not found.")
+    if proposal.status not in PENDING_OWN_PROPOSAL_STATUSES:
+        raise HTTPException(409, "Only a pending proposal can be withdrawn. Refresh the application page.")
+    enforce_activity(db, "student_own_title_submission", current_user.id, application_round=1)
+    proposal.status = "Withdrawn"
+    proposal.lecturer_response = None
+    proposal.reviewed_at = None
+    proposal.decision_reason = "Proposal withdrawn. Resubmit while applications are open."
+    db.commit()
+    db.refresh(proposal)
+    return build_own_proposal_response(proposal, db=db)
 
 
 @router.get("/lecturer/own-proposals", response_model=list[OwnProposalResponse])
@@ -665,10 +851,11 @@ def get_lecturer_own_proposals(
     current_user: User = Depends(get_current_user),
 ):
     ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
 
     proposals = (
         db.query(StudentOwnProposal)
-        .filter(StudentOwnProposal.lecturer_user_id == current_user.id)
+        .filter(StudentOwnProposal.lecturer_user_id == current_user.id, StudentOwnProposal.status != "Withdrawn")
         .order_by(StudentOwnProposal.submitted_at.desc())
         .all()
     )
@@ -705,7 +892,7 @@ def get_lecturer_own_proposals(
     for proposal in proposals:
         item = build_own_proposal_response(proposal, students.get(proposal.student_id), current_user,
                                            student_profiles.get(proposal.student_id), lecturer_profile,
-                                           documents_by_student.get(proposal.student_id))
+                                           documents_by_student.get(proposal.student_id), db=db)
         review = by_key.get(f"student:{proposal.id}")
         item["similarity_review"] = {"screening_available": snapshot["screening_available"],
                                      "screening_error": snapshot["screening_error"], "threshold": snapshot["threshold"],
@@ -775,6 +962,8 @@ def review_own_proposal(
     current_user: User = Depends(get_current_user),
 ):
     ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
+    lock_policy_registry(db)
     lock_topic_registry(db)
 
     status_value = payload.status.strip()
@@ -787,11 +976,17 @@ def review_own_proposal(
             StudentOwnProposal.id == proposal_id,
             StudentOwnProposal.lecturer_user_id == current_user.id,
         )
+        .populate_existing()
         .first()
     )
 
     if not proposal:
         raise HTTPException(status_code=404, detail="Own proposal submission not found.")
+
+    if proposal.status == "Withdrawn":
+        raise HTTPException(409, "This proposal was withdrawn by the student and cannot be reviewed.")
+    if proposal.status in {"Approved", "Rejected"}:
+        raise HTTPException(409, "This proposal already has a final decision and cannot be changed.")
 
     confirmed_allocation = (
         db.query(StudentProjectAllocation)
@@ -808,6 +1003,8 @@ def review_own_proposal(
         )
 
     if status_value == "Approved" and not confirmed_allocation:
+        if has_assigned_title(db, proposal.student_id):
+            raise HTTPException(409, "This student already has an approved FYP title.")
         try:
             assert_review_current(db, f"student:{proposal.id}", payload.content_hash, payload.review_token, "student", current_user.id)
         except TopicReviewError as exc:
@@ -816,6 +1013,9 @@ def review_own_proposal(
     proposal.status = status_value
     proposal.lecturer_response = (payload.lecturer_response or "").strip() or None
     proposal.reviewed_at = datetime.utcnow()
+    proposal.decision_reason = proposal.lecturer_response or (
+        f"{status_value} by supervisor." if status_value in {"Approved", "Rejected"} else None
+    )
 
     try:
         if status_value == "Approved":
@@ -833,11 +1033,12 @@ def review_own_proposal(
                     "This student already has another approved own-title proposal."
                 )
             create_own_proposal_project_allocation(db, proposal)
+            close_other_applications(db, proposal.student_id, approved_proposal_id=proposal.id)
         if not confirmed_allocation:
             db.add(TopicClearance(topic_key=f"student:{proposal.id}",
                                   content_hash=content_hash(proposal_text(proposal.title, proposal.description, proposal.expected_outcome)),
                                   decision="approved" if status_value == "Approved" else "rejected" if status_value == "Rejected" else "revision",
-                                  reason=proposal.lecturer_response or f"{status_value} by supervising lecturer.", reviewer_user_id=current_user.id))
+                                  reason=proposal.lecturer_response or f"{status_value} by supervisor.", reviewer_user_id=current_user.id))
         db.commit()
     except PanelAllocationError as exc:
         db.rollback()
@@ -862,6 +1063,7 @@ def review_own_proposal(
         current_user,
         student_profile,
         lecturer_profile,
+        db=db,
     )
 @router.get("/lecturer/titles/{title_id}/applicants")
 def get_lecturer_title_applicants(
@@ -871,6 +1073,7 @@ def get_lecturer_title_applicants(
 ):
     if get_role_value(current_user) != "lecturer":
         raise HTTPException(status_code=403, detail="Only lecturer can view applicants.")
+    refresh_application_deadlines(db)
 
     title_check = db.get(FypTitle, title_id)
 
@@ -923,7 +1126,7 @@ def get_lecturer_title_applicants(
     }
 
     for item in allocation_result.get("candidate_scores", []):
-        key = (item["student_id"], item["fyp_title_id"])
+        key = (item["student_id"], item["fyp_title_id"], item.get("application_round", 1))
 
         allocation_score_map[key] = item["allocation_score"]
         suitability_score_map[key] = item["suitability_score"]
@@ -939,6 +1142,9 @@ def get_lecturer_title_applicants(
             "submitted_at": ranking.submitted_at,
             "review_status": ranking.review_status,
             "reviewed_at": ranking.reviewed_at,
+            "application_round": ranking.application_round,
+            "decision_reason": decision_message(ranking.decision_reason),
+            "review_policy": review_policy_for(db, ranking, "lecturer_ranking_review"),
             "student_id": student.id,
             "student_name": (profile.full_name if profile else None)
                 or f"{student.first_name} {student.last_name}".strip(),
@@ -954,6 +1160,7 @@ def get_lecturer_title_applicants(
         key = (
             applicant_dict["student_id"],
             applicant_dict["fyp_title_id"],
+            applicant_dict["application_round"],
         )
 
         applicant_dict["allocation_score"] = allocation_score_map.get(key, 0)
@@ -1006,9 +1213,20 @@ def get_lecturer_title_applicants(
             [],
         )
         allocation = allocations_by_student.get(student.id)
-        applicant_dict["is_allocated"] = bool(allocation and allocation.fyp_title_id == title_id)
+        applicant_dict["is_allocated"] = bool(
+            allocation and allocation.fyp_title_id == title_id and ranking.review_status != "Rejected"
+        )
         applicant_dict["is_allocated_elsewhere"] = bool(allocation and allocation.fyp_title_id != title_id)
         applicant_dict["allocated_supervisor_id"] = allocation.supervisor_user_id if allocation else None
+        applicant_dict["project_allocation_id"] = allocation.id if allocation else None
+        winner = confirmed_application_for_allocation(
+            allocation,
+            [item for item, user, _ in applicants if user.id == student.id],
+            [],
+        ) if allocation and allocation.source_type == "ranked_title" else None
+        applicant_dict["unassign_policy"] = activity_state(
+            db, "lecturer_ranking_review", student.id, application_round=ranking.application_round,
+        ) if applicant_dict["is_allocated"] and winner and winner.id == ranking.id else None
 
         final_applicants.append(applicant_dict)
 
@@ -1021,9 +1239,12 @@ def approve_ranked_title_student(
     student_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
 ):
     ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
     lock_policy_registry(db)
+    application_round = application_round_for(db, student_id, application_round)
 
     title = (
         db.query(FypTitle)
@@ -1052,6 +1273,7 @@ def approve_ranked_title_student(
         .filter(
             StudentFypRanking.student_id == student_id,
             StudentFypRanking.fyp_title_id == title_id,
+            StudentFypRanking.application_round == application_round,
         )
         .first()
     )
@@ -1061,16 +1283,27 @@ def approve_ranked_title_student(
             detail="This student did not rank the selected FYP title.",
         )
 
+    enforce_review_activity(db, "lecturer_ranking_review", student_id, application_round)
+    if ranking.review_status == "Rejected":
+        raise HTTPException(409, "This application has already been rejected.")
+    if ranking.review_status == "Approved":
+        raise HTTPException(409, "This application has already been approved.")
+    if has_assigned_title(db, student_id):
+        raise HTTPException(409, "This student already has an approved FYP title.")
+
     try:
         allocation = create_ranked_project_allocation(
             db,
             student=student,
             fyp_title=title,
             rank_position=ranking.rank_position,
+            application_round=application_round,
         )
-        lock_rankings_after_decision(db, user_scope(db, student.id))
+        lock_rankings_after_decision(db, user_scope(db, student.id), application_round=application_round)
         ranking.review_status = "Approved"
         ranking.reviewed_at = datetime.utcnow()
+        ranking.decision_reason = "Approved by supervisor."
+        close_other_applications(db, student.id, approved_ranking_id=ranking.id)
         db.commit()
         db.refresh(allocation)
     except PanelAllocationError as exc:
@@ -1085,7 +1318,64 @@ def approve_ranked_title_student(
         "selected_rank": allocation.selected_rank,
         "project_title": allocation.project_title,
         "source_type": allocation.source_type,
+        "application_round": application_round,
     }
+
+
+@router.delete("/lecturer/titles/{title_id}/allocations/{student_id}")
+def remove_ranked_title_student(
+    title_id: int,
+    student_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
+    allocation_id: int | None = None,
+):
+    ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
+    lock_policy_registry(db)
+    lock_topic_registry(db)
+    application_round = application_round_for(db, student_id, application_round)
+    title = db.query(FypTitle).populate_existing().filter_by(
+        id=title_id, lecturer_user_id=current_user.id,
+    ).first()
+    if not title:
+        raise HTTPException(404, "FYP title not found.")
+    allocation = db.query(StudentProjectAllocation).populate_existing().filter_by(
+        student_user_id=student_id, fyp_title_id=title_id,
+        supervisor_user_id=current_user.id, source_type="ranked_title", is_active=True,
+    ).first()
+    if not allocation:
+        raise HTTPException(404, "This student is no longer assigned to this title.")
+    if allocation_id is not None and allocation.id != allocation_id:
+        raise HTTPException(409, "The assignment has changed. Refresh the applicant list.")
+    rankings = db.query(StudentFypRanking).populate_existing().filter_by(student_id=student_id).all()
+    ranking = confirmed_application_for_allocation(allocation, rankings, [])
+    if not ranking or ranking.application_round != application_round or ranking.review_status != "Approved":
+        raise HTTPException(409, "The assignment has changed. Refresh the applicant list.")
+    enforce_review_activity(db, "lecturer_ranking_review", student_id, application_round)
+
+    allocation.is_active = False
+    ranking.review_status = "Pending"
+    # Retain the fact that review started, so removal does not reopen ranking edits.
+    ranking.reviewed_at = datetime.utcnow()
+    ranking.decision_reason = "Approval removed by supervisor."
+    db.flush()
+    for choice in rankings:
+        if (choice.application_round == application_round and choice.review_status == "Rejected"
+                and decision_message(choice.decision_reason) == ASSIGNED_ELSEWHERE_REASON
+                and activity_state(db, "lecturer_ranking_review", student_id,
+                                   application_round=choice.application_round)["can_submit"]):
+            choice.review_status = "Pending"
+            choice.reviewed_at = None
+            choice.decision_reason = None
+    title.allocated_count = db.query(StudentProjectAllocation).filter_by(
+        fyp_title_id=title_id, is_active=True,
+    ).count()
+    lock_rankings_after_decision(db, user_scope(db, student_id), application_round=application_round)
+    db.commit()
+    return {"message": "Student removed from this title.", "student_id": student_id,
+            "fyp_title_id": title_id, "application_round": application_round, "review_status": "Pending"}
 
 
 @router.post("/lecturer/titles/{title_id}/applicants/{student_id}/reject")
@@ -1094,9 +1384,12 @@ def reject_ranked_title_student(
     student_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    application_round: int | None = None,
 ):
     ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
     lock_policy_registry(db)
+    application_round = application_round_for(db, student_id, application_round)
     title = db.query(FypTitle).filter(
         FypTitle.id == title_id,
         FypTitle.lecturer_user_id == current_user.id,
@@ -1111,10 +1404,14 @@ def reject_ranked_title_student(
     ranking = db.query(StudentFypRanking).populate_existing().filter(
         StudentFypRanking.student_id == student_id,
         StudentFypRanking.fyp_title_id == title_id,
+        StudentFypRanking.application_round == application_round,
     ).first()
     if not ranking:
         db.rollback()
         raise HTTPException(status_code=404, detail="This student did not rank the selected FYP title.")
+    enforce_review_activity(db, "lecturer_ranking_review", student_id, application_round)
+    if ranking.review_status == "Approved":
+        raise HTTPException(409, "This application has already been approved and cannot be rejected.")
     allocation = db.query(StudentProjectAllocation).filter(
         StudentProjectAllocation.student_user_id == student_id,
         StudentProjectAllocation.is_active.is_(True),
@@ -1126,7 +1423,8 @@ def reject_ranked_title_student(
     if ranking.review_status != "Rejected":
         ranking.review_status = "Rejected"
         ranking.reviewed_at = datetime.utcnow()
-    lock_rankings_after_decision(db, user_scope(db, student_id))
+        ranking.decision_reason = "Rejected by supervisor."
+    lock_rankings_after_decision(db, user_scope(db, student_id), application_round=application_round)
     db.commit()
     return {"message": "Student application rejected.", "student_id": student_id, "review_status": "Rejected"}
 

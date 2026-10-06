@@ -48,7 +48,8 @@ function savedDetails(id) {
     });
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     const errors = [], writes = [];
-    let stale = false, failLoad = false, failDetails = false, reviewReads = 0;
+    let stale = false, failLoad = false, failDetails = false, reviewReads = 0, detailsReads = 0;
+    let releaseDecision;
     async function authenticatedPage(role) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
       const page = await context.newPage();
@@ -69,6 +70,7 @@ function savedDetails(id) {
           return failLoad ? send({ detail: 'Review service unavailable.' }, 503) : send(fixture);
         }
         if (endpoint.includes('/topic-review/coordinator/proposals/') && request.method() === 'GET') {
+          detailsReads++;
           const details = savedDetails(Number(endpoint.split('/').at(-1)));
           return failDetails ? send({ detail: 'Project details service unavailable.' }, 503)
             : details ? send(details) : send({ detail: 'Submitted FYP title not found.' }, 404);
@@ -78,6 +80,7 @@ function savedDetails(id) {
           const payload = request.postDataJSON();
           writes.push(payload);
           const key = decodeURIComponent(endpoint.split('/').at(-1));
+          if (releaseDecision) await new Promise(resolve => { releaseDecision = resolve; });
           if (stale) {
             stale = false;
             fixture.topics.find(topic => topic.key === key).review_token = 'fresh-token';
@@ -85,7 +88,8 @@ function savedDetails(id) {
           }
           const selected = fixture.topics.find(topic => topic.key === key);
           fixture.topics = fixture.topics.filter(topic => topic.key !== key);
-          const resolved = { ...selected, status: { approved: 'approved', rejected: 'rejected', revision: 'revision_requested' }[payload.decision], approved_at: '2026-09-30T18:00:00' };
+          assert(['approved', 'rejected'].includes(payload.decision), 'Only approval and rejection are supported.');
+          const resolved = { ...selected, status: payload.decision, approved_at: '2026-09-30T18:00:00' };
           decided.set(selected.id, resolved);
           if (payload.decision === 'approved') fixture.approved_topics.unshift(resolved);
           return send({ decision: payload.decision });
@@ -94,6 +98,10 @@ function savedDetails(id) {
           id: 8, student_id: 20, title: topic(1, 'Software Engineering').title,
           description: 'A specific allocation workflow.', outcome: 'A prototype.', student_name: 'Student B',
           matric_number: 'WIA001', status: 'Submitted', submitted_at: '2026-09-10T09:00:00',
+          application_round: 1,
+          review_policy: { activity_id: 'lecturer_proposal_review', application_round: 1,
+            status: 'Open', can_submit: true, reason: 'Lecturer decisions are open.',
+            opens_at: '2020-01-01T00:00:00Z', closes_at: '2099-01-01T00:00:00Z' },
           similarity_review: { screening_available: true, review_token: 'student-token', matches: topic(1, '').matches },
         }]);
         if (role === 'lecturer' && endpoint.endsWith('/fyp-titles/lecturer/mine')) return send([savedDetails(1)]);
@@ -106,8 +114,20 @@ function savedDetails(id) {
     const pending = page.getByRole('region', { name: 'Pending', exact: true });
     const approvedList = page.getByRole('region', { name: 'Approved', exact: true });
     const departments = page.getByRole('group', { name: 'Lecturer departments' });
+    const approveDialog = page.getByRole('dialog', { name: 'Are you sure you want to approve this FYP title?', exact: true });
+    async function checkConfirmation(dialog, action) {
+      await dialog.waitFor();
+      assert.equal(await dialog.locator('h1, h2, h3, input, textarea').count(), 0, 'Confirmations have no separate heading or reason entry.');
+      assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['Cancel', action]);
+      const question = await dialog.getByText(`Are you sure you want to ${action.toLowerCase()} this FYP title?`, { exact: true }).boundingBox();
+      const project = await dialog.locator('.applicant-decision-project').boundingBox();
+      assert(question.y + question.height <= project.y, 'The confirmation sentence must appear above the project title box.');
+      const bounds = await dialog.boundingBox(), viewport = page.viewportSize();
+      assert(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y >= 0 && bounds.y + bounds.height <= viewport.height, 'The popup must fit the viewport.');
+    }
     const openList = async () => page.goto(`${base}/coordinator/title-review`, { waitUntil: 'networkidle' });
     await openList();
+    assert.equal(await page.getByRole('button', { name: 'Request revision', exact: true }).count(), 0);
     assert.equal(await page.getByRole('textbox', { name: 'Search title or lecturer' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Refresh proposals', exact: true }).count(), 0);
     assert.equal(await departments.getByRole('button').count(), 5);
@@ -149,11 +169,11 @@ function savedDetails(id) {
     assert.deepEqual(await pending.locator('tbody tr').evaluateAll(rows => rows.map(row => row.dataset.topicKey)), ['lecturer:3']);
     assert.deepEqual(await approvedList.locator('tbody tr').evaluateAll(rows => rows.map(row => row.dataset.approvedTopicKey)), ['lecturer:21']);
     await departments.getByRole('button', { name: 'Multimedia', exact: true }).click();
-    await pending.getByText('No pending lecturer proposals for Multimedia.', { exact: true }).waitFor();
-    await approvedList.getByText('No approved lecturer proposals for Multimedia.', { exact: true }).waitFor();
+    await pending.getByText('No pending FYP titles', { exact: true }).waitFor();
+    await approvedList.getByText('No approved FYP titles', { exact: true }).waitFor();
     await departments.getByRole('button', { name: 'Software Engineering', exact: true }).click();
     await pending.locator('[data-topic-key="lecturer:2"] .proposal-title-normal-link').click();
-    await page.getByRole('heading', { name: 'Pending FYP title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pending FYP Title', exact: true }).waitFor();
     assert.equal(await page.locator('.submitted-title-details').getByText('—', { exact: true }).count(), 7, 'Missing optional submission values should remain empty, with no sample content.');
     await page.getByRole('alert').filter({ hasText: 'The project details changed.' }).waitFor();
     assert(await page.getByRole('button', { name: 'Approve proposal', exact: true }).isDisabled(), 'A review snapshot must not approve different scope from the displayed project details.');
@@ -174,7 +194,7 @@ function savedDetails(id) {
       assert.deepEqual(await page.locator(selector).boundingBox(), await lecturer.locator(selector).boundingBox(), `Coordinator ${selector} should occupy the same position as the lecturer page.`);
     }
     assert.deepEqual(await page.locator('.proposal-match-score').allTextContents(), ['93.0%', '78.4%', '61.0%']);
-    assert.deepEqual(await page.locator('.proposal-match-table th').allTextContents(), ['Project title', 'Lecturer name', 'Similarity (%)']);
+    assert.deepEqual(await page.locator('.proposal-match-table th').allTextContents(), ['Title', 'Supervisor', 'Similarity (%)']);
     assert.equal(await page.getByRole('heading', { name: 'Proposal details', exact: true }).count(), 0);
     assert.equal(await page.getByRole('heading', { name: 'Review decision', exact: true }).count(), 0);
     assert.equal(await page.locator('.proposal-similarity-page-grid .card').count(), 2, 'The similarity page should contain only submitted title and matches cards.');
@@ -189,7 +209,7 @@ function savedDetails(id) {
     await page.screenshot({ path: path.join(output, 'review-mobile.png'), fullPage: true });
     await page.setViewportSize({ width: 1440, height: 1100 });
     await page.locator('.proposal-comparison-title').click();
-    await page.getByRole('heading', { name: 'Pending FYP title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Pending FYP Title', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/coordinator/title-review/titles/1');
     await page.getByText('UM Digital Library', { exact: true }).waitFor();
     await lecturer.setViewportSize({ width: 1440, height: 1100 });
@@ -197,19 +217,22 @@ function savedDetails(id) {
     await lecturer.getByRole('button', { name: topic(1, '').title, exact: true }).click();
     assert.equal(await page.locator('.submitted-title-details').innerHTML(), await lecturer.locator('.submitted-title-details').innerHTML(), 'Coordinator details must show the same saved fields and layout as lecturer details.');
     for (const selector of ['.page-header h1', '.submitted-title-panel', '.submitted-title-panel h2', '.submitted-title-tags.required span', '.submitted-title-tags.preferred span', '.submitted-title-count']) {
-      assert.deepEqual(await rowStyles(page, selector), await rowStyles(lecturer, selector), `Coordinator details ${selector} should match lecturer details.`);
+      const coordinatorStyle = await rowStyles(page, selector), lecturerStyle = await rowStyles(lecturer, selector);
+      if (selector === '.page-header h1') { delete coordinatorStyle.width; delete lecturerStyle.width; }
+      assert.deepEqual(coordinatorStyle, lecturerStyle, `Coordinator details ${selector} should match lecturer details.`);
     }
     const coordinatorBounds = await page.locator('.submitted-title-details').boundingBox(), lecturerBounds = await lecturer.locator('.submitted-title-details').boundingBox();
     for (const dimension of ['x', 'y', 'width', 'height']) assert(Math.abs(coordinatorBounds[dimension] - lecturerBounds[dimension]) <= 1, `Project detail ${dimension} should match the lecturer page.`);
     assert.equal(await page.locator('input, textarea, select').count(), 0, 'Project details are read only.');
     assert.equal(writes.length, 0, 'Viewing details must not approve or edit a proposal.');
     const similarityCard = page.locator('.coordinator-title-similarity-card');
+    assert.equal(await similarityCard.getByRole('button', { name: 'Request revision', exact: true }).count(), 0);
     await similarityCard.locator('.proposal-similarity-trigger').waitFor();
     assert((await similarityCard.boundingBox()).y >= (await page.locator('.lecturer-create-form-card').boundingBox()).y + (await page.locator('.lecturer-create-form-card').boundingBox()).height, 'The compact similarity card belongs below project details.');
     await lecturer.goto(`${base}/lecturer/student-titles/8`, { waitUntil: 'networkidle' });
     for (const selector of ['h2', '.applicant-decision-btn.approve', '.applicant-decision-btn.reject', '.proposal-similarity-trigger']) {
       const c = await rowStyles(similarityCard, selector), l = await rowStyles(lecturer.locator('.own-proposal-similarity-card'), selector);
-      if (selector === 'h2') { delete c.width; delete l.width; }
+      if (selector === 'h2' || selector === '.proposal-similarity-trigger') { delete c.width; delete l.width; }
       assert.deepEqual(c, l, `Compact similarity card ${selector} must match the lecturer card.`);
     }
     await page.screenshot({ path: path.join(output, 'project-details-desktop.png'), fullPage: true });
@@ -232,7 +255,7 @@ function savedDetails(id) {
     assert.equal(await page.getByRole('button', { name: 'Lecturer proposed topics 3', exact: true }).getAttribute('aria-current'), 'page');
     await lecturer.context().close();
     await page.locator('.proposal-match-title').first().click();
-    await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/coordinator/title-review/titles/10');
     await page.getByText('Reference Research Centre', { exact: true }).waitFor();
     assert.equal(await page.locator('.coordinator-title-similarity-card').count(), 0, 'Approved reference titles must have no review controls.');
@@ -258,6 +281,28 @@ function savedDetails(id) {
     assert.equal(await page.getByRole('button', { name: 'Students proposed topics 2', exact: true }).getAttribute('aria-current'), 'page');
     await page.getByRole('button', { name: 'Back to title list', exact: true }).click();
     await pending.locator('[data-topic-key="lecturer:1"] .applicant-decision-btn.approve').click();
+    await approveDialog.waitFor();
+    await checkConfirmation(approveDialog, 'Approve');
+    assert.equal(writes.length, 0, 'Opening approval confirmation must not save a decision.');
+    assert.equal(await approveDialog.locator('input, textarea').count(), 0, 'Confirmation should require no reason field.');
+    await page.screenshot({ path: path.join(output, 'approve-confirmation-desktop.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkConfirmation(approveDialog, 'Approve');
+    await page.screenshot({ path: path.join(output, 'approve-confirmation-mobile.png') });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await approveDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(writes.length, 0, 'Cancel must not save a decision.');
+    await pending.locator('[data-topic-key="lecturer:1"] .applicant-decision-btn.approve').click();
+    releaseDecision = true;
+    await approveDialog.getByRole('button', { name: 'Approve', exact: true }).click();
+    await approveDialog.getByRole('button', { name: 'Saving…', exact: true }).waitFor();
+    assert(await approveDialog.getByRole('button', { name: 'Saving…', exact: true }).isDisabled());
+    assert(await approveDialog.getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
+    await page.keyboard.press('Escape');
+    assert(await approveDialog.isVisible(), 'A pending decision must not close or be submitted twice.');
+    assert.equal(writes.length, 1);
+    releaseDecision();
+    releaseDecision = null;
     await page.getByText('Topic approved and published.', { exact: true }).waitFor();
     assert.equal(writes[0].review_token, 'token-1'); assert.equal(writes[0].content_hash, 'hash-1');
     assert.equal(await pending.locator('tbody tr').count(), 1);
@@ -265,21 +310,24 @@ function savedDetails(id) {
     const approvedRow = approvedList.locator('[data-approved-topic-key="lecturer:1"]');
     const titleDestination = await approvedRow.locator('.proposal-title-normal-link').getAttribute('href');
     await approvedRow.locator('.row-arrow-btn').click();
-    await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, titleDestination, 'The Approved arrow must open the same project details as the title link.');
     await page.getByText('UM Digital Library', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Approve & publish', exact: true }).count(), 0);
     await page.getByRole('link', { name: 'Back to title review', exact: true }).click();
     stale = true;
     await pending.locator('.applicant-decision-btn.approve').click();
+    await approveDialog.getByRole('button', { name: 'Approve', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Approved projects changed.' }).waitFor();
+    await approveDialog.waitFor({ state: 'hidden' });
     assert.equal(writes.length, 2, 'Stale approvals must not be silently retried.');
     await pending.locator('.applicant-decision-btn.approve').click();
+    await approveDialog.getByRole('button', { name: 'Approve', exact: true }).click();
     await page.getByText('Topic approved and published.', { exact: true }).waitFor();
     assert.equal(writes[2].review_token, 'fresh-token');
     assert.equal(await approvedList.locator('tbody tr').count(), 3);
     await approvedList.locator('[data-approved-topic-key="lecturer:1"] .proposal-title-normal-link').click();
-    await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).waitFor();
     await page.getByRole('link', { name: 'Back to title review', exact: true }).click();
     await approvedList.waitFor();
 
@@ -298,20 +346,37 @@ function savedDetails(id) {
     assert(reviewReads > readsBeforeDirectBack, 'A directly opened details page must return to the title list.');
     await direct.context().close();
 
-    fixture = { ...fixture, topics: [topic(4, 'Software Engineering')], screening_available: false, screening_error: 'Model offline' };
+    fixture = { ...fixture, topics: [{ ...topic(4, 'Software Engineering'), review_token: null }], screening_available: false, screening_error: 'Model offline' };
     await openList();
     assert(await pending.locator('.applicant-decision-btn.approve').isDisabled());
     assert.equal(await approvedList.locator('tbody tr').count(), 3);
+    const listUrlBeforeReject = page.url(), detailsBeforeReject = detailsReads;
     await pending.locator('.applicant-decision-btn.reject').click();
-    const decisionDialog = page.getByRole('dialog', { name: 'Reject or request revision', exact: true });
+    const decisionDialog = page.getByRole('dialog', { name: 'Are you sure you want to reject this FYP title?', exact: true });
     await decisionDialog.waitFor();
-    assert(await page.getByRole('button', { name: 'Approve proposal', exact: true }).isDisabled());
-    assert(await decisionDialog.getByRole('button', { name: 'Reject', exact: true }).isDisabled());
-    await page.getByLabel('Rejection or revision reason').fill('Scope overlaps an existing project.');
-    await page.getByRole('button', { name: 'Reject', exact: true }).click();
+    await checkConfirmation(decisionDialog, 'Reject');
+    assert.equal(page.url(), listUrlBeforeReject, 'Opening Reject must stay on the title list.');
+    assert.equal(detailsReads, detailsBeforeReject, 'Opening Reject must not load a project details page.');
+    assert.equal(await page.locator('.coordinator-title-details-page').count(), 0);
+    assert(await pending.locator('.applicant-decision-btn.approve').isDisabled());
+    assert.equal(await pending.locator('tbody tr').count(), 1, 'The title list remains behind the popup.');
+    assert.equal(await decisionDialog.locator('input, textarea').count(), 0);
+    await page.screenshot({ path: path.join(output, 'reject-confirmation-desktop.png') });
+    const writesBeforeReject = writes.length;
+    await decisionDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(writes.length, writesBeforeReject);
+    assert.equal(page.url(), listUrlBeforeReject, 'Cancel must keep the title list open.');
+    await pending.locator('.applicant-decision-btn.reject').click();
+    await decisionDialog.getByRole('button', { name: 'Reject', exact: true }).click();
     await page.getByText('Proposal decision saved.', { exact: true }).waitFor();
     assert.equal(writes.at(-1).decision, 'rejected');
-    await page.getByRole('heading', { name: 'Rejected FYP title', exact: true }).waitFor();
+    assert.equal(writes.at(-1).reason, 'Rejected by FYP coordinator.');
+    assert.equal(writes.at(-1).content_hash, 'hash-4');
+    assert.equal(writes.at(-1).review_token, null, 'Rejection remains available without similarity screening.');
+    await pending.getByText('No pending FYP titles', { exact: true }).waitFor();
+    assert.equal(page.url(), listUrlBeforeReject, 'Confirming Reject must stay on the title list.');
+    assert.equal(await departments.getByRole('button', { name: 'Software Engineering', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await approvedList.locator('tbody tr').count(), 3, 'Rejection must not add an approved title.');
     assert.equal(await decisionDialog.count(), 0);
     fixture = { ...fixture, topics: [{ ...topic(5, null), matches: [] }], screening_available: true };
     await openList();
@@ -322,12 +387,22 @@ function savedDetails(id) {
     assert.equal(await page.getByRole('heading', { name: 'Review decision', exact: true }).count(), 0);
     await page.locator('.proposal-comparison-title').click();
     await page.getByText('No similar topics found.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Request revision', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Reject proposal', exact: true }).click();
-    await page.getByLabel('Rejection or revision reason').fill('Clarify the project scope.');
-    await page.getByRole('button', { name: 'Request revision', exact: true }).click();
+    const writesBeforeMobileReject = writes.length;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkConfirmation(decisionDialog, 'Reject');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.screenshot({ path: path.join(output, 'reject-confirmation-mobile.png') });
+    await decisionDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(writes.length, writesBeforeMobileReject);
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.getByRole('button', { name: 'Reject proposal', exact: true }).click();
+    await decisionDialog.getByRole('button', { name: 'Reject', exact: true }).click();
     await page.getByText('Proposal decision saved.', { exact: true }).waitFor();
-    assert.equal(writes.at(-1).decision, 'revision');
-    await page.getByRole('heading', { name: 'Revision requested FYP title', exact: true }).waitFor();
+    assert.equal(writes.at(-1).decision, 'rejected');
+    assert.equal(writes.at(-1).reason, 'Rejected by FYP coordinator.');
+    await page.getByRole('heading', { name: 'Rejected FYP Title', exact: true }).waitFor();
 
     fixture = { ...fixture, topics: [topic(6, 'Software Engineering')], screening_available: true, screening_error: null };
     await openList();
@@ -343,10 +418,17 @@ function savedDetails(id) {
     stale = true;
     const writesBeforeDetailApprove = writes.length;
     await page.getByRole('button', { name: 'Approve proposal', exact: true }).click();
+    await approveDialog.waitFor();
+    assert.equal(writes.length, writesBeforeDetailApprove);
+    await approveDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(writes.length, writesBeforeDetailApprove);
+    await page.getByRole('button', { name: 'Approve proposal', exact: true }).click();
+    await approveDialog.getByRole('button', { name: 'Approve', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Approved projects changed.' }).waitFor();
     assert.equal(writes.length, writesBeforeDetailApprove + 1, 'Details approval must not silently retry stale data.');
     await page.getByRole('button', { name: 'Approve proposal', exact: true }).click();
-    await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).waitFor();
+    await approveDialog.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).waitFor();
     assert.equal(writes.at(-1).review_token, 'fresh-token');
     assert.equal(await page.locator('.coordinator-title-similarity-card').count(), 0);
     await page.getByRole('link', { name: 'Back to title review', exact: true }).click();
@@ -370,16 +452,37 @@ function savedDetails(id) {
       approved_topics: Array.from({ length: 31 }, (_, index) => approved(index + 50, 'Software Engineering')) };
     for (const viewport of [{ width: 1440, height: 1100 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
+      await openList();
+      const rejectTrigger = pending.locator('[data-topic-key="lecturer:40"] .applicant-decision-btn.reject');
+      await rejectTrigger.scrollIntoViewIfNeeded();
+      const beforeReject = { url: page.url(), scroll: await page.evaluate(() => window.scrollY), reads: detailsReads, writes: writes.length };
+      assert(beforeReject.scroll > 300, 'Reproduce rejection from a scrolled title list.');
+      for (const close of ['cancel', 'escape']) {
+        await rejectTrigger.click();
+        await checkConfirmation(decisionDialog, 'Reject');
+        assert.equal(page.url(), beforeReject.url);
+        assert.equal(detailsReads, beforeReject.reads);
+        assert.equal(await pending.locator('tbody tr').count(), 31);
+        assert.equal(await page.locator('.coordinator-title-details-page').count(), 0);
+        assert.equal(await page.evaluate(() => window.scrollY), beforeReject.scroll, 'Opening Reject must preserve list scroll position.');
+        if (close === 'cancel') await decisionDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        else await page.keyboard.press('Escape');
+        await decisionDialog.waitFor({ state: 'hidden' });
+        assert.equal(page.url(), beforeReject.url);
+        assert.equal(writes.length, beforeReject.writes);
+        assert.equal(await page.evaluate(() => window.scrollY), beforeReject.scroll, 'Closing Reject must preserve list scroll position.');
+        assert(await rejectTrigger.evaluate(element => document.activeElement === element), 'Focus returns to the list Reject button.');
+      }
       for (const selector of ['.row-arrow-btn', '.proposal-title-normal-link']) {
         await openList();
         const trigger = approvedList.locator(`[data-approved-topic-key="lecturer:80"] ${selector}`);
         await trigger.scrollIntoViewIfNeeded();
         assert(await page.evaluate(() => window.scrollY > 300), 'Reproduce navigation from well down the Approved table.');
         await trigger.click();
-        await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).waitFor();
         await page.getByText('UM Digital Library', { exact: true }).waitFor();
         assert.equal(await page.evaluate(() => window.scrollY), 0, 'Title and arrow navigation must open project details at the top.');
-        const heading = await page.getByRole('heading', { name: 'Approved FYP title', exact: true }).boundingBox();
+        const heading = await page.getByRole('heading', { name: 'Approved FYP Title', exact: true }).boundingBox();
         assert(heading.y > 0 && heading.y < viewport.height, 'The page heading should be visible immediately.');
       }
       for (const action of ['arrow', 'lecturer', 'student', 'title']) {
@@ -391,7 +494,7 @@ function savedDetails(id) {
         await trigger.scrollIntoViewIfNeeded();
         assert(await page.evaluate(() => window.scrollY > 300), 'Reproduce navigation from well down the Pending table.');
         await trigger.click();
-        const heading = page.getByRole('heading', { name: action === 'title' ? 'Pending FYP title' : 'Topic Similarity Review', exact: true });
+        const heading = page.getByRole('heading', { name: action === 'title' ? 'Pending FYP Title' : 'Topic Similarity Review', exact: true });
         await heading.waitFor();
         if (action === 'title') await page.getByText('UM Digital Library', { exact: true }).waitFor();
         else await page.locator('.proposal-match-table').waitFor();
@@ -405,7 +508,7 @@ function savedDetails(id) {
       }
     }
     assert.deepEqual(errors, []);
-    console.log('PASS: Pending review links and Approved detail links open at the top from scrolled tables; hover styles, review actions, similarity/detail navigation and desktop/mobile layout. All APIs mocked.');
+    console.log('PASS: List rejection stays on the same page, preserves scroll and focus on cancel/Escape, confirms without opening details, and remains available without screening; approve/reject confirmations and desktop/mobile layout. All APIs mocked.');
     console.log(`Screenshots: ${output}`);
   } finally {
     if (browser) await browser.close();

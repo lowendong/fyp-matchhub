@@ -5,6 +5,9 @@ from sqlalchemy.orm import relationship
 
 from app.db import Base
 
+INACTIVE_OWN_PROPOSAL_STATUSES = ("Rejected", "Withdrawn")
+PENDING_OWN_PROPOSAL_STATUSES = ("Submitted", "Pending", "Under Review", "Revision Requested")
+
 
 class StudentFypRanking(Base):
     __tablename__ = "student_fyp_rankings"
@@ -15,16 +18,18 @@ class StudentFypRanking(Base):
     fyp_title_id = Column(Integer, ForeignKey("fyp_titles.id"), nullable=False)
 
     rank_position = Column(Integer, nullable=False)  # 1, 2, 3, 4, 5
+    application_round = Column(Integer, nullable=False, default=1, server_default="1")
     submitted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     review_status = Column(String(20), nullable=False, default="Pending", server_default="Pending")
     reviewed_at = Column(DateTime, nullable=True)
+    decision_reason = Column(Text, nullable=True)
 
     student = relationship("User")
     fyp_title = relationship("FypTitle")
 
     __table_args__ = (
-        UniqueConstraint("student_id", "rank_position", name="uq_student_rank_position"),
-        UniqueConstraint("student_id", "fyp_title_id", name="uq_student_rank_title"),
+        UniqueConstraint("student_id", "application_round", "rank_position", name="uq_student_round_rank_position"),
+        UniqueConstraint("student_id", "application_round", "fyp_title_id", name="uq_student_round_rank_title"),
     )
 
 class StudentOwnProposal(Base):
@@ -34,6 +39,7 @@ class StudentOwnProposal(Base):
 
     student_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     lecturer_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    application_round = Column(Integer, nullable=False, default=1, server_default="1")
 
     title = Column(String(255), nullable=False)
     area = Column(String(255), nullable=True)
@@ -44,6 +50,7 @@ class StudentOwnProposal(Base):
 
     status = Column(String(50), nullable=False, default="Submitted")
     lecturer_response = Column(Text, nullable=True)
+    decision_reason = Column(Text, nullable=True)
 
     submitted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     reviewed_at = Column(DateTime, nullable=True)
@@ -53,5 +60,5 @@ class StudentOwnProposal(Base):
     lecturer = relationship("User", foreign_keys=[lecturer_user_id])
 
     __table_args__ = (
-        UniqueConstraint("student_id", "lecturer_user_id", name="uq_student_own_proposal_lecturer"),
+        UniqueConstraint("student_id", "application_round", "lecturer_user_id", name="uq_student_round_own_proposal_lecturer"),
     )
