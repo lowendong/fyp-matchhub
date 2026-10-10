@@ -14,6 +14,9 @@ function uploadRequirement(file) {
   return '';
 }
 
+const fileAudiences = ['Students', 'Lecturers', 'Collaborators'];
+const fileAudienceLabel = role => role === 'Lecturers' ? 'Supervisors' : role;
+
 function CoordinatorHeroHeader({ eyebrow, title, description, breadcrumb, action, backAction, inlineBackWithTitle = false }) {
   return (
     <section className="project-browser-hero compact-project-hero coordinator-module-hero">
@@ -58,14 +61,18 @@ export { default as DeadlinePage } from './DeadlinePage.jsx';
 export function CoordinatorFilesPage() {
   const fileInputRef = useRef(null);
   const fileTitleRef = useRef(null);
+  const visibilityInputRef = useRef(null);
   const [fieldErrors, setFieldErrors] = useState({});
   const [files, setFiles] = useState([]);
   const [fileTitle, setFileTitle] = useState('');
-  const [visibility, setVisibility] = useState('Students');
+  const [visibleRoles, setVisibleRoles] = useState(['Students']);
+  const visibility = fileAudiences.filter(role => visibleRoles.includes(role)).join(' & ');
   const [selectedFile, setSelectedFile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [viewingId, setViewingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -115,10 +122,11 @@ export function CoordinatorFilesPage() {
     if (!fileTitle.trim()) nextErrors.title = 'Enter a file title.';
     const fileRequirement = uploadRequirement(selectedFile);
     if (fileRequirement) nextErrors.file = fileRequirement;
+    if (!visibleRoles.length) nextErrors.visibility = 'Select at least one audience.';
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
       setError('');
-      (nextErrors.title ? fileTitleRef : fileInputRef).current?.focus();
+      (nextErrors.title ? fileTitleRef : nextErrors.file ? fileInputRef : visibilityInputRef).current?.focus();
       return;
     }
 
@@ -128,14 +136,15 @@ export function CoordinatorFilesPage() {
       setSuccess('');
       await templateFileApi.upload(fileTitle.trim(), visibility, selectedFile);
       setFileTitle('');
-      setVisibility('Students');
+      setVisibleRoles(['Students']);
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadFiles();
-      setSuccess(`File published successfully. Visible to ${visibility.toLowerCase()}.`);
+      setSuccess('Publish successfully.');
     } catch (uploadError) {
       const inputErrors = getApiFieldErrors(uploadError, { title: 'title', file: 'file', visibility: 'visibility' });
       if (uploadError.status === 400 && /file|format/i.test(uploadError.message)) inputErrors.file = uploadError.message;
+      if (uploadError.status === 400 && /audience|visible to/i.test(uploadError.message)) inputErrors.visibility = uploadError.message;
       if (Object.keys(inputErrors).length) {
         setFieldErrors(inputErrors);
         focusFirstInvalid(document.querySelector('.file-upload-card'));
@@ -166,24 +175,37 @@ export function CoordinatorFilesPage() {
     }
   }
 
+  async function deleteFile(file) {
+    if (deletingId !== null || publishing || loading) return;
+    try {
+      setDeletingId(file.id);
+      setDeleteError('');
+      await templateFileApi.delete(file.id);
+      setFiles(current => current.filter(item => item.id !== file.id));
+    } catch (removeError) {
+      setDeleteError(removeError.message || 'Failed to delete file.');
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return (
     <div className="project-browser-page coordinator-module-page">
       <CoordinatorHeroHeader
         title="Files Upload"
-        breadcrumb="⌂ FYP Coordinator • Upload Files"
+        breadcrumb="⌂ Files Upload"
       />
       <section className="project-browser-content coordinator-module-content">
+        {success && <div className="form-alert success coordinator-file-publish-notice" role="status">{success}</div>}
         <Card className="file-upload-card coordinator-file-upload-clean-card">
-          <SectionTitle title="Upload new file" />
           {error && <div className="form-alert error">{error}</div>}
-          {success && <div className="form-alert success">{success}</div>}
-          <Field label="File title" error={fieldErrors.title}>
+          <Field label="Title" required error={fieldErrors.title}>
             <input ref={fileTitleRef} value={fileTitle} onChange={(event) => {
               setFileTitle(event.target.value);
               if (event.target.value.trim()) setFieldErrors(current => ({ ...current, title: '' }));
             }} placeholder="Example: Final Report Template 2026" />
           </Field>
-          <Field label="Upload file" error={fieldErrors.file}>
+          <Field label="Upload file" required error={fieldErrors.file}>
             <input
               ref={fileInputRef}
               type="file"
@@ -195,18 +217,35 @@ export function CoordinatorFilesPage() {
               }}
             />
           </Field>
-          <Field label="Visible to" error={fieldErrors.visibility}>
-            <select value={visibility} onChange={(event) => { setVisibility(event.target.value); setFieldErrors(current => ({ ...current, visibility: '' })); }}>
-              <option value="Students">Students</option>
-              <option value="Lecturers">Lecturers</option>
-              <option value="Students & Lecturers">Students & Lecturers</option>
-            </select>
-          </Field>
+          <fieldset className={`file-visibility-field${fieldErrors.visibility ? ' field-invalid' : ''}`}>
+            <legend>Visible to<span className="field-required-mark" aria-hidden="true"> *</span></legend>
+            <div className="file-visibility-options">
+              {fileAudiences.map((role, index) => (
+                <label key={role}>
+                  <input
+                    ref={index === 0 ? visibilityInputRef : undefined}
+                    type="checkbox"
+                    checked={visibleRoles.includes(role)}
+                    disabled={publishing}
+                    aria-invalid={Boolean(fieldErrors.visibility)}
+                    aria-describedby={fieldErrors.visibility ? 'file-visibility-error' : undefined}
+                    onChange={event => {
+                      const nextRoles = event.target.checked ? [...visibleRoles, role] : visibleRoles.filter(selected => selected !== role);
+                      setVisibleRoles(nextRoles);
+                      if (nextRoles.length) setFieldErrors(current => ({ ...current, visibility: '' }));
+                    }}
+                  />
+                  <span>{fileAudienceLabel(role)}</span>
+                </label>
+              ))}
+            </div>
+            {fieldErrors.visibility && <small id="file-visibility-error" className="field-error" role="alert">{fieldErrors.visibility}</small>}
+          </fieldset>
           <div className="sticky-actions align-right">
             <button
               type="button"
               className="primary-btn"
-              disabled={publishing}
+              disabled={publishing || deletingId !== null}
               onClick={addFile}
             >
               {publishing ? 'Publishing...' : 'Publish'}
@@ -215,9 +254,11 @@ export function CoordinatorFilesPage() {
         </Card>
         <Card className="coordinator-files-table-card">
           <SectionTitle title="Uploaded files" />
+          {deleteError && <div className="form-alert error" role="alert">{deleteError}</div>}
           <Table
-            columns={['No', 'File', 'Uploaded On', 'Visible To']}
+            columns={['No', 'File', 'Uploaded On', 'Visible To', 'Action']}
             rows={files}
+            emptyMessage={loading ? 'Loading uploaded files...' : 'No file has been uploaded yet.'}
             renderRow={(file, index) => {
               const uploaded = formatUploadedDateTime(file.uploaded_at);
               return (
@@ -227,7 +268,7 @@ export function CoordinatorFilesPage() {
                     <button
                       type="button"
                       className="template-link coordinator-file-name"
-                      disabled={viewingId === file.id}
+                      disabled={viewingId === file.id || deletingId === file.id}
                       onClick={() => viewFile(file)}
                     >
                       {viewingId === file.id ? 'Opening...' : file.title}
@@ -235,13 +276,30 @@ export function CoordinatorFilesPage() {
                     <span className="table-subtext">{file.original_filename}</span>
                   </td>
                   <td><span>{uploaded.date}</span><span className="table-subtext">{uploaded.time}</span></td>
-                  <td><Badge tone="green">{file.visibility || 'Students'}</Badge></td>
+                  <td>
+                    <div className="coordinator-file-audiences">
+                      {(file.visibility || 'Students').split(' & ').map(role => <Badge key={role} tone="gray">{fileAudienceLabel(role)}</Badge>)}
+                    </div>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="delete-title-icon-btn"
+                      aria-label={`Delete ${file.title}`}
+                      title={`Delete ${file.title}`}
+                      aria-busy={deletingId === file.id}
+                      disabled={deletingId !== null || publishing || loading || viewingId === file.id}
+                      onClick={() => deleteFile(file)}
+                    >
+                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" />
+                      </svg>
+                    </button>
+                  </td>
                 </tr>
               );
             }}
           />
-          {loading && <p className="empty-note">Loading uploaded files...</p>}
-          {!loading && files.length === 0 && <p className="empty-note">No file has been uploaded yet.</p>}
         </Card>
       </section>
     </div>
@@ -254,9 +312,11 @@ export function CoordinatorAnnouncementsPage() {
   const [fieldErrors, setFieldErrors] = useState({});
   const [form, setForm] = useState({ title: '', audience: 'All Department', message: '' });
   const [announcements, setAnnouncements] = useState([]);
-  const [editingId, setEditingId] = useState(null);
+  const [expandedAnnouncementId, setExpandedAnnouncementId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -294,7 +354,7 @@ export function CoordinatorAnnouncementsPage() {
   }, []);
 
   async function publishAnnouncement() {
-    if (publishing) return;
+    if (publishing || deletingId !== null) return;
     const nextErrors = {};
     if (!form.title.trim()) nextErrors.title = 'Enter an announcement title.';
     if (!form.message.trim()) nextErrors.message = 'Write an announcement message.';
@@ -315,15 +375,8 @@ export function CoordinatorAnnouncementsPage() {
         message: form.message.trim(),
       };
 
-      if (editingId) {
-        await announcementApi.update(editingId, payload);
-        setSuccess('Announcement updated successfully.');
-      } else {
-        await announcementApi.create(payload);
-        setSuccess('Announcement published successfully.');
-      }
-
-      setEditingId(null);
+      await announcementApi.create(payload);
+      setSuccess('Announcement published successfully.');
       setForm({ title: '', audience: 'All Department', message: '' });
       await loadAnnouncements();
     } catch (publishError) {
@@ -337,24 +390,21 @@ export function CoordinatorAnnouncementsPage() {
     }
   }
 
-  function editAnnouncement(announcement) {
-    setFieldErrors({});
-    setEditingId(announcement.id);
-    setForm({
-      title: announcement.title,
-      audience: announcement.audience,
-      message: announcement.message,
-    });
-    setError('');
-    setSuccess('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-
-  function cancelEdit() {
-    setFieldErrors({});
-    setEditingId(null);
-    setForm({ title: '', audience: 'All Department', message: '' });
-    setError('');
+  async function deleteAnnouncement(announcement) {
+    if (deletingId !== null || publishing || loading) return;
+    try {
+      setDeletingId(announcement.id);
+      setDeleteError('');
+      setSuccess('');
+      await announcementApi.delete(announcement.id);
+      setAnnouncements(current => current.filter(item => item.id !== announcement.id));
+      setExpandedAnnouncementId(current => current === announcement.id ? null : current);
+      setSuccess('Announcement deleted successfully.');
+    } catch (removeError) {
+      setDeleteError(removeError.message || 'Failed to delete announcement.');
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   return (
@@ -364,10 +414,9 @@ export function CoordinatorAnnouncementsPage() {
         breadcrumb="⌂ FYP Coordinator • Announcements"
       />
       <section className="project-browser-content coordinator-module-content">
+        {success && <div className="form-alert success coordinator-announcement-notice" role="status">{success}</div>}
         <Card className="announcement-editor-card">
-          <SectionTitle title={editingId ? 'Edit announcement' : 'Create announcement'} />
           {error && <div className="form-alert error">{error}</div>}
-          {success && <div className="form-alert success">{success}</div>}
           <div className="form-grid two">
             <Field label="Announcement title" error={fieldErrors.title}>
               <input ref={titleRef} value={form.title} onChange={(event) => {
@@ -383,7 +432,6 @@ export function CoordinatorAnnouncementsPage() {
                 <option>Information System</option>
                 <option>Computer System & Network</option>
                 <option>Multimedia</option>
-                <option>Final Year Students</option>
               </select>
             </Field>
           </div>
@@ -394,33 +442,60 @@ export function CoordinatorAnnouncementsPage() {
             }} placeholder="Write announcement message here." rows={5} />
           </Field>
           <div className="sticky-actions align-right">
-            {editingId && <button type="button" className="secondary-btn" onClick={cancelEdit}>Cancel</button>}
             <button
               type="button"
               className="primary-btn"
-              disabled={publishing}
+              disabled={publishing || deletingId !== null}
               onClick={publishAnnouncement}
             >
-              {publishing ? 'Saving...' : editingId ? 'Update Announcement' : 'Publish Announcement'}
+              {publishing ? 'Saving...' : 'Publish'}
             </button>
           </div>
         </Card>
-        <Card>
+        <Card className="announcement-list-card">
           <SectionTitle title="Published announcements" />
-          <Table
-            columns={['Title', 'Audience', 'Date', 'Action']}
-            rows={announcements}
-            renderRow={(announcement) => (
-              <tr key={announcement.id}>
-                <td><span className="announcement-table-title">{announcement.title}</span></td>
-                <td>{announcement.audience}</td>
-                <td>{formatAnnouncementDate(announcement.created_at)}</td>
-                <td><button type="button" className="secondary-btn small" onClick={() => editAnnouncement(announcement)}>Edit</button></td>
-              </tr>
-            )}
-          />
-          {loading && <p className="empty-note">Loading announcements...</p>}
-          {!loading && announcements.length === 0 && <p className="empty-note">No announcement has been published yet.</p>}
+          {deleteError && <div className="form-alert error" role="alert">{deleteError}</div>}
+          <div className="deadline-table-wrap announcement-table-wrap">
+            <table className="deadline-events-table announcement-events-table" aria-label="Published announcements">
+              <thead><tr>
+                <th scope="col" className="deadline-arrow-cell"><span className="sr-only">Message details</span></th>
+                <th scope="col">Title</th>
+                <th scope="col" className="announcement-audience-cell">Audience</th>
+                <th scope="col" className="announcement-date-cell">Date</th>
+                <th scope="col" className="deadline-delete-cell">Action</th>
+              </tr></thead>
+              {loading || announcements.length === 0 ? <tbody><tr><td colSpan={5} className="empty-table-message">
+                {loading ? 'Loading announcements...' : 'No announcement has been published yet.'}
+              </td></tr></tbody> : announcements.map(announcement => {
+                const expanded = expandedAnnouncementId === announcement.id;
+                return <tbody key={announcement.id} data-announcement-id={announcement.id}>
+                  <tr className={`deadline-event-row announcement-event-row${expanded ? ' expanded' : ''}`}>
+                    <td className="deadline-arrow-cell">
+                      <button type="button" className="deadline-toggle" aria-expanded={expanded} aria-controls={`announcement-detail-${announcement.id}`}
+                        aria-label={`${expanded ? 'Hide' : 'Show'} message for ${announcement.title}`} disabled={publishing || deletingId !== null || loading}
+                        onClick={() => setExpandedAnnouncementId(expanded ? null : announcement.id)}>
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 5 7 7-7 7" /></svg>
+                      </button>
+                    </td>
+                    <th scope="row" className="deadline-title-cell"><span className="announcement-table-title">{announcement.title}</span></th>
+                    <td className="announcement-audience-cell">{announcement.audience === 'Final Year Students' ? 'All Department' : announcement.audience}</td>
+                    <td className="announcement-date-cell">{formatAnnouncementDate(announcement.created_at)}</td>
+                    <td className="deadline-delete-cell">
+                      <button type="button" className="delete-title-icon-btn" aria-label={`Delete ${announcement.title}`} title={`Delete ${announcement.title}`}
+                        aria-busy={deletingId === announcement.id} disabled={publishing || deletingId !== null || loading} onClick={() => deleteAnnouncement(announcement)}>
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" /></svg>
+                      </button>
+                    </td>
+                  </tr>
+                  {expanded && <tr className="deadline-detail-row"><td colSpan={5}>
+                    <div className="deadline-event-details announcement-message-details" id={`announcement-detail-${announcement.id}`}>
+                      <p className="announcement-published-message">{announcement.message}</p>
+                    </div>
+                  </td></tr>}
+                </tbody>;
+              })}
+            </table>
+          </div>
         </Card>
       </section>
     </div>

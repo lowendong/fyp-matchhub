@@ -95,7 +95,7 @@ export default function ApplicationRoundStatus({ setCurrentPage }) {
             <tbody>{proposals.map(row => <tr key={row.id}>
               <td><button type="button" className="table-link-name proposal-title-normal-link" onClick={() => setCurrentPage('ownProposalStatusDetail', { proposalId: row.id })}>{row.title}</button></td>
               <td>{row.lecturer_name || 'Not available'}</td><td>{formatMalaysiaTime(row.submitted_at, { includeTimezone: false })}</td>
-              <td><StatusPill status={row.status} /></td>
+              <td><StatusPill status={row.status === 'Submitted' ? 'Pending' : row.status} /></td>
               <td>{row.decision_reason || row.lecturer_response || (row.status === 'Approved' ? 'Title and supervisor confirmed.' : row.status === 'Rejected' ? 'Application rejected by supervisor.' : 'Awaiting decision.')}
                 {row.reviewed_at && <small className="application-decision-time">{formatMalaysiaTime(row.reviewed_at, { includeTimezone: false })}</small>}</td>
             </tr>)}</tbody>

@@ -137,12 +137,12 @@ export default function TopicReviewPage({ projectId }) {
         <p>{data.screening_error} Approval is paused; rejection remains available.</p>
         <button type="button" className="secondary-btn small" disabled={saving} onClick={load}>Retry screening</button>
       </div>}
-      {loading && <p role="status">Checking proposals… The first check may take longer while the similarity model loads.</p>}
+      {loading && <p role="status">Checking FYP titles...</p>}
     </>;
 
   if (selected) return <div className="page-stack lecturer-own-proposal-page proposal-similarity-page coordinator-similarity-page">
     <PageHeader title={selectedIsApproved ? 'Approved lecturer proposal' : 'Topic Similarity Review'}
-      description="⌂ FYP Title Review • Project List"
+      description="⌂ Topic Similarity Review • Similarity matches"
       backAction={matchReturnTo ? <ProposalPageBack to={matchReturnTo} label="Back to project details" /> : <button type="button" className="secondary-btn back-inline-btn back-only-btn proposal-page-back"
         aria-label="Back to title list" title="Back to title list" onClick={backToList} disabled={saving}>
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16" /></svg>
@@ -173,8 +173,8 @@ export default function TopicReviewPage({ projectId }) {
       {statusAlerts}
       {!loading && <>
         <Card className="own-proposal-inbox-card coordinator-proposal-card" role="region" aria-label="Pending">
-          <div className="lecturer-card-heading-row"><h2>Pending</h2><Badge tone="blue">{pending.length} pending</Badge></div>
-          {pending.length ? <Table columns={['Supervisor', 'Title', 'Submitted on', 'Action']} rows={pending} renderRow={topic => (
+          <div className="lecturer-card-heading-row"><h2>Pending</h2><Badge tone="blue">{pending.length}</Badge></div>
+          <Table columns={['Supervisor', 'Title', 'Submitted on', 'Action']} rows={pending} emptyMessage="No pending FYP titles" renderRow={topic => (
             <tr key={topic.key} data-topic-key={topic.key}>
               <td><span className="student-name-normal">{topic.lecturer_name}</span>{topic.staff_id && <span className="table-subtext">{topic.staff_id}</span>}</td>
               <td>
@@ -197,12 +197,12 @@ export default function TopicReviewPage({ projectId }) {
                 <button type="button" className="row-arrow-btn" aria-label={'View title details for ' + topic.title} onClick={() => openTopic(topic)}>›</button>
               </div></td>
             </tr>
-          )} /> : <p className="empty-note">No pending FYP titles</p>}
+          )} />
         </Card>
 
         <Card className="approved-own-proposal-card coordinator-proposal-card" role="region" aria-label="Approved">
-          <div className="lecturer-card-heading-row"><h2>Approved</h2><Badge tone="green">{approved.length} approved</Badge></div>
-          {approved.length ? <Table columns={['Supervisor', 'Title', 'Approved on']} rows={approved} renderRow={topic => (
+          <div className="lecturer-card-heading-row"><h2>Approved</h2><Badge tone="green">{approved.length}</Badge></div>
+          <Table columns={['Supervisor', 'Title', 'Approved on']} rows={approved} emptyMessage="No approved FYP titles" renderRow={topic => (
             <tr key={topic.key} data-approved-topic-key={topic.key}>
               <td><span className="student-name-normal">{topic.lecturer_name}</span>{topic.staff_id && <span className="table-subtext">{topic.staff_id}</span>}</td>
               <td><Link className="table-link-name proposal-title-normal-link" title={topic.title} to={coordinatorTitlePath(topic.id)} state={detailNavigation}>{topic.title}</Link></td>
@@ -211,7 +211,7 @@ export default function TopicReviewPage({ projectId }) {
                   onClick={() => navigate(coordinatorTitlePath(topic.id), { state: detailNavigation })}>›</button>
               </div></td>
             </tr>
-          )} /> : <p className="empty-note">No approved FYP titles</p>}
+          )} />
         </Card>
       </>}
     </section>

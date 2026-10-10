@@ -310,6 +310,12 @@ export const applicationApi = {
     return request('/applications/lecturer/own-proposals');
   },
 
+  removeOwnProposalApproval(proposalId, allocationId) {
+    return request(`/applications/lecturer/own-proposals/${proposalId}/allocation?allocation_id=${allocationId ?? 0}`, {
+      method: 'DELETE',
+    });
+  },
+
   withdrawMyOwnProposal(proposalId) {
     return request(`/applications/student/own-proposals/${proposalId}/withdraw`, { method: 'POST' });
   },
@@ -630,6 +636,10 @@ export const templateFileApi = {
   view(fileId) {
     return requestFile(`/template-files/${fileId}/view`);
   },
+
+  delete(fileId) {
+    return request(`/template-files/${fileId}`, { method: 'DELETE' });
+  },
 };
 
 export const announcementApi = {
@@ -644,11 +654,8 @@ export const announcementApi = {
     });
   },
 
-  update(announcementId, payload) {
-    return request(`/announcements/coordinator/${announcementId}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
+  delete(announcementId) {
+    return request(`/announcements/coordinator/${announcementId}`, { method: 'DELETE' });
   },
 
   listForStudent() {

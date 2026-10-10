@@ -21,6 +21,9 @@ const proposal = (id, name, title, status = 'Submitted', available = true, match
   submitted_at: '2026-09-15T09:00:00', reviewed_at: status === 'Approved' ? '2026-09-20T12:04:00' : null,
   description: 'Develop an academic planning assistant.', outcome: 'An evaluated prototype.', tools: 'React, Python',
   application_round: 1,
+  can_review: !['Approved', 'Rejected'].includes(status),
+  can_remove_approval: status === 'Approved',
+  project_allocation_id: status === 'Approved' ? 1000 + id : null,
   review_policy: {
     activity_id: 'lecturer_proposal_review', application_round: 1,
     status: ['Approved', 'Rejected'].includes(status) ? 'Completed' : 'Open',
@@ -63,8 +66,8 @@ Object.assign(proposals[1], {
     const imageCover = await coverPage.screenshot();
     await coverPage.close();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
-    const errors = [], writes = [], viewedDocuments = [], previewedDocuments = [];
-    let failPublished = false, staleApproval = false, longDetails = false;
+    const errors = [], writes = [], removals = [], viewedDocuments = [], previewedDocuments = [];
+    let failPublished = false, staleApproval = false, longDetails = false, failRemoval = false, nextAllocationId = 2000;
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       sessionStorage.setItem('fypAuthToken', 'own-proposal-ui-test-token');
@@ -84,9 +87,30 @@ Object.assign(proposals[1], {
           return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'Approved projects changed. Review the latest matches before approval.' }) });
         }
         item.status = payload.status;
+        item.can_review = !['Approved', 'Rejected'].includes(payload.status);
+        item.can_remove_approval = payload.status === 'Approved';
+        item.project_allocation_id = payload.status === 'Approved' ? ++nextAllocationId : null;
         item.review_policy = { ...item.review_policy, status: 'Completed', can_submit: false, reason: 'This application already has a final decision.' };
         item.reviewed_at = '2026-09-29T12:00:00';
         body = item;
+      } else if (request.method() === 'DELETE' && /\/own-proposals\/\d+\/allocation$/.test(endpoint)) {
+        const item = proposals.find(item => item.id === Number(endpoint.split('/').at(-2)));
+        const allocationId = Number(new URL(request.url()).searchParams.get('allocation_id'));
+        removals.push({ proposalId: item.id, allocationId });
+        if (item.status !== 'Approved' || allocationId !== (item.project_allocation_id ?? 0)) {
+          return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'The assignment has changed. Refresh the student title list.' }) });
+        }
+        if (failRemoval) {
+          failRemoval = false;
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Removal failed. Please try again.' }) });
+        }
+        await new Promise(resolve => setTimeout(resolve, 400));
+        item.status = 'Pending';
+        item.can_remove_approval = false;
+        item.project_allocation_id = null;
+        item.can_review = true;
+        item.review_policy = { ...item.review_policy, status: 'Open', can_submit: true };
+        body = { status: 'Pending', proposal_id: item.id };
       } else if (/\/applications\/lecturer\/own-proposals\/2\/documents\/(501|502)\/thumbnail$/.test(endpoint)) {
         previewedDocuments.push(endpoint);
         return route.fulfill({ status: 200, contentType: 'image/png', body: endpoint.includes('/501/') ? pdfCover : imageCover });
@@ -204,7 +228,7 @@ Object.assign(proposals[1], {
     assert(await page.getByRole('button', { name: 'Student Title', exact: true }).evaluate(element => element.classList.contains('active')), 'Student Title navigation should remain selected');
     await page.screenshot({ path: `${output}/lecturer-matches.png`, fullPage: true });
     await matchesPage().getByRole('link', { name: proposals[1].title, exact: true }).click();
-    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Student Profile & FYP Details', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2', 'Submitted title should open the original proposal details');
     await noApplicationPanel();
     const profileCard = page.locator('.own-proposal-profile-card');
@@ -261,7 +285,7 @@ Object.assign(proposals[1], {
     assert(!(await page.getByRole('button', { name: 'Reject proposal from Offline Student', exact: true }).isDisabled()));
     await openDecision('Reject', 'Offline Student');
     await confirmDecision('Reject');
-    await pendingInbox().getByText('2 pending', { exact: true }).waitFor();
+    await pendingInbox().locator('.own-proposal-count').getByText('2', { exact: true }).waitFor();
     assert.equal(writes[0].status, 'Rejected');
 
     // Review tokens still reach the backend, and stale approvals are never retried silently.
@@ -272,12 +296,12 @@ Object.assign(proposals[1], {
     assert.equal(writes.length, 2);
     assert.equal(writes[1].review_token, 'token-2');
     await page.getByRole('button', { name: proposals[1].title, exact: true }).click();
-    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Student Profile & FYP Details', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/lecturer/student-titles/2');
     await trigger('student').click();
     await matchCountIs(2);
     await page.getByRole('link', { name: 'Back to student title', exact: true }).click();
-    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Student Profile & FYP Details', exact: true }).waitFor();
     await openDecision('Approve', 'Pending Student');
     await confirmDecision('Approve');
     await page.locator('.own-proposal-similarity-card').waitFor({ state: 'detached' });
@@ -285,6 +309,52 @@ Object.assign(proposals[1], {
     assert.equal(writes[2].review_token, 'fresh-token');
     assert.equal(writes[2].content_hash, 'hash-2');
     assert.equal(writes[2].status, 'Approved');
+
+    // Approved own titles use the same removal confirmation as ranked titles.
+    const removalDialog = () => page.getByRole('alertdialog', { name: 'Remove assigned student?', exact: true });
+    const openRemoval = async name => {
+      await page.getByRole('button', { name: `Remove ${name} from this title`, exact: true }).click();
+      await removalDialog().waitFor();
+      assert.equal(await removalDialog().getByText(`Student: ${name}`, { exact: true }).count(), 1);
+    };
+    await openRemoval('Pending Student');
+    await removalDialog().getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(removals.length, 0, 'Cancel must not remove an approval');
+    assert.equal(proposals[1].status, 'Approved');
+    await page.screenshot({ path: `${output}/approved-proposal-details-remove.png`, fullPage: true });
+    failRemoval = true;
+    await openRemoval('Pending Student');
+    await removalDialog().getByRole('button', { name: 'Remove', exact: true }).click();
+    await removalDialog().getByRole('alert').getByText('Removal failed. Please try again.', { exact: true }).waitFor();
+    assert.equal(proposals[1].status, 'Approved', 'A failed removal must leave the approval intact');
+    await removalDialog().getByRole('button', { name: 'Remove', exact: true }).click();
+    assert(await removalDialog().getByRole('button', { name: 'Cancel', exact: true }).isDisabled(), 'Do not allow duplicate saves while removing');
+    await removalDialog().waitFor({ state: 'detached' });
+    await page.locator('.own-proposal-similarity-card').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Remove Pending Student from this title', exact: true }).count(), 0);
+    assert.equal(proposals[1].status, 'Pending');
+    assert(await page.getByRole('button', { name: 'Approve proposal from Pending Student', exact: true }).isEnabled());
+    await openPage();
+    await openDecision('Approve', 'Pending Student');
+    await confirmDecision('Approve');
+    const approvedCard = page.locator('.approved-own-proposal-card');
+    await approvedCard.getByRole('button', { name: 'Remove Pending Student from this title', exact: true }).waitFor();
+    assert.deepEqual(await approvedCard.locator('th').allTextContents(), ['Student', 'Approved title', 'Approved on', 'Action']);
+    await page.screenshot({ path: `${output}/approved-proposals-dustbin.png`, fullPage: true });
+    await openRemoval('Pending Student');
+    const staleId = proposals[1].project_allocation_id;
+    proposals[1].project_allocation_id = ++nextAllocationId;
+    await removalDialog().getByRole('button', { name: 'Remove', exact: true }).click();
+    await removalDialog().getByRole('alert').getByText('The assignment has changed. Refresh the student title list.', { exact: true }).waitFor();
+    assert.equal(removals.at(-1).allocationId, staleId, 'Removal must identify the approval the lecturer saw');
+    assert.equal(proposals[1].status, 'Approved', 'An old button must not remove a replacement allocation');
+    await removalDialog().getByRole('button', { name: 'Cancel', exact: true }).click();
+    await openRemoval('Pending Student');
+    await removalDialog().getByRole('button', { name: 'Remove', exact: true }).click();
+    await removalDialog().waitFor({ state: 'detached' });
+    await pendingInbox().getByText(proposals[1].title, { exact: true }).waitFor();
+    assert.equal(await approvedCard.getByRole('button', { name: 'Remove Pending Student from this title', exact: true }).count(), 0);
+    assert.equal(removals.at(-1).allocationId, nextAllocationId);
 
     // Reset only mock data for the small-screen check.
     proposals[1].status = 'Submitted';
@@ -316,7 +386,7 @@ Object.assign(proposals[1], {
     await back.click();
     await matchCountIs(2);
     await page.getByRole('link', { name: 'Back to student title', exact: true }).click();
-    await page.getByRole('heading', { name: 'Student Title', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Student Profile & FYP Details', exact: true }).waitFor();
     await noApplicationPanel();
     await page.screenshot({ path: `${output}/student-title-details-mobile.png`, fullPage: true });
     await openDecision('Approve', 'Pending Student');
@@ -324,12 +394,21 @@ Object.assign(proposals[1], {
     const writesBeforeCancel = writes.length;
     await decisionDialog('Approve').getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.equal(writes.length, writesBeforeCancel, 'Mobile cancellation must leave the proposal unchanged');
+    await openPage();
+    await openRemoval('Approved Student');
+    const removalBounds = await removalDialog().boundingBox();
+    assert(removalBounds.x >= 0 && removalBounds.x + removalBounds.width <= 391, 'Removal confirmation must fit mobile');
+    await removalDialog().getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.screenshot({ path: `${output}/approved-proposals-dustbin-mobile.png`, fullPage: true });
+    await approvedCard.getByRole('button', { name: 'Confirmed academic project', exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Approved Student from this title', exact: true }).waitFor();
+    await page.screenshot({ path: `${output}/approved-proposal-details-remove-mobile.png`, fullPage: true });
     await page.goto(`${base}/lecturer/student-titles/999/matches/lecturer`, { waitUntil: 'networkidle' });
     await page.getByText('Student title not found.', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
     await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: rejected proposals return to Pending on resubmission with the latest timestamp and fresh Approve/Reject actions; automatic refresh, compact rows, similarity navigation, confirmation dialogs, offline rejection, stale review tokens, browser Back, deep links and mobile layout; all APIs mocked.');
+    console.log('PASS: approved proposal removal from list/details, cancellation, retry, stale allocation protection and mobile layout; resubmission, similarity navigation and approvals remain working; all APIs mocked.');
   } finally {
     if (browser) await browser.close();
     server.kill();

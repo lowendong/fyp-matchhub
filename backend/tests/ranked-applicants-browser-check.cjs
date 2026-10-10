@@ -128,6 +128,10 @@ const applicants = [
     const actionStatusIs = async (name, status) => {
       const row = rowFor(name);
       await row.locator('.applicant-action-status').getByText(status, { exact: true }).waitFor();
+      const assignedRow = page.locator('.assigned-student-table tbody tr').filter({ has: page.getByRole('button', { name, exact: true }) });
+      const applicantRow = page.locator('.applicant-review-board-card tbody tr').filter({ has: page.getByRole('button', { name, exact: true }) });
+      assert.equal(await assignedRow.count(), status === 'Assigned' ? 1 : 0, 'Only this project\'s assigned students belong in the top table');
+      assert.equal(await applicantRow.count(), status === 'Assigned' ? 0 : 1, 'Assigned students must leave the Applicant List');
       assert.equal((await row.locator('td').first().innerText()).trim(), name, 'Student column should contain only the name');
       await noDecisionButtons(name);
     };
@@ -151,22 +155,26 @@ const applicants = [
     assert.equal(await rowFor('Lee Wei Jie').locator('td').count(), 6);
     assert.equal(await page.locator('.applicant-decision-actions').count(), 3);
     await actionStatusIs('Aisyah Nur Adlina Binti Azman', 'Assigned');
+    assert.equal(await page.locator('.selected-student-list').count(), 0, 'The table replaces the compact student cards');
+    assert.equal(await page.locator('.selected-student-card .badge').innerText(), '1/2');
+    assert.equal(await page.locator('.applicant-review-heading .badge').innerText(), '3');
+    assert.deepEqual(await page.locator('.assigned-student-table thead th').allTextContents(), ['Student', 'Choice No.', 'CGPA', 'Suggested Allocation', 'Action', '']);
     await actionStatusIs('Sara Lim', 'Assigned to another project');
     const otherRow = rowFor('Sara Lim');
     assert(await otherRow.evaluate(row => row.classList.contains('assigned-applicant-row')));
     assert(!(await otherRow.evaluate(row => row.classList.contains('rejected-applicant-row'))), 'Assigned-elsewhere students should not look rejected');
     assert.equal(await otherRow.locator('.applicant-name-normal-link').evaluate(el => getComputedStyle(el).color), 'rgb(148, 163, 184)');
     const actionSort = page.getByRole('button', { name: 'Sort applicants by Action', exact: true });
-    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned', 'Assigned to another project']);
+    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned to another project']);
     await actionSort.click();
-    assert.deepEqual(await actionOrder(), ['Assigned', 'Unassigned', 'Unassigned', 'Assigned to another project']);
+    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned to another project']);
     await page.screenshot({ path: `${output}/applicant-list-assigned-first.png`, fullPage: true });
     await actionSort.click();
-    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned', 'Assigned to another project']);
+    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned to another project']);
     await page.getByRole('button', { name: 'Sort applicants by CGPA', exact: true }).click();
     assert.equal(await actionSort.locator('.applicant-column-sort-arrow').innerText(), '↕');
     await actionSort.click();
-    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned', 'Assigned to another project']);
+    assert.deepEqual(await actionOrder(), ['Unassigned', 'Unassigned', 'Assigned to another project']);
     await page.screenshot({ path: `${output}/applicant-list.png`, fullPage: true });
 
     const assertFocusKeepsApplicants = async () => {
@@ -192,7 +200,7 @@ const applicants = [
     await page.getByRole('button', { name: 'Approve Lee Wei Jie', exact: true }).click();
     await centered();
     assert.match(await modal().innerText(), /Lee Wei Jie/);
-    assert.match(await modal().innerText(), /SmartAR Farm Explorer/);
+    assert.equal(await modal().locator('#applicant-decision-project').innerText(), 'Student: Lee Wei Jie');
     assert.equal(writes.length, 0, 'Opening confirmation must not save anything');
     assert(await modal().getByRole('button', { name: 'Cancel', exact: true }).evaluate(el => el === document.activeElement));
     await page.screenshot({ path: `${output}/approve-confirmation.png`, fullPage: true });
@@ -209,7 +217,7 @@ const applicants = [
 
     await page.getByRole('button', { name: 'Reject LOW EN ZI', exact: true }).click();
     failNextWrite = true;
-    await modal().getByRole('button', { name: 'Yes, reject', exact: true }).click();
+    await modal().getByRole('button', { name: 'Reject', exact: true }).click();
     await modal().getByRole('alert').waitFor();
     assert.match(await modal().getByRole('alert').innerText(), /already has a confirmed/);
     await modal().getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -217,7 +225,7 @@ const applicants = [
     await page.getByRole('button', { name: 'Approve Lee Wei Jie', exact: true }).click();
     holdWrite = true;
     const started = new Promise(resolve => { announceWrite = resolve; });
-    await modal().getByRole('button', { name: 'Yes, approve', exact: true }).click();
+    await modal().getByRole('button', { name: 'Approve', exact: true }).click();
     await started;
     assert(await modal().getByRole('button', { name: 'Saving…', exact: true }).isDisabled());
     assert(await modal().getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
@@ -226,6 +234,8 @@ const applicants = [
     releaseWrite();
     await modal().waitFor({ state: 'detached' });
     await actionStatusIs('Lee Wei Jie', 'Assigned');
+    assert.equal(await page.locator('.selected-student-card .badge').innerText(), '2/2');
+    assert.equal(await page.locator('.applicant-review-heading .badge').innerText(), '2');
     await disabled('Approve LOW EN ZI');
     assert(!(await page.getByRole('button', { name: 'Reject LOW EN ZI', exact: true }).isDisabled()), 'Quota should not prevent rejection');
 
@@ -233,17 +243,18 @@ const applicants = [
     await page.getByRole('button', { name: 'Review LOW EN ZI', exact: true }).click();
     await page.getByRole('heading', { name: 'Student Profile', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Reject LOW EN ZI', exact: true }).click();
-    await modal().getByRole('button', { name: 'Yes, reject', exact: true }).click();
+    await modal().getByRole('button', { name: 'Reject', exact: true }).click();
     await modal().waitFor({ state: 'detached' });
-    await page.locator('.sticky-actions .applicant-action-status').getByText('Rejected', { exact: true }).waitFor();
+    await page.locator('.ai-review-card .sticky-actions .badge.red').getByText('Rejected', { exact: true }).waitFor();
     await noDecisionButtons('LOW EN ZI');
     await openList();
     await actionStatusIs('LOW EN ZI', 'Rejected');
-    assert.deepEqual(await actionOrder(), ['Assigned', 'Assigned', 'Rejected', 'Assigned to another project']);
+    assert.deepEqual(await actionOrder(), ['Rejected', 'Assigned to another project']);
     assert.equal(writes.length, 3, 'Only confirmed actions should send writes, including the simulated error');
 
     await page.getByRole('button', { name: 'Review Sara Lim', exact: true }).click();
-    await page.locator('.sticky-actions .applicant-action-status').getByText('Assigned to another project', { exact: true }).waitFor();
+    await page.locator('.ai-review-card .sticky-actions .badge.blue').getByText('Assigned to another project', { exact: true }).waitFor();
+    await page.screenshot({ path: `${output}/student-profile-assigned-elsewhere.png`, fullPage: true });
     await noDecisionButtons('Sara Lim');
     const profileReadsBeforeFocus = applicantReads;
     await page.evaluate(async () => {
@@ -282,14 +293,14 @@ const applicants = [
     await actionStatusIs('LOW EN ZI', 'Rejected');
     await page.screenshot({ path: `${output}/applicant-assigned-elsewhere.png`, fullPage: true });
     await page.getByRole('button', { name: 'Review Lee Wei Jie', exact: true }).click();
-    await page.locator('.sticky-actions .applicant-action-status').getByText('Assigned to another project', { exact: true }).waitFor();
+    await page.locator('.ai-review-card .sticky-actions .badge.blue').getByText('Assigned to another project', { exact: true }).waitFor();
     await noDecisionButtons('Lee Wei Jie');
 
     // The saved rejection reason, rather than the current clock, identifies expiry.
     applicants[3].review_policy = { ...applicants[3].review_policy, closes_at: '2021-01-01T00:00:00Z' };
     applicants.push({
       ...applicants[3], ranking_id: 999, student_id: 25, student_name: 'Expired Student',
-      decision_reason: 'Decision deadline passed without a lecturer decision.',
+      decision_reason: 'No decision submitted by supervisor before deadline.',
     });
     await openList();
     await actionStatusIs('Expired Student', 'Rejected. Deadline passed');
@@ -298,7 +309,13 @@ const applicants = [
     assert(await rowFor('Expired Student').evaluate(row => row.classList.contains('rejected-applicant-row')));
     await page.screenshot({ path: `${output}/applicant-deadline-rejection.png`, fullPage: true });
     await page.getByRole('button', { name: 'Review Expired Student', exact: true }).click();
-    await page.locator('.sticky-actions .applicant-action-status').getByText('Rejected. Deadline passed', { exact: true }).waitFor();
+    await page.locator('.ai-review-card .sticky-actions .badge.red').getByText('Rejected. Deadline passed', { exact: true }).waitFor();
+    assert.equal(await page.locator('.student-project-title-card .badge').count(), 0,
+      'The rejection badge belongs in the Allocation score panel, not beneath the project title.');
+    assert.equal(await page.getByText('Rejected. Deadline passed', { exact: true }).count(), 1,
+      'The rejection badge must replace the plain status text without duplicates.');
+    assert.equal(await page.getByText('No decision submitted by supervisor before deadline.', { exact: true }).count(), 0);
+    await page.screenshot({ path: `${output}/student-profile-deadline-rejection.png`, fullPage: true });
     await noDecisionButtons('Expired Student');
     assert.equal(writes.length, 3, 'Displaying existing assignments must not change application decisions');
 
@@ -318,15 +335,18 @@ const applicants = [
 
     await page.getByRole('button', { name: `Review ${assignedName}`, exact: true }).click();
     await page.locator('.sticky-actions').getByRole('button', { name: removeName, exact: true }).click();
-    await modal().getByRole('button', { name: 'Yes, remove', exact: true }).click();
+    await modal().getByRole('button', { name: 'Remove', exact: true }).click();
     await modal().waitFor({ state: 'detached' });
     await page.getByRole('button', { name: `Approve ${assignedName}`, exact: true }).waitFor();
     assert(!(await page.getByRole('button', { name: `Approve ${assignedName}`, exact: true }).isDisabled()));
     assert.equal(title.allocated_count, 0, 'Removal must free the project place');
     assert(!title.student_names.includes(assignedName));
     await openList();
+    assert.equal(await page.locator('.assigned-student-table').count(), 0, 'Removing the last assigned student must clear the top table');
+    assert.equal(await page.locator('.selected-student-card .badge').innerText(), '0/2');
+    assert.equal(await page.locator('.applicant-review-board-card tbody tr').filter({ has: page.getByRole('button', { name: assignedName, exact: true }) }).count(), 1, 'Removed students return to the Applicant List');
     await page.getByRole('button', { name: `Approve ${assignedName}`, exact: true }).click();
-    await modal().getByRole('button', { name: 'Yes, approve', exact: true }).click();
+    await modal().getByRole('button', { name: 'Approve', exact: true }).click();
     await modal().waitFor({ state: 'detached' });
     await actionStatusIs(assignedName, 'Assigned');
     assert.equal(writes.length, 5, 'Removal and reassignment each need a confirmed action');
@@ -348,6 +368,18 @@ const applicants = [
     await actionStatusIs(assignedName, 'Assigned');
     await page.screenshot({ path: `${output}/applicant-removal-deadline.png`, fullPage: true });
     assert.equal(writes.length, 5, 'Deadline must keep existing assignments unchanged');
+
+    // An assigned-only project keeps its approved row above an empty Applicant List.
+    applicants.splice(0, applicants.length, applicants[1]);
+    await page.goto(`${base}/lecturer/projects`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: `View applicants for ${title.title}` }).click();
+    await page.locator('.applicant-review-board-card .empty-table-message').waitFor();
+    await actionStatusIs(assignedName, 'Assigned');
+    assert.equal(await page.locator('.applicant-review-board-card .empty-table-message').innerText(), 'No application');
+    assert.equal(await page.locator('.applicant-review-heading .badge').innerText(), '0');
+    assert.equal(await page.locator('.selected-student-card .badge').innerText(), '1/2');
+    assert.equal(await page.locator('.applicant-review-board-card .empty-table-message').evaluate(cell => getComputedStyle(cell).textAlign), 'center');
+    await page.screenshot({ path: `${output}/assigned-table-empty-applicants.png`, fullPage: true });
     assert.deepEqual(errors, []);
     console.log('PASS: Applicant approvals/rejections, removal/reassignment from list and profile, deadline lock without reload, confirmation/cancel, API errors, quota and mobile layout; all requests mocked.');
   } catch (error) {

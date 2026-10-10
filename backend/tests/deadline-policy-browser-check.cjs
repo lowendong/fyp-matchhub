@@ -305,7 +305,7 @@ function submissionState() {
     await student.getByLabel('Project title', { exact: true }).fill('New own FYP topic');
     await student.getByLabel('Project description', { exact: true }).fill('A student proposed software system.');
     await student.getByLabel('Expected outcome', { exact: true }).fill('An evaluated prototype.');
-    assert.equal(await student.getByRole('button', { name: 'Submit proposal', exact: true }).isDisabled(), true);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), true);
     await student.screenshot({ path: `${output}/student-closed-own-title.png`, fullPage: true });
     await editEvent(4);
     await ownDeadlineCard.getByLabel('Closing time', { exact: true }).fill(myInput(at(2)));
@@ -313,7 +313,7 @@ function submissionState() {
     await waitForSaved(4);
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
     await student.locator('.activity-deadline-notice .badge').filter({ hasText: /^Open$/ }).waitFor();
-    assert.equal(await student.getByRole('button', { name: 'Submit proposal', exact: true }).isEnabled(), true);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isEnabled(), true);
     assert.equal(await student.getByLabel('Project title', { exact: true }).inputValue(), 'New own FYP topic', 'Deadline refresh must preserve form edits.');
     await editEvent(4);
     await ownDeadlineCard.getByLabel('Opening time', { exact: true }).fill(myInput(at(1)));
@@ -321,7 +321,7 @@ function submissionState() {
     await waitForSaved(4);
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
     await student.locator('.activity-deadline-notice .badge').filter({ hasText: 'Upcoming' }).waitFor();
-    assert.equal(await student.getByRole('button', { name: 'Submit proposal', exact: true }).isDisabled(), true);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), true);
 
     // New events join the compact list; deletion skips confirmation and failures keep the row.
     await createForm.getByLabel('Event title', { exact: true }).fill('Calendar event to delete');

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -6,7 +6,7 @@ from app.models.announcement import Announcement
 from app.models.student_profile import StudentProfile
 from app.models.user import User
 from app.routers.auth import get_current_user
-from app.schemas.announcement import AnnouncementCreate, AnnouncementOut, AnnouncementUpdate
+from app.schemas.announcement import AnnouncementCreate, AnnouncementOut
 
 
 router = APIRouter(prefix="/announcements", tags=["Announcements"])
@@ -59,7 +59,7 @@ def programme_to_audience(programme: str | None) -> str | None:
     return None
 
 
-def validate_and_clean(payload: AnnouncementCreate | AnnouncementUpdate) -> dict[str, str]:
+def validate_and_clean(payload: AnnouncementCreate) -> dict[str, str]:
     title = payload.title.strip()
     audience = payload.audience.strip()
     message = payload.message.strip()
@@ -101,10 +101,9 @@ def create_announcement(
     return announcement
 
 
-@router.put("/coordinator/{announcement_id}", response_model=AnnouncementOut)
-def update_announcement(
+@router.delete("/coordinator/{announcement_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_announcement(
     announcement_id: int,
-    payload: AnnouncementUpdate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -113,13 +112,9 @@ def update_announcement(
     if not announcement:
         raise HTTPException(status_code=404, detail="Announcement not found.")
 
-    values = validate_and_clean(payload)
-    for field, value in values.items():
-        setattr(announcement, field, value)
-
+    db.delete(announcement)
     db.commit()
-    db.refresh(announcement)
-    return announcement
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/student", response_model=list[AnnouncementOut])

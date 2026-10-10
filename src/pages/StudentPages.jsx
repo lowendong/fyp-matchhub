@@ -53,20 +53,35 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
   }, [currentUser?.id]);
 
   useEffect(() => {
+    let cancelled = false;
+    let requestId = 0;
     async function loadAnnouncements() {
+      const currentRequest = ++requestId;
       try {
         setAnnouncementsLoading(true);
         setAnnouncementsError('');
         const data = await announcementApi.listForStudent();
+        if (cancelled || currentRequest !== requestId) return;
         setLatestAnnouncements(Array.isArray(data) ? data : []);
       } catch (loadError) {
+        if (cancelled || currentRequest !== requestId) return;
         setAnnouncementsError(loadError.message || 'Failed to load announcements.');
       } finally {
-        setAnnouncementsLoading(false);
+        if (!cancelled && currentRequest === requestId) setAnnouncementsLoading(false);
       }
     }
 
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') loadAnnouncements();
+    };
     loadAnnouncements();
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, [currentUser?.id]);
 
   useEffect(() => {
@@ -513,6 +528,20 @@ function getSuitabilityComponentList(componentScores) {
   ].filter(Boolean);
 }
 
+function getProjectRankingMessage(policy) {
+  if (policy.status === 'Policy unavailable') return 'Unable to check submission deadlines.';
+
+  const messages = {
+    'The submission cutoff has been reached.': 'The application deadline has passed.',
+    'The closing time has been reached.': 'The application deadline has passed.',
+    'The opening time has not been reached.': 'Applications are not open yet.',
+    'Ranking is locked. Lecturer review has started.': 'Applications are close.',
+    'Round 2 opens after the Round 1 review deadline.': 'Waiting for Round 2 application to open.',
+  };
+
+  return messages[policy.reason] || policy.reason;
+}
+
 export function BrowseProjects({ setCurrentPage, routeParams = {} }) {
   const linkedTitleId = routeParams.titleId;
   const { getPolicy } = useActivityPolicies();
@@ -864,7 +893,9 @@ useEffect(() => {
             )}
             {!showDetailRankingAction && (
               <div className="form-alert info">
-                View only. You can rank FYP titles from your own department only.
+                {!rankingPolicy.can_submit
+                  ? getProjectRankingMessage(rankingPolicy)
+                  : 'You can only rank titles from your department.'}
               </div>
             )}
           </Card>
@@ -1169,6 +1200,7 @@ function convertProposalLecturer(lecturer) {
     id: lecturer.id,
     name: lecturer.name,
     initials: lecturer.initials,
+    profilePictureUrl: lecturer.profile_picture_url || '',
     department: lecturer.department,
     field: lecturer.field,
     email: lecturer.email,
@@ -2504,6 +2536,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
   const majorFields = ['Software Engineering', 'Computer System & Network', 'Artificial Intelligence', 'Information System', 'Multimedia'];
   const [selectedField, setSelectedField] = useState(majorFields[0]);
   const [proposalLecturerList, setProposalLecturerList] = useState([]);
+  const [previewLecturerId, setPreviewLecturerId] = useState(null);
   const [approvedProposals, setApprovedProposals] = useState([]);
   const [approvedTitlesLoading, setApprovedTitlesLoading] = useState(true);
   const [approvedTitlesError, setApprovedTitlesError] = useState('');
@@ -2602,6 +2635,10 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     }
   }, [mode, routeParams.lecturerId, routeParams.proposalId]);
+
+  useEffect(() => {
+    setPreviewLecturerId(null);
+  }, [mode, routeParams.lecturerId, proposalListView]);
 
   useLayoutEffect(() => {
     if (mode !== 'list' || proposalListView !== 'lecturers' || proposalLoading || !supervisorListScroll.current) return;
@@ -2778,6 +2815,8 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
 
     const nextFieldErrors = {};
     if (!formData.title.trim()) nextFieldErrors.title = 'Please enter a project title.';
+    if (!formData.collaborator.trim()) nextFieldErrors.collaborator = 'Potential collaborator is required.';
+    if (!formData.tools.trim()) nextFieldErrors.tools = 'Tools is required.';
     if (!formData.description.trim()) nextFieldErrors.description = 'Please enter a project description.';
     if (!formData.outcome.trim()) nextFieldErrors.outcome = 'Please enter the expected outcome.';
     setProposalFieldErrors(nextFieldErrors);
@@ -2810,10 +2849,10 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
         lecturer_user_id: selectedLecturer.id,
         title: formData.title.trim(),
         area: formData.area,
-        collaborator: formData.collaborator.trim() || null,
-        tools: formData.tools.trim() || null,
-        description: formData.description.trim() || null,
-        outcome: formData.outcome.trim() || null,
+        collaborator: formData.collaborator.trim(),
+        tools: formData.tools.trim(),
+        description: formData.description.trim(),
+        outcome: formData.outcome.trim(),
       });
 
       confirmPathway?.('proposal');
@@ -2828,6 +2867,36 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
     } finally {
       setProposalSubmitting(false);
     }
+  }
+
+  function renderLecturerAvatar(lecturer, className) {
+    const avatar = <Avatar name={lecturer.name} imageUrl={lecturer.profilePictureUrl} className={className} />;
+    if (!lecturer.profilePictureUrl) return avatar;
+
+    return (
+      <button
+        type="button"
+        className="lecturer-profile-picture-button"
+        aria-label={`View ${lecturer.name} profile picture`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setPreviewLecturerId(lecturer.id);
+        }}
+      >
+        {avatar}
+      </button>
+    );
+  }
+
+  function renderLecturerPictureViewer() {
+    const lecturer = proposalLecturerList.find(item => item.id === previewLecturerId);
+    return lecturer?.profilePictureUrl ? (
+      <ProfilePictureViewer
+        name={lecturer.name}
+        imageUrl={lecturer.profilePictureUrl}
+        onClose={() => setPreviewLecturerId(null)}
+      />
+    ) : null;
   }
 
   function renderHero(title, trail, onBack = null) {
@@ -2864,7 +2933,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
   if (mode === 'approved-detail' && selectedApprovedProposal) {
     return (
       <div className="proposal-page-shell own-proposal-page">
-        {renderHero('Approved Title Details', 'Approved Titles', () => navigate(`${proposalBasePath}/approved-titles`))}
+        {renderHero('Approved Title Details', 'Approved Titles Details', () => navigate(`${proposalBasePath}/approved-titles`))}
         <section className="proposal-flow-content">
           <Card className="project-details-card approved-proposal-detail-card">
             <div className="approved-proposal-title"><h2>{selectedApprovedProposal.title}</h2><Badge tone="green">Approved</Badge></div>
@@ -2900,7 +2969,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             <div className="lecturer-detail-stack lecturer-detail-sidebar">
             <Card className="lecturer-info-card">
               <div className="lecturer-info-top">
-                <div className="lecturer-avatar-large">{selectedLecturer.initials}</div>
+                {renderLecturerAvatar(selectedLecturer, 'lecturer-avatar-large')}
                 <div>
                   <h2>{selectedLecturer.name}</h2>
                   <span>{selectedLecturer.email}</span>
@@ -2981,14 +3050,16 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                 </div>
                 <div className="lecturer-proposal-submit-actions">
                   <div className="lecturer-proposal-submit-buttons">
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      onClick={openProposalForm}
-                      disabled={proposalWithdrawing || proposalSubmitting || !proposalPolicy.can_submit || !selectedLecturerAllowed || (hasSubmittedToSelectedLecturer && !canReviseSelectedProposal) || submissionBlockedByLimit}
-                    >
-                      {canReviseSelectedProposal ? '+ Resubmit' : hasSubmittedToSelectedLecturer ? 'Submitted' : '+ Submit'}
-                    </button>
+                    {(!hasSubmittedToSelectedLecturer || canReviseSelectedProposal) && (
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={openProposalForm}
+                        disabled={proposalWithdrawing || proposalSubmitting || !proposalPolicy.can_submit || !selectedLecturerAllowed || submissionBlockedByLimit}
+                      >
+                        {canReviseSelectedProposal ? '+ Resubmit' : '+ Submit'}
+                      </button>
+                    )}
                     {canWithdrawSelectedProposal && (
                       <button
                         type="button"
@@ -3003,9 +3074,6 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                   {!selectedLecturerAllowed && (
                     <small className="proposal-limit-text">Only can submit your own FYP titles to supervisors from your own department.</small>
                   )}
-                  {hasSubmittedToSelectedLecturer && !canReviseSelectedProposal && (
-                    <small className="proposal-limit-text">Only one active own FYP title can be submitted to the same lecturer.</small>
-                  )}
                   {submissionBlockedByLimit && (
                     <small className="proposal-limit-text">You have reached the maximum of 5 active proposals.</small>
                   )}
@@ -3014,6 +3082,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             </div>
           </div>
         </section>
+        {renderLecturerPictureViewer()}
       </div>
     );
   }
@@ -3039,34 +3108,40 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             </div>
 
             <div className="form-grid">
-              <Field label="Project title" error={proposalFieldErrors.title}>
+              <Field label="Project title" required error={proposalFieldErrors.title}>
                 <input
                   name="title"
+                  required
                   value={formData.title}
                   onChange={(event) => updateProposalField('title', event.target.value)}
                   placeholder="Enter your proposed FYP title"
                 />
               </Field>
-              <Field label="Potential collaborator" error={proposalFieldErrors.collaborator}>
+              <Field label="Potential collaborator" required error={proposalFieldErrors.collaborator}>
                 <input
+                  name="collaborator"
+                  required
                   value={formData.collaborator}
                   onChange={(event) => updateProposalField('collaborator', event.target.value)}
-                  placeholder="Optional collaborator name"
+                  placeholder="Enter potential collaborator name"
                 />
               </Field>
             </div>
 
-            <Field label="Tools" error={proposalFieldErrors.tools}>
+            <Field label="Tools" required error={proposalFieldErrors.tools}>
                 <input
+                  name="tools"
+                  required
                   value={formData.tools}
                   onChange={(event) => updateProposalField('tools', event.target.value)}
                   placeholder="Example: React.js, Python, MySQL"
                 />
               </Field>
 
-            <Field label="Project description" error={proposalFieldErrors.description}>
+            <Field label="Project description" required error={proposalFieldErrors.description}>
               <textarea
                 name="description"
+                required
                 rows="6"
                 value={formData.description}
                 onChange={(event) => updateProposalField('description', event.target.value)}
@@ -3074,9 +3149,10 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
               />
             </Field>
 
-            <Field label="Expected outcome" error={proposalFieldErrors.outcome}>
+            <Field label="Expected outcome" required error={proposalFieldErrors.outcome}>
               <textarea
                 name="outcome"
+                required
                 rows="5"
                 value={formData.outcome}
                 onChange={(event) => updateProposalField('outcome', event.target.value)}
@@ -3087,7 +3163,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             <div className="proposal-form-actions">
               <button type="button" className="ghost-btn" onClick={() => navigate(`${proposalBasePath}/supervisors/${encodeURIComponent(selectedLecturer.id)}`)}>Cancel</button>
               <button type="button" className="primary-btn" disabled={!canSubmit} onClick={submitToLecturer}>
-                {proposalSubmitting ? 'Submitting...' : 'Submit proposal'}
+                {proposalSubmitting ? 'Submitting...' : 'Submit'}
               </button>
             </div>
           </Card>
@@ -3100,7 +3176,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
 
   return (
     <div className="proposal-page-shell own-proposal-page">
-      {renderHero('Propose Own FYP Title', 'Choose Lecturer', () => setCurrentPage('applicationPath'))}
+      {renderHero('Propose Own FYP Title', 'Propose Own FYP Title', () => setCurrentPage('applicationPath'))}
 
       <section className="proposal-flow-content">
         {proposalError && <div className="form-alert error">{proposalError}</div>}
@@ -3169,7 +3245,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                       <td>{index + 1}</td>
                       <td>
                         <div className="lecturer-table-name">
-                          <span className="lecturer-avatar-small">{lecturer.initials}</span>
+                          {renderLecturerAvatar(lecturer, 'lecturer-avatar-small')}
                           <div>
                             <strong>{lecturer.name}</strong>
                             <small>{lecturer.email}</small>
@@ -3230,6 +3306,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
           )}
         </Card>
       </section>
+      {renderLecturerPictureViewer()}
     </div>
   );
 }
@@ -3306,10 +3383,9 @@ export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
             <div className="project-detail-title-row">
               <h2>{proposal.title}</h2>
               <Badge tone="blue">Pathway 2</Badge>
+              <StatusPill status={proposal.status === 'Submitted' ? 'Pending' : proposal.status} />
             </div>
 
-            <StatusPill status={proposal.status} />
-            {(proposal.decisionReason || proposal.lecturerResponse) && <p>{proposal.decisionReason || proposal.lecturerResponse}</p>}
             <div className="requirement-grid">
               <div>
                 <strong>Potential collaborator</strong>
@@ -3658,20 +3734,35 @@ export function TemplatePage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    async function loadTemplates() {
+    let cancelled = false;
+    let latestRequest = 0;
+    async function loadTemplates(initial = false) {
+      const requestId = ++latestRequest;
       try {
-        setLoading(true);
-        setError('');
+        if (initial) setLoading(true);
         const data = await templateFileApi.list();
+        if (cancelled || requestId !== latestRequest) return;
         setTemplates(Array.isArray(data) ? data : []);
+        setError('');
       } catch (loadError) {
-        setError(loadError.message || 'Failed to load template files.');
+        if (!cancelled && requestId === latestRequest) setError(loadError.message || 'Failed to load template files.');
       } finally {
-        setLoading(false);
+        if (!cancelled && requestId === latestRequest) setLoading(false);
       }
     }
 
-    loadTemplates();
+    const refresh = () => loadTemplates();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    loadTemplates(true);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, []);
 
   function formatUploadedDateTime(value) {
@@ -3749,12 +3840,9 @@ export function TemplatePage() {
 
       <section className="template-content">
         <Card className="template-list-card">
-          <div className="template-list-header">
-            <h2>Uploaded Files</h2>
-          </div>
           {error && <div className="form-alert error">{error}</div>}
           <div className="template-table-wrap">
-            <table className="template-table">
+            <table className={`template-table${templates.length === 0 ? ' template-table-empty' : ''}`}>
               <thead>
                 <tr>
                   <th>No</th>
@@ -3796,7 +3884,7 @@ export function TemplatePage() {
                 })}
                 {!loading && templates.length === 0 && (
                   <tr>
-                    <td colSpan="4" className="empty-table-message">No template file has been uploaded yet.</td>
+                    <td colSpan="4" className="empty-table-message">No file.</td>
                   </tr>
                 )}
                 {loading && (

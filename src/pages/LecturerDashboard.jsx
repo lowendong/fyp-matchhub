@@ -21,9 +21,6 @@ function Icon({ name, ...props }) {
     evaluation: <><path d="M9 5H5v16h14V5h-4M9 3h6v4H9Z" /><path d="m8 14 3 3 5-6" /></>,
     arrow: <path d="m9 5 7 7-7 7" />,
     check: <><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></>,
-    collaboration: <><circle cx="9" cy="7" r="3" /><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v2" /></>,
-    template: <><path d="M4 3h16v18H4ZM4 9h16M10 9v12" /></>,
-    messages: <path d="M21 4H3v13h5l4 4 4-4h5Z" />,
   };
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>{paths[name]}</svg>;
 }
@@ -90,7 +87,7 @@ function DashboardContent({ setCurrentPage, currentUser }) {
       <header className="ld-header lecturer-dashboard-hero-row">
         <div>
           <h1>Welcome {welcomeName}!</h1>
-          <p><Breadcrumb>Dashboard</Breadcrumb></p>
+          <p><Breadcrumb>Dashboard • Latest Updated</Breadcrumb></p>
         </div>
       </header>
 
@@ -116,7 +113,7 @@ function DashboardContent({ setCurrentPage, currentUser }) {
           {titlesLoading ? <div className="ld-empty" role="status">Loading your project titles…</div> : data.titles === null ? <div className="ld-empty">Project titles could not be loaded.</div> : recentTitles.length === 0 ? (
             <div className="ld-empty"><span className="ld-empty-icon"><Icon name="projects" /></span><h3>No FYP titles yet</h3><p>Create a title in FYP Project to get started.</p><button type="button" className="ld-text-link" onClick={() => setCurrentPage('lecturerProjects')}>Open FYP Project<Icon name="arrow" /></button></div>
           ) : <div className="ld-title-list">
-            <div className="ld-list-labels"><span>Project title</span><span>Status</span></div>
+            <div className="ld-list-labels"><span>Title</span><span>Status</span></div>
             {recentTitles.map((title) => {
               const [label, tone] = titleStatuses[title.status] || [title.status || 'Unknown', 'gray'];
               return <button type="button" className="ld-title-row" key={title.id} onClick={() => setCurrentPage('lecturerProjects')}>
@@ -148,14 +145,6 @@ function DashboardContent({ setCurrentPage, currentUser }) {
         </section>
       </div>
 
-      <section className="ld-shortcuts" aria-label="Workspace shortcuts">
-        <h2>Workspace shortcuts</h2>
-        <div>{[
-          ['collaboration', 'Collaboration', 'View project collaborations', 'collaboratorProposals'],
-          ['template', 'Templates', 'Find FYP forms and documents', 'template'],
-          ['messages', 'Messages', 'Keep in touch with students', 'messages'],
-        ].map(([icon, label, description, page]) => <button type="button" key={page} onClick={() => setCurrentPage(page)}><Icon name={icon} /><span><strong>{label}</strong><span>{description}</span></span><Icon name="arrow" /></button>)}</div>
-      </section>
     </div>
   );
 }

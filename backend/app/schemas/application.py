@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RankingSubmitRequest(BaseModel):
@@ -35,10 +35,15 @@ class OwnProposalCreateRequest(BaseModel):
     application_round: int | None = Field(default=None, ge=1, le=2)
     title: str = Field(..., min_length=1, max_length=255)
     area: str | None = None
-    collaborator: str | None = None
-    tools: str | None = None
-    description: str | None = None
-    outcome: str | None = None
+    collaborator: str = Field(..., min_length=1)
+    tools: str = Field(..., min_length=1)
+    description: str = Field(..., min_length=1)
+    outcome: str = Field(..., min_length=1)
+
+    @field_validator("title", "collaborator", "tools", "description", "outcome", mode="before")
+    @classmethod
+    def strip_required_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class OwnProposalReviewRequest(BaseModel):
@@ -87,6 +92,8 @@ class OwnProposalResponse(BaseModel):
     decision_reason: str | None = None
     can_review: bool = False
     review_block_reason: str | None = None
+    can_remove_approval: bool = False
+    project_allocation_id: int | None = None
 
 
 class ApprovedOwnProposalResponse(BaseModel):
@@ -120,6 +127,7 @@ class ProposalLecturerResponse(BaseModel):
     id: int
     name: str
     initials: str
+    profile_picture_url: str | None = None
     department: str
     field: str
     email: str

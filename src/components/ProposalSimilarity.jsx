@@ -100,7 +100,7 @@ export function ProposalMatchList({ review, category, renderCategory, renderMatc
                     <td className="proposal-match-lecturer">{item.lecturer_name || 'Not available'}</td>
                     <td><span className="proposal-match-score">{(item.score * 100).toFixed(1)}%</span></td>
                   </tr>
-                )) : <tr><td colSpan={3} className="empty-note">No matches in this category.</td></tr>}
+                )) : <tr><td colSpan={3} className="empty-note">No similar titles found.</td></tr>}
               </tbody>
             </table>
           </div>}
@@ -149,7 +149,7 @@ export function ProposalSimilarityPage({ proposal, category, topicKey, returnTo 
               <>
                 <div className="proposal-published-heading">
                   <div>
-                    <p className="proposal-project-source">{published.source === 'student' || category === 'student' ? 'Students proposed topic' : 'Lecturer proposed topic'}</p>
+                    {(published.source === 'student' || category === 'student') && <p className="proposal-project-source">Students proposed topic</p>}
                     <h2>{published.title}</h2>
                   </div>
                   {match && <div className="proposal-published-score"><span>Similarity</span><strong>{(match.score * 100).toFixed(1)}%</strong></div>}

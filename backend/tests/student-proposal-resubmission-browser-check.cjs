@@ -16,12 +16,15 @@ const initialProposals = () => Array.from({ length: 5 }, (_, index) => ({
 let proposals = initialProposals();
 let submissionOpen = true;
 let delayLecturerLoad = false;
+let lecturerPhotoVersion = 1;
+let lecturerHasPhoto = true;
 const otherStudentSubmission = {
   id: 900, student_id: 21, student_name: 'Another Student', lecturer_user_id: 101,
   title: 'Another student topic', status: 'Submitted', submitted_at: '2026-09-27T10:00:00',
 };
 const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
   id: 101 + index, name: `Lecturer ${index + 1}`, initials: `L${index + 1}`,
+  profile_picture_url: index === 0 && lecturerHasPhoto ? `/auth/users/101/profile-picture?v=${lecturerPhotoVersion}` : null,
   field: 'Software Engineering', department: 'Department of Software Engineering',
   email: `lecturer${index + 1}@test.local`, proposal_quota: 2,
   accepted_scope: 'Academic software systems.', expected_level: 'An evaluated prototype.',
@@ -55,6 +58,10 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     await page.route('**/api/**', async route => {
       const request = route.request(), endpoint = new URL(request.url()).pathname;
       let body = [];
+      if (endpoint.endsWith('/auth/users/101/profile-picture')) {
+        return route.fulfill({ status: 200, contentType: 'image/svg+xml', body:
+          `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="${lecturerPhotoVersion === 1 ? '#2563eb' : '#16a34a'}"/><circle cx="60" cy="45" r="24" fill="white"/><path d="M20 120a40 40 0 0 1 80 0" fill="white"/></svg>` });
+      }
       if (endpoint.endsWith('/student/me/profile')) {
         body = { full_name: 'Student Test', matric_number: 'WIA230001', programme: 'Software Engineering',
           cgpa: 3.5, email: 'student@test.local', technical_skills: 'Python', tools_proficiency: 'React',
@@ -100,16 +107,22 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     const countIs = value => page.locator('.proposal-count-badge strong').getByText(value, { exact: true }).waitFor();
     const back = () => page.getByRole('button', { name: '←', exact: true }).click();
     const fillProposal = async title => {
-      await page.getByLabel('Project title', { exact: true }).fill(title);
+      await page.getByLabel('Project title *', { exact: true }).fill(title);
+      await page.getByLabel('Potential collaborator *', { exact: true }).fill('Faculty office');
+      await page.getByLabel('Tools *', { exact: true }).fill('React, Python');
       await page.locator('.proposal-form-card textarea').nth(0).fill('Revised academic planning project scope.');
       await page.locator('.proposal-form-card textarea').nth(1).fill('An evaluated working prototype.');
     };
     const submit = async lecturerId => {
-      const submitButton = page.getByRole('button', { name: 'Submit proposal', exact: true });
+      const submitButton = page.getByRole('button', { name: 'Submit', exact: true });
       assert(await submitButton.isEnabled(), `Submit disabled at ${page.url()}: ${JSON.stringify({ alerts: await page.locator('.form-alert').allTextContents(), fields: await page.locator('.proposal-form-card input, .proposal-form-card textarea').evaluateAll(elements => elements.map(element => ({ name: element.getAttribute('placeholder'), value: element.value }))), badge: await page.locator('.proposal-form-card .badge').allTextContents() })}`);
       await submitButton.click();
       await page.waitForURL(`${base}${proposalPath}/${lecturerId}`);
-      await page.getByRole('button', { name: 'Submitted', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Withdraw application', exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Submitted', exact: true }).count(), 0);
+      assert.equal(await page.locator('.lecturer-proposal-submit-buttons button').count(), 1,
+        'A submitted proposal should only show the withdrawal action.');
+      assert.equal(await page.getByText('Only one active own FYP title can be submitted to the same lecturer.', { exact: true }).count(), 0);
     };
 
     const checkListScrollReturn = async useBrowserBack => {
@@ -138,6 +151,61 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
       assert.deepEqual(restoredPosition, previousPosition, 'Returning should retain window and table scrolling after the list refresh');
       delayLecturerLoad = false;
     };
+    // The uploaded photo opens the shared viewer without triggering row navigation.
+    await open(proposalPath);
+    const pictureButton = page.getByRole('button', { name: 'View Lecturer 1 profile picture', exact: true });
+    const photoDialog = page.getByRole('dialog', { name: 'Lecturer 1 profile picture preview', exact: true });
+    const listPhoto = pictureButton.locator('img');
+    await listPhoto.waitFor();
+    await pictureButton.hover();
+    assert.equal(await pictureButton.evaluate(element => getComputedStyle(element).cursor), 'pointer');
+    assert.equal(await pictureButton.getAttribute('title'), null, 'Profile pictures must not show a hover tooltip.');
+    assert(await listPhoto.evaluate(image => image.complete && image.naturalWidth > 0));
+    const originalPhotoUrl = await listPhoto.getAttribute('src');
+    assert(originalPhotoUrl.endsWith('/auth/users/101/profile-picture?v=1'));
+    assert.equal(await page.locator('.proposal-lecturer-table tbody tr').nth(1).locator('img').count(), 0,
+      'Lecturers without an uploaded photo must keep their initials.');
+    await pictureButton.click();
+    await photoDialog.waitFor();
+    assert.equal(page.url(), `${base}${proposalPath}`, 'Clicking the photo must not open lecturer details.');
+    assert.equal(await photoDialog.locator('img').getAttribute('src'), originalPhotoUrl);
+    await page.screenshot({ path: `${output}/supervisor-photo-viewer-list.png`, animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await photoDialog.waitFor({ state: 'hidden' });
+    await pictureButton.focus();
+    await page.keyboard.press('Enter');
+    await photoDialog.waitFor();
+    await page.getByRole('button', { name: 'Close profile picture preview', exact: true }).click();
+    await photoDialog.waitFor({ state: 'hidden' });
+    assert.equal(page.url(), `${base}${proposalPath}`);
+
+    lecturerPhotoVersion = 2;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => document.querySelector('.lecturer-avatar-small img')?.src.endsWith('v=2'));
+    const updatedPhotoUrl = await listPhoto.getAttribute('src');
+    assert.notEqual(updatedPhotoUrl, originalPhotoUrl, 'A replacement upload must refresh the photo version.');
+    await page.locator('.proposal-lecturer-table tbody tr').first().getByRole('button', { name: 'View', exact: true }).click();
+    await page.waitForURL(`${base}${proposalPath}/101`);
+    assert.equal(await pictureButton.locator('img').getAttribute('src'), updatedPhotoUrl);
+    await pictureButton.click();
+    await photoDialog.waitFor();
+    assert.equal(await photoDialog.locator('img').getAttribute('src'), updatedPhotoUrl);
+    await page.screenshot({ path: `${output}/supervisor-photo-viewer-detail.png`, animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.screenshot({ path: `${output}/supervisor-photo-viewer-mobile.png`, animations: 'disabled' });
+    await page.locator('.profile-picture-viewer-backdrop').click({ position: { x: 5, y: 5 } });
+    await photoDialog.waitFor({ state: 'hidden' });
+    assert.equal(page.url(), `${base}${proposalPath}/101`, 'Closing the viewer must preserve the current details page.');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await back();
+    await page.waitForURL(`${base}${proposalPath}`);
+    lecturerHasPhoto = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await pictureButton.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.proposal-lecturer-table tbody tr').first().locator('img').count(), 0);
+    lecturerHasPhoto = true;
+
     await checkListScrollReturn(false);
     await checkListScrollReturn(true);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -170,7 +238,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     await countIs('4/5');
     await open(`${proposalPath}/101`);
     await page.getByRole('button', { name: '+ Resubmit', exact: true }).click();
-    assert.equal(await page.getByLabel('Project title', { exact: true }).inputValue(), 'Original topic 1');
+    assert.equal(await page.getByLabel('Project title *', { exact: true }).inputValue(), 'Original topic 1');
     await fillProposal('A better revised title');
     await submit(101);
     assert.equal(proposals.length, 5, 'Resubmission must reuse the withdrawn application');
@@ -206,7 +274,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     await page.getByRole('button', { name: 'View', exact: true }).first().click();
     await page.getByRole('button', { name: '+ Resubmit', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('input[placeholder="Enter your proposed FYP title"]')?.value === 'Original topic 1');
-    assert.equal(await page.getByLabel('Project title', { exact: true }).inputValue(), 'Original topic 1');
+    assert.equal(await page.getByLabel('Project title *', { exact: true }).inputValue(), 'Original topic 1');
     await fillProposal('Revised topic for the same lecturer');
     await submit(101);
     assert.equal(writes[0].lecturer_user_id, 101);
@@ -218,7 +286,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     assert(await page.getByRole('button', { name: '+ Submit', exact: true }).isDisabled());
     await open(`${proposalPath}/106/submit`);
     await fillProposal('Another title');
-    assert(await page.getByRole('button', { name: 'Submit proposal', exact: true }).isDisabled(), 'Direct form URLs must respect the limit');
+    assert(await page.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), 'Direct form URLs must respect the limit');
 
     // Alternatively, use the released slot for a different lecturer while keeping the rejected proposal.
     proposals = initialProposals();
@@ -236,7 +304,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     assert(await page.getByRole('button', { name: '+ Resubmit', exact: true }).isDisabled(), 'A used replacement slot must prevent a sixth active proposal');
     await open(`${proposalPath}/101/submit`);
     await fillProposal('Late revised topic');
-    assert(await page.getByRole('button', { name: 'Submit proposal', exact: true }).isDisabled());
+    assert(await page.getByRole('button', { name: 'Submit', exact: true }).isDisabled());
     assert.equal(writes.length, 2);
 
     await open('/student/status');
@@ -265,7 +333,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     });
     assert(mobileHeadingLines.every(line => mobileArrow.x + mobileArrow.width <= line.x || line.x + line.width <= mobileArrow.x || mobileArrow.y + mobileArrow.height <= line.y || line.y + line.height <= mobileArrow.y), `Mobile back arrow must not cover title text: ${JSON.stringify({ mobileArrow, mobileHeadingLines })}`);
     assert.deepEqual(errors, []);
-    console.log('PASS: Supervisor List restores window/table scrolling after the back arrow and browser Back, including mobile and delayed refreshes; withdrawal/edit/resubmit timestamps, deadlines, active slots, history and mobile layouts pass; all APIs mocked.');
+    console.log('PASS: Supervisor photos match the uploaded URL, refresh after replacement/removal, and open the shared viewer by click/keyboard in list/detail/mobile without row navigation; supervisor scrolling, proposal resubmission, deadlines, active slots and history pass; all APIs mocked.');
   } finally {
     if (browser) await browser.close();
     server.kill();

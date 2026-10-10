@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app.db import Base, get_db
 from app.models.lecturer_profile import LecturerProfile
 from app.models.user import User, UserRole
+from app.routers.application import router as application_router
 from app.routers.auth import get_current_user, router as auth_router
 from app.routers.coordinator_profile import router as coordinator_router
 from app.routers.lecturer_profile import router as lecturer_router
@@ -58,7 +59,7 @@ class StaffProfileTest(unittest.TestCase):
 
         # Importing app.main would seed the real database, so only include these routers.
         self.app = FastAPI()
-        for router in (auth_router, coordinator_router, lecturer_router):
+        for router in (auth_router, coordinator_router, lecturer_router, application_router):
             self.app.include_router(router, prefix="/api")
         self.app.dependency_overrides[get_db] = database
         self.app.dependency_overrides[get_current_user] = signed_in_user
@@ -183,6 +184,35 @@ class StaffProfileTest(unittest.TestCase):
                 self.assertIsNone(response.json()["profile_picture_url"])
                 self.assertFalse(second_path.exists())
                 self.assertEqual(self.client.get(f"/api/auth/users/{self.current_user_id}/profile-picture").status_code, 404)
+
+    def test_student_supervisor_directory_uses_current_uploaded_lecturer_photo(self):
+        lecturer_id = self.user_ids['Lecturer']
+        path = '/api/lecturer/me/profile/picture'
+
+        def supervisor_photo():
+            self.current_user_id = self.user_ids['Student']
+            response = self.client.get('/api/applications/student/own-proposals/lecturers')
+            self.assertEqual(response.status_code, 200)
+            lecturer = next(row for row in response.json() if row['id'] == lecturer_id)
+            self.assertNotIn('profile_picture_path', lecturer)
+            return lecturer['profile_picture_url']
+
+        self.assertIsNone(supervisor_photo())
+        previous_url = None
+        for color in ('navy', 'green'):
+            self.current_user_id = lecturer_id
+            response = self.client.post(path, files={'file': ('photo.png', self.png_bytes(color), 'image/png')})
+            self.assertEqual(response.status_code, 200)
+            photo_url = response.json()['profile_picture_url']
+            self.assertNotEqual(photo_url, previous_url)
+            self.assertEqual(self.client.get('/api/auth/me').json()['profile_picture_url'], photo_url)
+            self.assertEqual(supervisor_photo(), photo_url)
+            self.assertEqual(self.client.get(f'/api{photo_url}').status_code, 200)
+            previous_url = photo_url
+
+        self.current_user_id = lecturer_id
+        self.assertEqual(self.client.delete(path).status_code, 200)
+        self.assertIsNone(supervisor_photo())
 
     def test_invalid_photo_does_not_replace_the_saved_image(self):
         path = "/api/coordinator/me/profile/picture"

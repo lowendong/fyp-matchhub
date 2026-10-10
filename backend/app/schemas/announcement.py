@@ -9,10 +9,6 @@ class AnnouncementCreate(BaseModel):
     message: str = Field(..., min_length=1, max_length=5000)
 
 
-class AnnouncementUpdate(AnnouncementCreate):
-    pass
-
-
 class AnnouncementOut(BaseModel):
     id: int
     title: str

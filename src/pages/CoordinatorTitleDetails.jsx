@@ -102,7 +102,7 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
   const status = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected', revision_requested: 'Revision requested' }[project?.status];
   const returnTo = '/coordinator/title-review';
   return <div className="page-stack lecturer-create-title-page is-submitted-title-view coordinator-title-details-page">
-    <PageHeader title={status ? `${status} FYP Title` : 'Project details'} description="⌂ Pending FYP Title • Project Details"
+    <PageHeader title={status ? `${status} FYP Title` : 'Project details'} description={status ? `⌂ ${status} FYP Title • Project Details` : '⌂ Project Details'}
       backAction={<ProposalPageBack to={returnTo} label={location.state?.reviewContext?.selectedKey ? 'Back to similarity review' : 'Back to title review'} />} />
     <Card className="lecturer-create-form-card is-read-only-title">
       {loading ? <p role="status">Loading project details…</p> : error ? <>

@@ -119,7 +119,7 @@ export default function CoordinatorDashboard({ setCurrentPage, currentUser }) {
             {data.review.data === null ? <ResourceMessage resource={data.review} label="Submitted titles" onRetry={reload} /> : pendingTitles.length === 0 ? (
               <div className="coordinator-dashboard-empty"><span className="coordinator-dashboard-empty-icon"><Icon name="approved" /></span><h3>No titles awaiting review</h3><p>All submitted titles have been reviewed.</p></div>
             ) : <div className="coordinator-dashboard-review-list">
-              <div className="coordinator-dashboard-review-labels" aria-hidden="true"><span>Project title</span><span>Submitted</span></div>
+              <div className="coordinator-dashboard-review-labels" aria-hidden="true"><span>Title</span><span>Submitted On</span></div>
               <ul>{pendingTitles.slice(0, 5).map(title => <li key={title.key || title.id}>
                 <Link to={coordinatorTitlePath(title.id)} className="coordinator-dashboard-review-row">
                   <span className="coordinator-dashboard-row-copy"><strong>{title.title}</strong><span>{title.lecturer_name || 'Lecturer'}{title.department ? ` • ${title.department}` : ''}</span></span>
@@ -137,7 +137,7 @@ export default function CoordinatorDashboard({ setCurrentPage, currentUser }) {
               <button type="button" className="coordinator-dashboard-deadline-row" onClick={() => setCurrentPage('deadlines')}>
                 <span className="coordinator-dashboard-calendar" aria-hidden="true"><strong>{new Intl.DateTimeFormat('en-MY', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit' }).format(event.cutoff)}</strong><span>{new Intl.DateTimeFormat('en-MY', { timeZone: 'Asia/Kuala_Lumpur', month: 'short' }).format(event.cutoff)}</span></span>
                 <span className="coordinator-dashboard-row-copy"><strong>{event.title}</strong><time dateTime={event.closes_at || event.deadline_date}>{event.closes_at ? `Closes ${formatDate(event.closes_at, true)}` : `Due ${formatDate(event.deadline_date)}`}</time></span>
-                <span className="coordinator-dashboard-deadline-status"><Badge tone={event.state.status === 'Open' ? 'green' : event.state.status === 'Not open yet' ? 'blue' : 'gray'}>{event.state.status === 'Not open yet' ? 'Upcoming' : event.state.status}</Badge><Icon name="arrow" /></span>
+                <span className="coordinator-dashboard-deadline-status"><Badge tone={event.state.status === 'Open' ? 'green' : event.state.status === 'Not open yet' ? 'amber' : 'gray'}>{event.state.status === 'Not open yet' ? 'Upcoming' : event.state.status}</Badge><Icon name="arrow" /></span>
               </button>
             </li>)}</ul>}
             <div className="coordinator-dashboard-panel-footer"><button type="button" className="coordinator-dashboard-link" onClick={() => setCurrentPage('deadlines')}>Manage deadlines<Icon name="arrow" /></button></div>

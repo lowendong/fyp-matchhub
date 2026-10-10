@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -22,6 +23,38 @@ from app.schemas.application import OwnProposalCreateRequest, OwnProposalRespons
 from app.services.profile_completion import NO_PROJECT_EXPERIENCE
 from app.services.deadline_policy import activity_state
 from app.services.topic_similarity import load_topics
+
+
+class OwnProposalRequiredFieldsTest(unittest.TestCase):
+    def payload(self):
+        return {
+            'lecturer_user_id': 1, 'title': 'Academic planning assistant',
+            'collaborator': 'Faculty office', 'tools': 'React, Python',
+            'description': 'Help students plan their courses.', 'outcome': 'Working prototype',
+        }
+
+    def test_each_proposal_field_rejects_missing_null_empty_and_whitespace(self):
+        for field in ('title', 'collaborator', 'tools', 'description', 'outcome'):
+            for value in (None, '', ' \t\r\n '):
+                with self.subTest(field=field, value=value):
+                    payload = {**self.payload(), field: value}
+                    with self.assertRaises(ValidationError) as caught:
+                        OwnProposalCreateRequest(**payload)
+                    self.assertIn((field,), [error['loc'] for error in caught.exception.errors()])
+            with self.subTest(field=field, missing=True):
+                payload = self.payload()
+                del payload[field]
+                with self.assertRaises(ValidationError):
+                    OwnProposalCreateRequest(**payload)
+
+    def test_complete_proposal_trims_all_required_fields(self):
+        payload = self.payload()
+        request = OwnProposalCreateRequest(**{
+            field: f'  {value}  ' if isinstance(value, str) else value
+            for field, value in payload.items()
+        })
+        for field, value in payload.items():
+            self.assertEqual(getattr(request, field), value)
 
 
 class OwnProposalResubmissionTest(unittest.TestCase):
@@ -56,6 +89,7 @@ class OwnProposalResubmissionTest(unittest.TestCase):
     def submit(self, lecturer, title='Revised topic', description='Updated project scope'):
         return submit_my_own_proposal(OwnProposalCreateRequest(
             lecturer_user_id=lecturer.id, title=title, description=description, outcome='Working prototype',
+            collaborator='Faculty office', tools='React, Python',
         ), self.db, self.student)
 
     def reject(self, index=0):
@@ -83,7 +117,7 @@ class OwnProposalResubmissionTest(unittest.TestCase):
         original = self.initial[0]
         withdrawn = withdraw_my_own_proposal(original['id'], self.db, self.student)
         self.assertEqual(withdrawn['status'], 'Withdrawn')
-        self.assertEqual(withdrawn['decision_reason'], 'Proposal withdrawn. Resubmit while applications are open.')
+        self.assertEqual(withdrawn['decision_reason'], 'Proposal withdrawn.')
         self.assertEqual(withdrawn['title'], original['title'])
         self.assertEqual(withdrawn['description'], original['description'])
         self.assertEqual(withdrawn['submitted_at'], original['submitted_at'])

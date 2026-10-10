@@ -207,7 +207,7 @@ export default function DeadlinePage() {
                 {events.map(event => {
                   const state = event.saved.superseded ? { status: 'Previous window', can_submit: false } : livePolicyState(event.saved, now);
                   const statusLabel = state.status === 'Not open yet' ? 'Upcoming' : state.status;
-                  const statusTone = state.status === 'Not open yet' ? 'blue' : state.can_submit ? 'green' : 'red';
+                  const statusTone = state.status === 'Not open yet' ? 'amber' : state.can_submit ? 'green' : 'red';
                   const expanded = expandedEventId === event.id;
                   const review = REVIEW_ACTIVITIES.includes(event.saved.activity_id);
                   const expiredCount = Number(event.saved.expired_applications_count || 0);

@@ -254,7 +254,7 @@ def build_own_proposal_response(
         "description": proposal.description,
         "outcome": proposal.expected_outcome,
         "status": proposal.status,
-        "lecturer_response": proposal.lecturer_response,
+        "lecturer_response": decision_message(proposal.lecturer_response),
         "submitted_at": proposal.submitted_at,
         "reviewed_at": proposal.reviewed_at,
         "coordinator_response": None,
@@ -582,6 +582,7 @@ def get_proposal_lecturers(
             "id": lecturer.id,
             "name": name,
             "initials": get_initials(name),
+            "profile_picture_url": lecturer.profile_picture_url,
             "department": department,
             "field": department_to_field(department),
             "email": profile.email if profile and profile.email else lecturer.email,
@@ -839,7 +840,7 @@ def withdraw_my_own_proposal(
     proposal.status = "Withdrawn"
     proposal.lecturer_response = None
     proposal.reviewed_at = None
-    proposal.decision_reason = "Proposal withdrawn. Resubmit while applications are open."
+    proposal.decision_reason = "Proposal withdrawn."
     db.commit()
     db.refresh(proposal)
     return build_own_proposal_response(proposal, db=db)
@@ -888,11 +889,22 @@ def get_lecturer_own_proposals(
         db.rollback()
         snapshot = unavailable_snapshot(db, "student", current_user.id, exc)
     by_key = {t["key"]: t for t in snapshot["topics"]}
+    allocations_by_proposal = {
+        allocation.own_proposal_id: allocation.id
+        for allocation in db.query(StudentProjectAllocation).filter(
+            StudentProjectAllocation.own_proposal_id.in_([proposal.id for proposal in proposals]),
+            StudentProjectAllocation.supervisor_user_id == current_user.id,
+            StudentProjectAllocation.source_type == "own_proposal",
+            StudentProjectAllocation.is_active.is_(True),
+        ).all()
+    }
     result = []
     for proposal in proposals:
         item = build_own_proposal_response(proposal, students.get(proposal.student_id), current_user,
                                            student_profiles.get(proposal.student_id), lecturer_profile,
                                            documents_by_student.get(proposal.student_id), db=db)
+        item["can_remove_approval"] = proposal.status == "Approved"
+        item["project_allocation_id"] = allocations_by_proposal.get(proposal.id)
         review = by_key.get(f"student:{proposal.id}")
         item["similarity_review"] = {"screening_available": snapshot["screening_available"],
                                      "screening_error": snapshot["screening_error"], "threshold": snapshot["threshold"],
@@ -952,6 +964,69 @@ def preview_own_proposal_student_document(
 ):
     document = get_authorized_own_proposal_document(proposal_id, document_id, db, current_user)
     return render_document_thumbnail(document.file_path, document.original_filename)
+
+
+@router.delete("/lecturer/own-proposals/{proposal_id}/allocation")
+def remove_own_proposal_approval(
+    proposal_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    allocation_id: int | None = None,
+):
+    ensure_lecturer(current_user)
+    refresh_application_deadlines(db)
+    lock_policy_registry(db)
+    lock_topic_registry(db)
+    proposal = db.query(StudentOwnProposal).populate_existing().filter_by(
+        id=proposal_id, lecturer_user_id=current_user.id,
+    ).first()
+    if not proposal:
+        raise HTTPException(404, "Own proposal submission not found.")
+    if proposal.status != "Approved":
+        raise HTTPException(409, "This proposal is no longer approved. Refresh the student title list.")
+    allocation = db.query(StudentProjectAllocation).populate_existing().filter_by(
+        own_proposal_id=proposal.id, student_user_id=proposal.student_id,
+        supervisor_user_id=current_user.id, source_type="own_proposal", is_active=True,
+    ).first()
+    # Zero identifies a legacy approval that has not been synced to an allocation.
+    if allocation_id is not None and allocation_id != (allocation.id if allocation else 0):
+        raise HTTPException(409, "The assignment has changed. Refresh the student title list.")
+
+    if allocation:
+        allocation.is_active = False
+    proposal.status = "Pending"
+    proposal.reviewed_at = datetime.utcnow()
+    proposal.lecturer_response = None
+    proposal.decision_reason = "Approval removed by supervisor."
+    db.add(TopicClearance(
+        topic_key=f"student:{proposal.id}",
+        content_hash=content_hash(proposal_text(proposal.title, proposal.description, proposal.expected_outcome)),
+        decision="revision", reason=proposal.decision_reason, reviewer_user_id=current_user.id,
+    ))
+    db.flush()
+
+    # Restore choices closed automatically by the approval, preserving manual decisions.
+    for other in db.query(StudentOwnProposal).filter_by(student_id=proposal.student_id, status="Rejected").all():
+        if decision_message(other.decision_reason) == ASSIGNED_ELSEWHERE_REASON:
+            other.status = "Pending"
+            other.reviewed_at = None
+            other.decision_reason = None
+            other.lecturer_response = None
+    reopened_rounds = set()
+    for ranking in db.query(StudentFypRanking).filter_by(student_id=proposal.student_id, review_status="Rejected").all():
+        if (decision_message(ranking.decision_reason) == ASSIGNED_ELSEWHERE_REASON
+                and activity_state(db, "lecturer_ranking_review", proposal.student_id,
+                                   application_round=ranking.application_round)["can_submit"]):
+            ranking.review_status = "Pending"
+            # Keep review history so removing approval does not reopen ranking edits.
+            ranking.reviewed_at = proposal.reviewed_at
+            ranking.decision_reason = None
+            reopened_rounds.add(ranking.application_round)
+    for application_round in reopened_rounds:
+        lock_rankings_after_decision(db, user_scope(db, proposal.student_id), application_round=application_round)
+    db.commit()
+    return {"message": "Approval removed. The proposal is pending review again.",
+            "proposal_id": proposal.id, "student_id": proposal.student_id, "status": "Pending"}
 
 
 @router.patch("/lecturer/own-proposals/{proposal_id}", response_model=OwnProposalResponse)

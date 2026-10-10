@@ -1,7 +1,8 @@
+from itertools import combinations
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -28,10 +29,19 @@ ALLOWED_EXTENSIONS = {
     ".txt",
     ".zip",
 }
+AUDIENCE_BY_ROLE = {
+    "student": "Students",
+    "lecturer": "Lecturers",
+    "collaborator": "Collaborators",
+}
 ALLOWED_VISIBILITIES = {
-    "Students",
-    "Lecturers",
-    "Students & Lecturers",
+    " & ".join(audiences)
+    for count in range(1, len(AUDIENCE_BY_ROLE) + 1)
+    for audiences in combinations(AUDIENCE_BY_ROLE.values(), count)
+}
+VISIBILITIES_BY_ROLE = {
+    role: {visibility for visibility in ALLOWED_VISIBILITIES if audience in visibility.split(" & ")}
+    for role, audience in AUDIENCE_BY_ROLE.items()
 }
 
 
@@ -39,19 +49,19 @@ def get_role_value(user: User) -> str:
     return user.role.value if hasattr(user.role, "value") else str(user.role)
 
 
-def require_coordinator(user: User) -> None:
+def require_coordinator(user: User, action: str = "upload") -> None:
     if get_role_value(user) != "coordinator":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only FYP coordinator accounts can upload template files.",
+            detail=f"Only FYP coordinator accounts can {action} template files.",
         )
 
 
 def require_template_access(user: User) -> None:
-    if get_role_value(user) not in {"student", "lecturer", "coordinator"}:
+    if get_role_value(user) not in {*AUDIENCE_BY_ROLE, "coordinator"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only students, lecturers, and FYP coordinators can access template files.",
+            detail="Only students, lecturers, collaborators, and FYP coordinators can access template files.",
         )
 
 
@@ -59,11 +69,7 @@ def can_access_template_file(user: User, template_file: TemplateFile) -> bool:
     role = get_role_value(user)
     if role == "coordinator":
         return True
-    if role == "student":
-        return template_file.visibility in {"Students", "Students & Lecturers"}
-    if role == "lecturer":
-        return template_file.visibility in {"Lecturers", "Students & Lecturers"}
-    return False
+    return template_file.visibility in VISIBILITIES_BY_ROLE.get(role, set())
 
 
 def get_template_file_or_404(db: Session, file_id: int) -> TemplateFile:
@@ -88,10 +94,8 @@ def list_template_files(
     query = db.query(TemplateFile)
     role = get_role_value(current_user)
 
-    if role == "student":
-        query = query.filter(TemplateFile.visibility.in_(["Students", "Students & Lecturers"]))
-    elif role == "lecturer":
-        query = query.filter(TemplateFile.visibility.in_(["Lecturers", "Students & Lecturers"]))
+    if role in VISIBILITIES_BY_ROLE:
+        query = query.filter(TemplateFile.visibility.in_(VISIBILITIES_BY_ROLE[role]))
 
     return query.order_by(TemplateFile.uploaded_at.desc(), TemplateFile.id.desc()).all()
 
@@ -114,7 +118,7 @@ async def upload_template_file(
     if visibility not in ALLOWED_VISIBILITIES:
         raise HTTPException(
             status_code=400,
-            detail="Visible to must be Students, Lecturers, or Students & Lecturers.",
+            detail="Visible to must include at least one of Students, Lecturers, or Collaborators.",
         )
     if not file.filename:
         raise HTTPException(status_code=400, detail="Please choose a file to upload.")
@@ -162,6 +166,33 @@ async def upload_template_file(
         raise
 
     return template_file
+
+
+@router.delete("/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_template_file(
+    file_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_coordinator(current_user, "delete")
+    template_file = get_template_file_or_404(db, file_id)
+    file_path = Path(template_file.file_path).resolve()
+    if not file_path.is_relative_to(UPLOAD_DIR.resolve()):
+        raise HTTPException(status_code=500, detail="The uploaded file storage path is invalid.")
+
+    try:
+        db.delete(template_file)
+        db.flush()
+        file_path.unlink(missing_ok=True)
+        db.commit()
+    except OSError as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to delete the uploaded file. Please try again.") from error
+    except Exception:
+        db.rollback()
+        raise
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def build_file_response(template_file: TemplateFile, disposition: str) -> FileResponse:

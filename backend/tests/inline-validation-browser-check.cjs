@@ -256,13 +256,13 @@ const studentSubmissions = { project: { id: 1, title: 'Validation project', supe
     await invalidControl(coordinator.getByLabel('Upload file', { exact: true }), 'Choose a PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, or ZIP file.');
     assert.equal(writeCount('coordinator'), 0, 'Invalid file formats must not upload.');
     await coordinator.goto(`${base}/coordinator/announcements`, { waitUntil: 'networkidle' });
-    await coordinator.getByRole('button', { name: 'Publish Announcement', exact: true }).click();
+    await coordinator.getByRole('button', { name: 'Publish', exact: true }).click();
     await invalidControl(coordinator.getByLabel('Announcement title', { exact: true }), 'Enter an announcement title.');
     await invalidControl(coordinator.getByLabel('Message', { exact: true }), 'Write an announcement message.');
     assert.equal(writeCount('coordinator'), 0);
     await coordinator.getByLabel('Announcement title', { exact: true }).fill('Upcoming deadline');
     await coordinator.getByLabel('Message', { exact: true }).fill('Please complete your required information.');
-    await coordinator.getByRole('button', { name: 'Publish Announcement', exact: true }).click();
+    await coordinator.getByRole('button', { name: 'Publish', exact: true }).click();
     await coordinator.getByText('Announcement published successfully.', { exact: true }).waitFor();
     assert.equal(writeCount('coordinator'), 1);
     await coordinator.goto(`${base}/coordinator/deadlines`, { waitUntil: 'networkidle' });
@@ -295,10 +295,21 @@ const studentSubmissions = { project: { id: 1, title: 'Validation project', supe
     assert.equal(writeCount('student'), 0);
     await noPopup(student);
     await student.goto(`${base}/student/application/proposal/supervisors/101/submit`, { waitUntil: 'networkidle' });
-    await student.getByRole('button', { name: 'Submit proposal', exact: true }).click();
-    await invalidControl(student.getByLabel('Project title', { exact: true }), 'Please enter a project title.');
-    await invalidControl(student.getByLabel('Project description', { exact: true }), 'Please enter a project description.');
-    await invalidControl(student.getByLabel('Expected outcome', { exact: true }), 'Please enter the expected outcome.');
+    await student.getByRole('button', { name: 'Submit', exact: true }).click();
+    await invalidControl(student.getByLabel('Project title *', { exact: true }), 'Please enter a project title.');
+    await invalidControl(student.getByLabel('Potential collaborator *', { exact: true }), 'Potential collaborator is required.');
+    await invalidControl(student.getByLabel('Tools *', { exact: true }), 'Tools is required.');
+    await invalidControl(student.getByLabel('Project description *', { exact: true }), 'Please enter a project description.');
+    await invalidControl(student.getByLabel('Expected outcome *', { exact: true }), 'Please enter the expected outcome.');
+    assert.equal(await student.locator('.proposal-form-card .field-required-mark').count(), 5);
+    assert(await student.locator('.proposal-form-card .field-required-mark').evaluateAll(elements =>
+      elements.every(element => getComputedStyle(element).color === 'rgb(220, 38, 38)')));
+    assert.equal(await student.locator('.proposal-form-card [required]').count(), 5);
+    assert(await student.locator('.proposal-form-card .field-error').evaluateAll(elements =>
+      elements.length === 5 && elements.every(element => getComputedStyle(element).clipPath === 'inset(50%)')),
+      'Proposal validation text must be hidden visually while remaining available to screen readers.');
+    assert.equal(await student.evaluate(() => document.activeElement.name), 'title');
+    await screenshot(student, 'proposal-required-fields.png');
     assert.equal(writeCount('student'), 0);
     await noPopup(student);
     await student.goto(`${base}/student/academic-project`, { waitUntil: 'networkidle' });

@@ -36,6 +36,7 @@ const navItems = {
   ],
   collaborator: [
     ['collaboratorProposals', 'Progress Tracking'],
+    ['template', 'Template'],
     ['messages', 'Messages'],
   ],
   admin: [

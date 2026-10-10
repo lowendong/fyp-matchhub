@@ -53,6 +53,7 @@ export const appRoutes = [
   { page: 'collaboratorProposals', path: '/collaborator/progress', roles: ['collaborator'] },
   { page: 'collaboratorProposals', path: '/collaborator/progress/projects/:projectId', roles: ['collaborator'] },
   { page: 'collaboratorProfile', path: '/collaborator/profile', roles: ['collaborator'] },
+  { page: 'template', path: '/collaborator/template', roles: ['collaborator'] },
 
   { page: 'adminDashboard', path: '/admin/dashboard', roles: ['admin'] },
   { page: 'users', path: '/admin/users', roles: ['admin'] },

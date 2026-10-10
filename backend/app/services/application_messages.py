@@ -5,6 +5,7 @@ CONFIRMED_ALLOCATION_REASON = "Assignment confirmed."
 ASSIGNED_ELSEWHERE_REASON = "Another title has been assigned."
 
 LEGACY_DECISION_MESSAGES = {
+    "Approved by lecturer after reviewing project scope and similarity matches.": "Approved by lecturer.",
     "Awaiting lecturer decision.": "Awaiting decision.",
     "Approved by supervising lecturer.": "Approved by supervisor.",
     "Rejected by supervising lecturer.": "Rejected by supervisor.",
@@ -13,7 +14,8 @@ LEGACY_DECISION_MESSAGES = {
     "Another application was approved and a FYP title has been assigned.": ASSIGNED_ELSEWHERE_REASON,
     "Approved through the existing confirmed FYP project allocation.": CONFIRMED_ALLOCATION_REASON,
     "Withdrawn by student. The proposal can be revised and resubmitted while submissions are open.":
-        "Proposal withdrawn. Resubmit while applications are open.",
+        "Proposal withdrawn.",
+    "Proposal withdrawn. Resubmit while applications are open.": "Proposal withdrawn.",
     "Application rejected by lecturer.": "Application rejected by supervisor.",
 }
 
