@@ -47,7 +47,6 @@ export const appRoutes = [
   { page: 'coordinatorFiles', path: '/coordinator/files', roles: ['coordinator'] },
   { page: 'coordinatorAnnouncements', path: '/coordinator/announcements', roles: ['coordinator'] },
   { page: 'panelAssignment', path: '/coordinator/panels', roles: ['coordinator'] },
-  { page: 'users', path: '/coordinator/users', roles: ['coordinator'] },
 
   { page: 'collaboratorDashboard', path: '/collaborator/dashboard', roles: ['collaborator'] },
   { page: 'collaboratorProposals', path: '/collaborator/progress', roles: ['collaborator'] },

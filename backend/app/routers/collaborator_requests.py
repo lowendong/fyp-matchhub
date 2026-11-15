@@ -7,11 +7,12 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.collaborator_request import CollaboratorRequest
 from app.models.collaborator_tracking import ProjectCollaboratorAssignment
+from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
-from app.services.collaborator_tracking import ensure_collaborator_assignment_for_allocation
+from app.services.collaborator_tracking import collaborator_project_content, ensure_collaborator_assignment_for_allocation
 from app.services.panel_allocation_engine import user_display_name
 
 router = APIRouter(prefix='/collaborator-requests', tags=['Collaborator requests'])
@@ -34,6 +35,17 @@ class RequestInput(BaseModel):
 class ReviewInput(BaseModel):
     decision: Literal['approved', 'rejected']
     note: str = Field(default='', max_length=2000)
+    expected_status: Literal['pending', 'approved', 'active', 'rejected'] | None = None
+    expected_submitted_at: datetime | None = None
+
+
+class PendingRequestSnapshot(BaseModel):
+    id: int = Field(gt=0)
+    submitted_at: datetime
+
+
+class ApproveAllInput(BaseModel):
+    requests: list[PendingRequestSnapshot] = Field(min_length=1)
 
 
 def require_role(user, role):
@@ -74,23 +86,26 @@ def submit_request(payload: RequestInput, db: Session = Depends(get_db), current
     if not project:
         raise HTTPException(409, 'You need a confirmed project before adding a collaborator.')
     row = db.query(CollaboratorRequest).filter_by(project_allocation_id=project.id).with_for_update().first()
+    if row and row.status == 'pending':
+        raise HTTPException(409, 'Your collaborator request is pending review.')
     if row and row.status == 'approved':
         raise HTTPException(409, 'Your collaborator is approved. Contact the coordinator to change it.')
     email = str(payload.email).lower()
     account = db.query(User).filter(func.lower(User.email) == email).first()
     if account and (account.role not in (UserRole.collaborator, UserRole.lecturer) or not account.is_active or account.id == project.supervisor_user_id):
         raise HTTPException(409, 'This email cannot be used as the collaborator for your project.')
-    if not row:
-        row = CollaboratorRequest(project_allocation_id=project.id, student_user_id=current_user.id)
-        db.add(row)
-    row.name, row.email = payload.name, email
-    row.organization = payload.organization.strip() or None
-    row.consent_confirmed = True
-    row.status = 'pending'
-    row.review_note = None
-    row.reviewed_at = None
-    row.reviewed_by_user_id = None
-    row.submitted_at = datetime.utcnow()
+    values = {
+        'name': payload.name, 'email': email, 'organization': payload.organization.strip() or None,
+        'consent_confirmed': True, 'status': 'pending', 'review_note': None,
+        'reviewed_at': None, 'reviewed_by_user_id': None, 'submitted_at': datetime.utcnow(),
+    }
+    if row:
+        # SQLite does not enforce FOR UPDATE. Only a rejected row can be resubmitted.
+        updated = db.query(CollaboratorRequest).filter_by(id=row.id, status='rejected').update(values)
+        if not updated:
+            raise HTTPException(409, 'Your collaborator request changed. Refresh to see its current status.')
+    else:
+        db.add(CollaboratorRequest(project_allocation_id=project.id, student_user_id=current_user.id, **values))
     db.commit()
     return student_request(db, current_user)
 
@@ -135,31 +150,80 @@ def coordinator_requests(db: Session = Depends(get_db), current_user: User = Dep
     return {'requests': [request_dict(db, row) for row in rows]}
 
 
-@router.patch('/coordinator/{request_id}')
-def review_request(request_id: int, payload: ReviewInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+@router.get('/coordinator/{request_id}/project')
+def coordinator_request_project(request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_role(current_user, UserRole.coordinator)
-    row = db.query(CollaboratorRequest).filter_by(id=request_id).with_for_update().first()
-    if not row:
-        raise HTTPException(404, 'Request not found.')
+    project = (
+        db.query(StudentProjectAllocation)
+        .join(CollaboratorRequest, CollaboratorRequest.project_allocation_id == StudentProjectAllocation.id)
+        .filter(CollaboratorRequest.id == request_id, StudentProjectAllocation.is_active.is_(True))
+        .first()
+    )
+    if not project:
+        raise HTTPException(404, 'Project details were not found for this request.')
+    supervisor = db.get(User, project.supervisor_user_id)
+    supervisor_profile = db.query(LecturerProfile).filter_by(user_id=project.supervisor_user_id).first()
+    return {
+        'project_title': project.project_title,
+        'project_area': project.project_area,
+        'supervisor_name': user_display_name(supervisor, supervisor_profile),
+        **collaborator_project_content(db, project),
+    }
+
+
+def apply_request_review(db, row, decision, coordinator_id, note=''):
     project = db.get(StudentProjectAllocation, row.project_allocation_id)
-    if not project.is_active:
+    if not project or not project.is_active:
         raise HTTPException(409, 'This project is no longer active.')
-    if payload.decision == 'rejected' and not payload.note.strip():
-        raise HTTPException(400, 'Enter a reason for rejecting or removing approval.')
-    if payload.decision == 'approved':
+    if decision == 'approved':
         if row.status != 'pending':
             raise HTTPException(409, 'Only pending requests can be approved.')
         account = db.query(User).filter(func.lower(User.email) == row.email).first()
         if account and (account.role not in (UserRole.collaborator, UserRole.lecturer) or not account.is_active or account.id == project.supervisor_user_id):
-            raise HTTPException(409, 'This account cannot be assigned as the collaborator.')
-    row.status = payload.decision
-    row.review_note = payload.note.strip() or None
-    row.reviewed_by_user_id = current_user.id
-    row.reviewed_at = datetime.utcnow()
-    db.flush()
-    if row.status == 'approved':
+            raise HTTPException(409, f'{row.name} cannot be assigned as the collaborator for {project.project_title}.')
+    # Check the snapshot at write time as well, since SQLite ignores FOR UPDATE.
+    updated = db.query(CollaboratorRequest).filter_by(
+        id=row.id, status=row.status, submitted_at=row.submitted_at,
+    ).update({
+        'status': decision, 'review_note': note.strip() or None,
+        'reviewed_by_user_id': coordinator_id, 'reviewed_at': datetime.utcnow(),
+    })
+    if not updated:
+        raise HTTPException(409, 'This request changed. Refresh the approvals page and try again.')
+    if decision == 'approved':
         ensure_collaborator_assignment_for_allocation(db, project)
     else:
         db.query(ProjectCollaboratorAssignment).filter_by(project_allocation_id=project.id).delete()
+
+
+@router.post('/coordinator/approve-all')
+def approve_all_requests(payload: ApproveAllInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    require_role(current_user, UserRole.coordinator)
+    expected = {item.id: item.submitted_at for item in payload.requests}
+    rows = (db.query(CollaboratorRequest).filter(CollaboratorRequest.id.in_(expected))
+            .order_by(CollaboratorRequest.id).populate_existing().with_for_update().all())
+    if len(rows) != len(payload.requests) or any(row.status != 'pending' or row.submitted_at != expected[row.id] for row in rows):
+        raise HTTPException(409, 'Pending requests changed. Refresh the approvals page and try again.')
+    try:
+        for row in rows:
+            apply_request_review(db, row, 'approved', current_user.id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {'requests': [request_dict(db, row) for row in rows]}
+
+
+@router.patch('/coordinator/{request_id}')
+def review_request(request_id: int, payload: ReviewInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    require_role(current_user, UserRole.coordinator)
+    row = db.query(CollaboratorRequest).filter_by(id=request_id).populate_existing().with_for_update().first()
+    if not row:
+        raise HTTPException(404, 'Request not found.')
+    expected_status = 'approved' if payload.expected_status == 'active' else payload.expected_status
+    if (expected_status is not None and row.status != expected_status
+            or payload.expected_submitted_at is not None and row.submitted_at != payload.expected_submitted_at):
+        raise HTTPException(409, 'This request changed. Refresh the approvals page and try again.')
+    apply_request_review(db, row, payload.decision, current_user.id, payload.note)
     db.commit()
     return request_dict(db, row)

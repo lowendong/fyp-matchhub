@@ -472,8 +472,8 @@ def generate_panel_assignments(
     mode: str = "missing",
 ):
     try:
-        if mode not in {"missing", "rebalance_unpublished"}:
-            raise PanelAllocationError("Choose missing assignments or rebalance unpublished assignments.")
+        if mode not in {"missing", "rebalance_unpublished", "rebalance_ready"}:
+            raise PanelAllocationError("Choose a valid panel generation mode.")
         # Proposal synchronization may acquire the topic registry lock. Keep the
         # same topic-before-project order used by project approval transactions.
         sync_existing_approved_own_proposals(db)
@@ -485,11 +485,22 @@ def generate_panel_assignments(
                 "Approve ranked-title students or own-title proposals first."
             )
         assignment_map = {item.project_allocation_id: item for item in assignments}
-        targets = [
-            project for project in projects
-            if project.id not in assignment_map
-            or (mode == "rebalance_unpublished" and assignment_map[project.id].status != "published")
-        ]
+        ready_revisions = {}
+        if mode == "rebalance_ready":
+            revisions = {item.assignment_id: item for item in db.query(PanelAssignmentRevision).all()}
+            ready_assignments = [item for item in assignments if revisions.get(item.id, item).status == "ready"]
+            ready_project_ids = {item.project_allocation_id for item in ready_assignments}
+            targets = [project for project in projects if project.id in ready_project_ids]
+            ready_revisions = {
+                item.project_allocation_id: revisions[item.id]
+                for item in ready_assignments if item.id in revisions
+            }
+        else:
+            targets = [
+                project for project in projects
+                if project.id not in assignment_map
+                or (mode == "rebalance_unpublished" and assignment_map[project.id].status != "published")
+            ]
         if not targets:
             db.commit()
             return {**get_panel_allocation_state(db), "generated_count": 0}
@@ -497,8 +508,8 @@ def generate_panel_assignments(
         target_ids = {project.id for project in targets}
         lecturers = ensure_lecturer_settings(db)
         conflicts = panel_conflict_map(db)
-        # Reserve capacity for both live panels and the combined proposed state.
-        # New allocations must not depend on a pending replacement being published.
+        # Reserve both the saved and live pairs outside the batch. Live panels
+        # within a Ready batch release their capacity when that batch is published.
         live_load = assignment_workload([
             item for item in panel_assignment_views(db, include_revisions=False)
             if item.project_allocation_id not in target_ids
@@ -512,19 +523,28 @@ def generate_panel_assignments(
         panels, total_cost = assign_panel_pairs(targets, lecturers, conflicts, current_load, seed)
 
         now = utc_now()
-        run = PanelAllocationRun(
-            random_seed=seed,
-            status="validated",
-            total_projects=len(targets),
-            total_assigned=len(targets),
-            objective_score=float(total_cost),
-            created_by_user_id=coordinator_user_id,
-            validated_by_user_id=coordinator_user_id,
-            validated_at=now,
-        )
-        db.add(run)
-        db.flush()
+        # The existing run metadata belongs to base assignments. Keep the
+        # published record intact when updating an already-staged revision.
+        base_count = len(targets) - len(ready_revisions)
+        if base_count:
+            run = PanelAllocationRun(
+                random_seed=seed,
+                status="validated",
+                total_projects=base_count,
+                total_assigned=base_count,
+                objective_score=float(total_cost),
+                created_by_user_id=coordinator_user_id,
+                validated_by_user_id=coordinator_user_id,
+                validated_at=now,
+            )
+            db.add(run)
+            db.flush()
         for project in targets:
+            revision = ready_revisions.get(project.id)
+            if revision is not None:
+                revision.panel_one_user_id, revision.panel_two_user_id = panels[project.id]
+                revision.validated_at = now
+                continue
             assignment = assignment_map.get(project.id)
             if assignment is None:
                 assignment = PanelAssignment(
@@ -1004,6 +1024,7 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
             else []
         )
         student = users.get(project.student_user_id)
+        student_profile = student_profiles.get(project.student_user_id)
         supervisor = users.get(project.supervisor_user_id)
         published_panel_ids = (
             [assignment.published_panel_one_user_id, assignment.published_panel_two_user_id]
@@ -1043,15 +1064,9 @@ def get_panel_allocation_state(db: Session, include_revisions: bool = True):
             "id": assignment.id if assignment else None,
             "project_allocation_id": project.id,
             "student_user_id": project.student_user_id,
-            "student_name": user_display_name(
-                student,
-                student_profiles.get(project.student_user_id),
-            ),
-            "matric_number": (
-                student_profiles.get(project.student_user_id).matric_number
-                if student_profiles.get(project.student_user_id)
-                else None
-            ),
+            "student_name": user_display_name(student, student_profile),
+            "matric_number": student_profile.matric_number if student_profile else None,
+            "student_programme": student_profile.programme if student_profile else None,
             "project_title": project.project_title,
             "project_area": project.project_area
             or department_to_area(

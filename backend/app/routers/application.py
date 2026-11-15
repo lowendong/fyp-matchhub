@@ -9,7 +9,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES, StudentFypRanking, StudentOwnProposal
+from app.models.application import (
+    DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES,
+    OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal,
+)
 from app.models.fyp_title import FypTitle
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
@@ -20,6 +23,7 @@ from app.routers.auth import get_current_user
 from app.schemas.application import (
     ApprovedOwnProposalResponse,
     OwnProposalCreateRequest,
+    OwnProposalQuota,
     OwnProposalResponse,
     OwnProposalReviewRequest,
     ProposalLecturerResponse,
@@ -28,6 +32,7 @@ from app.schemas.application import (
 )
 from app.services.allocation_engine import generate_allocation
 from app.services.profile_completion import missing_submission_profile_fields
+from app.services.project_eligibility import department_to_field, get_lecturer_profile_field, title_quota
 from app.services.application_messages import decision_message
 from app.services.deadline_policy import (
     ASSIGNED_ELSEWHERE_REASON, activity_state, confirmed_application_for_allocation,
@@ -44,7 +49,6 @@ from app.services.topic_similarity import TopicReviewError, assert_review_curren
 
 OWN_PROPOSAL_STATUSES = {"Submitted", "Pending", "Under Review", "Approved", "Rejected"}
 OWN_PROPOSAL_LECTURER_LIMIT = 5
-DEFAULT_PROPOSAL_QUOTA = 2
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
 
@@ -86,6 +90,10 @@ def own_proposal_review_eligibility(db, proposal):
     else:
         reason = None
     return {"can_review": reason is None, "review_block_reason": reason}
+
+
+def approved_own_proposal_count(db, lecturer_id):
+    return db.query(StudentOwnProposal.id).filter_by(lecturer_user_id=lecturer_id, status="Approved").count()
 
 
 def close_other_applications(db, student_id, *, approved_ranking_id=None, approved_proposal_id=None):
@@ -151,33 +159,6 @@ def get_initials(name: str) -> str:
         return parts[0][:2].upper()
 
     return f"{parts[0][0]}{parts[-1][0]}".upper()
-
-
-def department_to_field(department: str | None) -> str:
-    value = str(department or "").lower()
-
-    if "artificial" in value or "ai" in value:
-        return "Artificial Intelligence"
-
-    if "multimedia" in value:
-        return "Multimedia"
-
-    if "information" in value:
-        return "Information System"
-
-    if "network" in value or "computer system" in value or "system and technology" in value:
-        return "Computer System & Network"
-
-    return "Software Engineering"
-
-
-def get_lecturer_profile_field(lecturer_profile: LecturerProfile | None) -> str:
-    lecturer_department = (
-        lecturer_profile.department
-        if lecturer_profile and lecturer_profile.department
-        else "Department of Software Engineering"
-    )
-    return department_to_field(lecturer_department)
 
 
 def get_student_programme_field_or_400(student_profile: StudentProfile | None) -> str:
@@ -443,7 +424,7 @@ def submit_my_rankings(
 
     for title in approved_titles:
         allocated_count = db.query(StudentProjectAllocation).filter_by(fyp_title_id=title.id, is_active=True).count()
-        if allocated_count >= max(1, min(6, int(title.quota or 1))):
+        if allocated_count >= title_quota(title):
             raise HTTPException(409, f"{title.title} has no remaining places. Select another available title.")
 
     student_profile = (
@@ -542,6 +523,8 @@ def get_proposal_lecturers(
     )
     lecturer_ids = [lecturer.id for lecturer in lecturers]
     lecturer_profiles = get_lecturer_profile_map(db, lecturer_ids)
+    quotas = dict(db.query(OwnProposalApprovalSetting.lecturer_user_id, OwnProposalApprovalSetting.proposal_quota)
+                  .filter(OwnProposalApprovalSetting.lecturer_user_id.in_(lecturer_ids)).all())
 
     proposals = (
         db.query(StudentOwnProposal)
@@ -586,7 +569,7 @@ def get_proposal_lecturers(
             "department": department,
             "field": department_to_field(department),
             "email": profile.email if profile and profile.email else lecturer.email,
-            "proposal_quota": DEFAULT_PROPOSAL_QUOTA,
+            "proposal_quota": quotas.get(lecturer.id, DEFAULT_PROPOSAL_QUOTA),
             "accepted_scope": (
                 profile.preferred_scope
                 if profile and profile.preferred_scope
@@ -846,6 +829,37 @@ def withdraw_my_own_proposal(
     return build_own_proposal_response(proposal, db=db)
 
 
+@router.get("/lecturer/own-proposals/quota", response_model=OwnProposalQuota)
+def get_own_proposal_quota(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_lecturer(current_user)
+    setting = db.get(OwnProposalApprovalSetting, current_user.id)
+    return {"proposal_quota": setting.proposal_quota if setting else DEFAULT_PROPOSAL_QUOTA}
+
+
+@router.put("/lecturer/own-proposals/quota", response_model=OwnProposalQuota)
+def update_own_proposal_quota(
+    payload: OwnProposalQuota,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_lecturer(current_user)
+    # Reconcile existing allocations and hold the same lock used by approvals until commit.
+    finalize_expired_applications(db)
+    approved_count = approved_own_proposal_count(db, current_user.id)
+    if payload.proposal_quota < approved_count:
+        raise HTTPException(409, f"Your approval limit must be at least {approved_count}, the number of titles you have already approved.")
+    setting = db.get(OwnProposalApprovalSetting, current_user.id)
+    if setting is None:
+        setting = OwnProposalApprovalSetting(lecturer_user_id=current_user.id)
+        db.add(setting)
+    setting.proposal_quota = payload.proposal_quota
+    db.commit()
+    return payload
+
+
 @router.get("/lecturer/own-proposals", response_model=list[OwnProposalResponse])
 def get_lecturer_own_proposals(
     db: Session = Depends(get_db),
@@ -1076,6 +1090,12 @@ def review_own_proposal(
             status_code=409,
             detail="This proposal is already the student's confirmed FYP project and cannot be unapproved.",
         )
+
+    if status_value == "Approved":
+        setting = db.get(OwnProposalApprovalSetting, current_user.id)
+        quota = setting.proposal_quota if setting else DEFAULT_PROPOSAL_QUOTA
+        if approved_own_proposal_count(db, current_user.id) >= quota:
+            raise HTTPException(409, f"Your own-title approval limit of {quota} has been reached. Increase the limit or remove an approval to make room.")
 
     if status_value == "Approved" and not confirmed_allocation:
         if has_assigned_title(db, proposal.student_id):

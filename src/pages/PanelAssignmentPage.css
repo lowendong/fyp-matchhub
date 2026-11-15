@@ -1,44 +1,53 @@
-.panel-workflow-page .panel-workflow-summary {
+.panel-workflow-page .panel-workflow-counts {
+  position: absolute;
+  inset-block-end: calc(100% + 10px);
+  inset-inline: 20px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
   flex-wrap: wrap;
-  gap: 18px;
-  padding: 20px 22px;
 }
-.panel-workflow-page .panel-workflow-summary h2 { margin: 0; font-size: 1rem; }
-.panel-workflow-page .panel-workflow-summary p { margin: 6px 0 0; color: #64748b; font-size: .8rem; }
-.panel-workflow-page .panel-workflow-counts { display: flex; gap: 10px; flex-wrap: wrap; }
 .panel-workflow-page .panel-workflow-counts span { padding: 8px 12px; background: #eff6ff; border-radius: 10px; color: #475569; font-size: .78rem; }
 .panel-workflow-page .panel-workflow-counts b { color: #1d4ed8; }
 .panel-workflow-page .panel-batch-help { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 22px 14px; color: #64748b; font-size: .75rem; }
-.panel-workflow-page .panel-assignment-table { min-width: 800px; }
-.panel-workflow-page .panel-assignment-table th { position: relative; }
-.panel-workflow-page .panel-selection-cell { width: 42px; padding-left: 16px; padding-right: 5px; }
+.panel-workflow-page .panel-assignment-table-shell {
+  max-height: clamp(22rem, 74vh, 46rem);
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  scroll-padding-top: 48px;
+}
+.panel-assignment-table-shell:focus-visible { outline: 3px solid #93c5fd; outline-offset: -3px; }
+.panel-workflow-page .panel-assignment-table { min-width: 0; table-layout: fixed; }
+.panel-workflow-page .panel-assignment-table :is(th, td) { padding-inline: 10px; overflow-wrap: anywhere; }
+.panel-workflow-page .panel-assignment-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 1px #e2e8f0;
+}
+.panel-workflow-page .panel-assignment-table .panel-selection-cell { width: 40px; padding-inline: 0; text-align: center; }
+.panel-assignment-table th:nth-child(3) { width: 16%; }
+.panel-assignment-table th:nth-child(4) { width: 15%; }
+.panel-assignment-table th:nth-child(5) { width: 22%; }
+.panel-assignment-table th:last-child { width: 104px; }
+.panel-assignment-table .badge.blue { background: #eff6ff; }
+.panel-cell-label,
+.panel-select-ready span { display: none; }
+.panel-select-ready { display: inline-flex; align-items: center; gap: 8px; }
+.panel-workflow-page .panel-student-name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.panel-workflow-page .panel-student-name small { color: #64748b; font-size: .73rem; }
+.panel-workflow-page .panel-department-cell { font-size: .74rem; }
+.panel-workflow-page .panel-member-stack { min-width: 0; }
+.panel-workflow-page .panel-member-stack b { flex-shrink: 0; }
 .panel-workflow-page input[type="checkbox"] { width: 16px; height: 16px; accent-color: #2456db; cursor: pointer; }
-.panel-workflow-page .panel-revision-label { display: block; margin-top: 5px; color: #64748b; font-size: .68rem; }
-.panel-workflow-page .panel-editor-heading { gap: 10px; align-items: center; }
-.panel-workflow-page .panel-editor-heading .badge { flex-shrink: 0; }
+.panel-workflow-page .panel-member-editor { padding: 20px; }
 .panel-workflow-page .panel-member-editor .field small { line-height: 1.5; }
-.panel-workflow-page .panel-unsaved-note { color: #975e11; font-size: .73rem; line-height: 1.5; }
-.panel-workflow-page .panel-unsaved-note p { margin: 10px 0 4px; }
-.panel-workflow-page .panel-published-pair { margin: 0 20px 16px; border-left: 3px solid #60a5fa; background: #eff6ff; padding: 12px; border-radius: 0 10px 10px 0; }
-.panel-workflow-page .panel-published-pair strong { font-size: .76rem; color: #1e40af; }
-.panel-workflow-page .panel-published-pair p { margin: 6px 0; color: #183454; font-size: .8rem; }
-.panel-workflow-page .panel-published-pair small { font-size: .71rem; line-height: 1.5; color: #64748b; }
-.panel-workflow-page .panel-project-conflicts { padding: 16px 20px; border-top: 1px solid #e5ebf3; }
 .panel-workflow-page details > summary { cursor: pointer; font-size: .8rem; font-weight: 750; color: #183454; }
-.panel-workflow-page .panel-project-conflicts summary span { border-radius: 12px; padding: 2px 8px; margin-left: 6px; background: #eff6ff; }
-.panel-workflow-page .panel-project-conflicts p,
-.panel-workflow-page .panel-lecturer-settings > p { font-size: .74rem; line-height: 1.5; color: #64748b; }
-.panel-workflow-page .panel-project-conflicts ul { list-style: none; padding: 0; margin: 12px 0; }
-.panel-workflow-page .panel-project-conflicts li { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e5ebf3; padding: 10px 0; }
-.panel-workflow-page .panel-project-conflicts li strong,
-.panel-workflow-page .panel-project-conflicts li small { display: block; font-size: .74rem; overflow-wrap: anywhere; }
-.panel-workflow-page .panel-project-conflicts li small { margin-top: 4px; color: #64748b; }
-.panel-workflow-page .panel-project-conflicts form { display: grid; gap: 10px; }
-.panel-workflow-page .panel-project-conflicts select,
-.panel-workflow-page .panel-project-conflicts input { width: 100%; padding: 10px; border: 1px solid #d8e1ec; background: #fff; border-radius: 9px; color: #183454; }
 .panel-workflow-page .panel-text-button { border: 0; background: transparent; padding: 7px 0; color: #2456db; font-size: .74rem; font-weight: 700; cursor: pointer; }
 .panel-workflow-page button:disabled,
 .panel-workflow-page input:disabled,
@@ -47,18 +56,6 @@
 .panel-workflow-page .panel-issues summary { color: #92400e; }
 .panel-workflow-page .panel-issues ul,
 .panel-workflow-page .panel-inline-issues { padding-left: 20px; margin: 10px 0 0; color: #92400e; font-size: .76rem; line-height: 1.6; }
-.panel-workflow-page .panel-workload-item { grid-template-columns: minmax(0, 1fr) 66px auto; }
-.panel-workflow-page .panel-workload-before { display: inline; font-size: inherit; color: #64748b; }
-.panel-workflow-page .is-over-capacity { background: #fffbeb; }
-.panel-workflow-page .is-over-capacity .panel-workload-meter i { background: #d97706; }
-.panel-workflow-page .is-over-capacity > b { color: #92400e; }
-.panel-workflow-page .panel-lecturer-settings { padding: 18px 22px; border-top: 1px solid #e5ebf3; }
-.panel-workflow-page .panel-setting-row { display: grid; grid-template-columns: minmax(150px, 1fr) 140px 130px 85px; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid #e5ebf3; }
-.panel-workflow-page .panel-setting-row strong { display: block; font-size: .8rem; }
-.panel-workflow-page .panel-setting-row small { display: block; margin-top: 5px; font-size: .7rem; color: #64748b; }
-.panel-workflow-page .panel-setting-row label { display: flex; align-items: center; gap: 8px; font-size: .75rem; color: #475569; }
-.panel-workflow-page .panel-setting-row input[type="number"] { min-width: 0; width: 65px; padding: 8px; border: 1px solid #d8e1ec; border-radius: 8px; }
-.panel-workflow-page .panel-setting-row .secondary-btn { min-height: 34px; padding: 8px 12px; font-size: .74rem; }
 .panel-workflow-page .panel-publish-bar { width: 100%; margin-left: 0; justify-content: space-between; padding: 14px 18px; gap: 18px; flex-wrap: wrap; }
 .panel-workflow-page .panel-publish-summary { flex: 1 1 220px; }
 .panel-workflow-page .panel-publish-bar .panel-workflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
@@ -71,16 +68,9 @@
 .panel-review-dialog .panel-dialog-close { border: 0; background: #eff6ff; color: #1d4ed8; width: 32px; height: 32px; border-radius: 8px; font-size: 1.4rem; cursor: pointer; flex-shrink: 0; }
 .panel-review-dialog .panel-dialog-body { padding: 8px 24px 20px; }
 .panel-review-dialog .panel-dialog-body > p { font-size: .85rem; line-height: 1.6; color: #475569; }
-.panel-review-dialog .panel-publish-preview-list { display: grid; gap: 12px; }
-.panel-review-dialog .panel-publish-preview-list article { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 16px; background: #f8fbff; border: 1px solid #dbeafe; border-radius: 12px; }
-.panel-review-dialog .panel-publish-preview-list strong { font-size: .86rem; }
-.panel-review-dialog .panel-publish-preview-list small { display: block; color: #64748b; margin-top: 5px; font-size: .73rem; line-height: 1.45; }
-.panel-review-dialog .panel-publish-preview-list .badge { align-self: start; }
-.panel-review-dialog .panel-publish-preview-list p { grid-column: 1 / -1; margin: 0; font-size: .8rem; line-height: 1.5; }
-.panel-review-dialog .panel-publish-preview-list p span { display: block; color: #64748b; font-size: .68rem; margin-bottom: 3px; }
 .panel-review-dialog .panel-dialog-actions { display: flex; justify-content: flex-end; gap: 12px; padding: 16px 24px; background: #fff; position: sticky; bottom: 0; border-top: 1px solid #e5ebf3; }
-.panel-review-dialog .panel-dialog-warning { background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 13px; margin: 14px 0; color: #92400e; font-size: .8rem; line-height: 1.5; }
-.panel-review-dialog .panel-muted-note { font-size: .74rem !important; }
+.panel-dialog-warning { background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 13px; margin: 14px 0; color: #92400e; font-size: .8rem; line-height: 1.5; }
+.applicant-decision-dialog .panel-dialog-warning p { margin-bottom: 0; }
 .panel-workflow-page button:focus-visible,
 .panel-workflow-page summary:focus-visible,
 .panel-workflow-page input:focus-visible,
@@ -91,13 +81,44 @@
   .panel-workflow-page .panel-publish-bar .panel-workflow-actions { width: 100%; justify-content: space-between; }
 }
 @media (max-width: 680px) {
-  .panel-workflow-page .panel-workflow-summary { align-items: flex-start; }
+  .panel-workflow-page .panel-assignment-table-shell { max-height: 65vh; }
+  .panel-assignment-table,
+  .panel-assignment-table :is(thead, tbody) { display: block; }
+  .panel-assignment-table thead { position: sticky; top: 0; z-index: 1; }
+  .panel-assignment-table thead tr { display: block; }
+  .panel-workflow-page .panel-assignment-table th.panel-selection-cell {
+    display: block;
+    width: auto;
+    padding: 10px 14px;
+    text-align: left;
+  }
+  .panel-assignment-table th:not(.panel-selection-cell) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .panel-select-ready span { display: inline; }
+  .panel-assignment-table tbody tr {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 10px 12px;
+    padding: 14px;
+    border-top: 1px solid #e8eef6;
+  }
+  .panel-workflow-page .panel-assignment-table td { padding: 0; border: 0; }
+  .panel-workflow-page .panel-assignment-table td.panel-selection-cell { width: auto; text-align: left; }
+  .panel-assignment-table .panel-student-cell { grid-column: 2 / -1; }
+  .panel-assignment-table .panel-department-cell,
+  .panel-assignment-table td:nth-child(5) { grid-column-start: 2; }
+  .panel-assignment-table td:last-child { align-self: end; justify-self: end; }
+  .panel-cell-label { display: block; margin-bottom: 2px; color: #64748b; font-size: .68rem; }
   .panel-workflow-page .panel-publish-bar { width: 100%; align-items: stretch; }
   .panel-workflow-page .panel-publish-summary { flex-basis: auto; }
   .panel-workflow-page .panel-publish-bar .panel-workflow-actions { display: grid; grid-template-columns: 1fr; }
-  .panel-workflow-page .panel-setting-row { grid-template-columns: 1fr auto; gap: 12px; }
-  .panel-workflow-page .panel-setting-row > div { grid-column: 1 / -1; }
-  .panel-workflow-page .panel-setting-row > button { grid-column: 1 / -1; }
   .panel-review-dialog .panel-dialog-heading,
   .panel-review-dialog .panel-dialog-body,
   .panel-review-dialog .panel-dialog-actions { padding-left: 16px; padding-right: 16px; }

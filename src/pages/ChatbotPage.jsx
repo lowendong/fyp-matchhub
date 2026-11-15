@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, PageHeader, SectionTitle } from '../components/UI.jsx';
 import { authStorage, chatbotApi } from '../services/api.js';
@@ -13,11 +13,79 @@ const suggestions = [
 
 export default function ChatbotPage() {
   const user = authStorage.getUser();
-  // Remount the conversation if the signed-in account changes.
-  return <StudentChat key={user?.id ?? 'anonymous'} isStudent={user?.role === 'student'} />;
+  return (
+    <div className="page-stack qa-chatbot">
+      <PageHeader title="Q&A Chatbot Agent" />
+      {user?.role === 'student' ? (
+        <div className="chat-layout"><StudentChat key={user.id} /></div>
+      ) : <Card><p>The Q&A chatbot currently supports student accounts.</p></Card>}
+    </div>
+  );
 }
 
-function StudentChat({ isStudent }) {
+export function FloatingChatbot() {
+  const [open, setOpen] = useState(false);
+  const [started, setStarted] = useState(false);
+  const panelId = useId();
+  const panel = useRef(null);
+  const launcher = useRef(null);
+
+  useEffect(() => {
+    if (open) panel.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    launcher.current?.focus({ preventScroll: true });
+  }
+
+  function toggle() {
+    if (open) {
+      close();
+    } else {
+      setStarted(true);
+      setOpen(true);
+    }
+  }
+
+  function handleKeyDown(event) {
+    if (open && event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    }
+  }
+
+  return (
+    <div className="floating-chat" onKeyDown={handleKeyDown}>
+      <button
+        ref={launcher}
+        type="button"
+        className="floating-chat-button"
+        onClick={toggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={`${open ? 'Close' : 'Open'} Q&A Chatbot Agent`}
+        title="Q&A Chatbot Agent"
+      >
+        <span aria-hidden="true">💬</span>
+      </button>
+      <section
+        ref={panel}
+        id={panelId}
+        className="qa-chatbot qa-chat-popup"
+        role="dialog"
+        aria-label="Q&A Chatbot Agent"
+        tabIndex={-1}
+        hidden={!open}
+      >
+        {started && <StudentChat onClose={close} visible={open} />}
+      </section>
+    </div>
+  );
+}
+
+function StudentChat({ onClose, visible = true }) {
+  const popup = Boolean(onClose);
   const [question, setQuestion] = useState('');
   const [turns, setTurns] = useState([]);
   const [status, setStatus] = useState(null);
@@ -37,7 +105,6 @@ function StudentChat({ isStudent }) {
   }, []);
 
   useEffect(() => {
-    if (!isStudent) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
     setError('');
@@ -50,16 +117,16 @@ function StudentChat({ isStudent }) {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [isStudent, reload]);
+  }, [reload]);
 
   useEffect(() => {
-    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
-  }, [turns, pendingQuestion]);
+    if (visible && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
+  }, [turns, pendingQuestion, error, visible]);
 
   async function ask(event) {
     event.preventDefault();
     const value = question.trim();
-    if (!value || inFlight.current || loading || !status?.ready) return;
+    if (!value || inFlight.current || loading) return;
     inFlight.current = true;
     setSending(true);
     setError('');
@@ -78,61 +145,97 @@ function StudentChat({ isStudent }) {
       if (mounted.current) {
         setSending(false);
         setPendingQuestion('');
-        requestAnimationFrame(() => input.current?.focus());
+        requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
       }
     }
   }
 
+  function selectSuggestion(item) {
+    setQuestion(item);
+    input.current?.focus({ preventScroll: true });
+  }
+
+  const setupNotice = !loading && !status?.ready && (
+    <div className="qa-notice" role="status">
+      <p>{status?.message || 'Could not connect to the chatbot backend.'}</p>
+      <button type="button" className="secondary-btn" onClick={() => setReload((value) => value + 1)}>Check again</button>
+    </div>
+  );
+  const inlineError = error && <div className="chat-inline-error" role="alert">{error}</div>;
+
   return (
-    <div className="page-stack qa-chatbot">
-      <PageHeader title="Q&A Chatbot Agent" />
-      {!isStudent ? <Card><p>The Q&A chatbot currently supports student accounts.</p></Card> : (
-        <div className="chat-layout">
-          <Card className="chat-panel">
-            <div className="qa-chat-heading">
+    <>
+      <Card className="chat-panel">
+        <div className="qa-chat-heading">
+          {popup ? (
+            <>
+              <h2>Q&A Chatbot Agent</h2>
+              <button type="button" className="qa-close-button" onClick={onClose} aria-label="Close conversation" title="Close conversation">
+                <span aria-hidden="true">×</span>
+              </button>
+            </>
+          ) : (
+            <>
               <div><strong>Your FYP assistant</strong><p>Ask about applications, your progress, and the FYP process.</p></div>
               <span className="qa-status">{loading ? 'Connecting…' : status?.ready ? 'Gemini' : 'Setup needed'}</span>
-            </div>
-            {!loading && !status?.ready && (
-              <div className="qa-notice" role="status">
-                <p>{status?.message || 'Could not connect to the chatbot backend.'}</p>
-                <button type="button" className="secondary-btn" onClick={() => setReload((value) => value + 1)}>Check again</button>
-              </div>
-            )}
-            <div className="chat-thread" ref={thread} role="log" aria-label="Q&A conversation" aria-live="polite" aria-busy={loading}>
-              {loading ? <p>Loading your conversation…</p> : turns.length === 0 && !pendingQuestion ? (
-                <div className="chat-bubble bot">Hi! Ask me about ranking titles, proposing your own project, uploading documents, or your application status.</div>
-              ) : null}
-              {turns.map((turn) => (
-                <Fragment key={turn.id}>
-                  <div className="chat-bubble user">{turn.question}</div>
-                  <div className="chat-bubble bot">
-                    <div>{turn.answer}</div>
-                    {turn.sources?.length > 0 && <details className="qa-sources">
-                      <summary>Records and guidance provided to AI</summary>
-                      <div>{turn.sources.filter((source) => /^\/student\//.test(source.path)).map((source) => <Link key={source.path} to={source.path}>{source.label}</Link>)}</div>
-                    </details>}
-                  </div>
-                </Fragment>
-              ))}
-              {pendingQuestion && <><div className="chat-bubble user">{pendingQuestion}</div><div className="chat-bubble bot" role="status">Thinking about your question…</div></>}
-            </div>
-            {error && <div className="chat-inline-error" role="alert">{error}</div>}
-            <form className="chat-input-row" onSubmit={ask}>
-              <input ref={input} aria-label="Your FYP question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={2000} disabled={loading || sending || !status?.ready} placeholder="Ask about the FYP process…" />
-              <button type="submit" className="primary-btn" disabled={loading || sending || !status?.ready || !question.trim()}>{sending ? 'Asking…' : 'Ask'}</button>
-            </form>
-            <p className="qa-disclosure">Answers are AI-generated; verify important details on the linked pages. Questions, recent chat and selected FYP records are sent to Google Gemini. Avoid sharing sensitive information.</p>
-          </Card>
-          <Card>
-            <SectionTitle title="Suggested questions" />
-            <div className="suggestion-list">
-              {suggestions.map((item) => <button key={item} disabled={sending || loading || !status?.ready} onClick={() => { setQuestion(item); input.current?.focus(); }}>{item}</button>)}
-            </div>
-            <p className="qa-disclosure">Your latest 50 exchanges are shown here. The assistant uses recent messages to understand follow-up questions.</p>
-          </Card>
+            </>
+          )}
         </div>
-      )}
-    </div>
+        {!popup && setupNotice}
+        <div className="chat-thread" ref={thread} tabIndex={popup ? 0 : undefined} role="log" aria-label="Q&A conversation" aria-live="polite" aria-busy={loading}>
+          {loading ? <p>Loading your conversation…</p> : turns.length === 0 && !pendingQuestion ? (
+            <div className="chat-bubble bot">Hi! Ask me about ranking titles, proposing your own project, uploading documents, or your application status.</div>
+          ) : null}
+          {turns.map((turn) => (
+            <Fragment key={turn.id}>
+              <div className="chat-bubble user">{turn.question}</div>
+              <div className="chat-bubble bot">
+                <div>{turn.answer}</div>
+                {!popup && turn.sources?.length > 0 && <details className="qa-sources">
+                  <summary>Records and guidance provided to AI</summary>
+                  <div>{turn.sources.filter((source) => /^\/student\//.test(source.path)).map((source) => <Link key={source.path} to={source.path}>{source.label}</Link>)}</div>
+                </details>}
+              </div>
+            </Fragment>
+          ))}
+          {pendingQuestion && (
+            <>
+              <div className="chat-bubble user">{pendingQuestion}</div>
+              <div className="chat-bubble bot qa-pending-reply" role="status">
+                <span className="sr-only">Waiting for a reply</span>
+                <span className="qa-thinking-dots" aria-hidden="true">
+                  {Array.from({ length: 6 }, (_, index) => (
+                    <span key={index} style={{ '--dot-index': index }} />
+                  ))}
+                </span>
+              </div>
+            </>
+          )}
+          {popup && setupNotice}
+          {popup && inlineError}
+        </div>
+        {!popup && inlineError}
+        <form className="chat-input-row" onSubmit={ask}>
+          <input ref={input} aria-label="Your FYP question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={2000} disabled={loading || sending} placeholder="Ask about FYP..." />
+          <button
+            type="submit"
+            className={popup ? 'send-btn-pro qa-send-button' : 'primary-btn'}
+            aria-label={popup ? 'Send question' : undefined}
+            title={popup ? 'Send question' : undefined}
+            disabled={loading || sending || !question.trim()}
+          >
+            {popup ? <span aria-hidden="true">➤</span> : sending ? 'Asking…' : 'Ask'}
+          </button>
+        </form>
+        {!popup && <p className="qa-disclosure">Answers are AI-generated; verify important details on the linked pages. Questions, recent chat and selected FYP records are sent to Google Gemini. Avoid sharing sensitive information.</p>}
+      </Card>
+      {!popup && <Card>
+        <SectionTitle title="Suggested questions" />
+        <div className="suggestion-list">
+          {suggestions.map((item) => <button key={item} disabled={sending || loading || !status?.ready} onClick={() => selectSuggestion(item)}>{item}</button>)}
+        </div>
+        <p className="qa-disclosure">Your latest 50 exchanges are shown here. The assistant uses recent messages to understand follow-up questions.</p>
+      </Card>}
+    </>
   );
 }

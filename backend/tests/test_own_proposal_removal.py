@@ -15,11 +15,13 @@ from app.models.deadline_event import DeadlineEvent
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
+from app.models.student_profile import StudentProfile
 from app.models.topic_review import TopicClearance
 from app.models.user import User, UserRole
 from app.routers.application import router
 from app.routers.auth import get_current_user
 from app.services.deadline_policy import ASSIGNED_ELSEWHERE_REASON, ranking_locked
+from app.services.profile_completion import NO_PROJECT_EXPERIENCE
 
 
 class OwnProposalRemovalTest(unittest.TestCase):
@@ -61,8 +63,8 @@ class OwnProposalRemovalTest(unittest.TestCase):
         self.db.flush()
         return user
 
-    def proposal_for(self, lecturer, title, status='Submitted', reason=None):
-        proposal = StudentOwnProposal(student_id=self.student.id, lecturer_user_id=lecturer.id,
+    def proposal_for(self, lecturer, title, status='Submitted', reason=None, student=None):
+        proposal = StudentOwnProposal(student_id=(student or self.student).id, lecturer_user_id=lecturer.id,
             title=title, description='Help students plan their work.', expected_outcome='Working prototype',
             tools='React, Python', potential_collaborator='Faculty office', status=status, decision_reason=reason)
         self.db.add(proposal)
@@ -74,18 +76,74 @@ class OwnProposalRemovalTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def approve(self):
-        row = next(row for row in self.rows() if row['id'] == self.proposal.id)
+    def request_approval(self, proposal):
+        row = next(row for row in self.rows() if row['id'] == proposal.id)
         review = row['similarity_review']
-        response = self.client.patch(f'/api/applications/lecturer/own-proposals/{self.proposal.id}', json={
+        return self.client.patch(f'/api/applications/lecturer/own-proposals/{proposal.id}', json={
             'status': 'Approved', 'content_hash': review['content_hash'], 'review_token': review['review_token'],
         })
+
+    def approve(self):
+        response = self.request_approval(self.proposal)
         self.assertEqual(response.status_code, 200, response.text)
         return self.db.query(StudentProjectAllocation).filter_by(own_proposal_id=self.proposal.id, is_active=True).one()
 
     def remove(self, allocation_id=None):
         url = f'/api/applications/lecturer/own-proposals/{self.proposal.id}/allocation'
         return self.client.delete(url, params={} if allocation_id is None else {'allocation_id': allocation_id})
+
+    def test_quota_limits_approvals_while_students_can_still_submit(self):
+        quota_url = '/api/applications/lecturer/own-proposals/quota'
+        lecturer = self.lecturers[0]
+        self.assertEqual(self.client.get(quota_url).json(), {'proposal_quota': 2})
+        self.assertEqual(self.client.put(quota_url, json={'proposal_quota': 1}).json(), {'proposal_quota': 1})
+        allocation = self.approve()
+
+        self.db.add(StudentProfile(
+            user_id=self.viewer.id, full_name='Viewer Test', matric_number='WIA230002',
+            programme='Software Engineering', cgpa=3.5, email=self.viewer.email,
+            technical_skills='Python', tools_proficiency='React', completed_courses='Database',
+            project_experience=NO_PROJECT_EXPERIENCE,
+        ))
+        self.db.commit()
+        self.actor = self.viewer
+        self.assertEqual(self.client.put(quota_url, json={'proposal_quota': 2}).status_code, 403)
+        response = self.client.post('/api/applications/student/own-proposals', json={
+            'lecturer_user_id': lecturer.id, 'title': 'Second student project', 'description': 'Plan work.',
+            'outcome': 'An evaluated prototype', 'collaborator': 'Faculty office', 'tools': 'Python',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        second = self.db.get(StudentOwnProposal, response.json()['id'])
+        supervisors = self.client.get('/api/applications/student/own-proposals/lecturers').json()
+        summary = next(item for item in supervisors if item['id'] == lecturer.id)
+        self.assertEqual(summary['proposal_quota'], 1)
+        self.assertEqual({item['status'] for item in summary['submissions']}, {'Approved', 'Submitted'})
+
+        self.actor = lecturer
+        blocked = self.request_approval(second)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertIn('approval limit of 1', blocked.json()['detail'])
+        self.db.rollback()
+        self.assertEqual(second.status, 'Submitted')
+        self.assertEqual(self.db.query(StudentProjectAllocation).filter_by(is_active=True).count(), 1)
+        self.assertEqual(self.client.put(quota_url, json={'proposal_quota': 0}).status_code, 409)
+        self.db.rollback()
+        self.assertEqual(self.client.get(quota_url).json(), {'proposal_quota': 1})
+        self.assertEqual(self.remove(allocation.id).status_code, 200)
+        self.assertEqual(self.request_approval(second).status_code, 200)
+
+    def test_legacy_over_limit_approvals_survive_and_block_new_approvals(self):
+        lecturer = self.lecturers[0]
+        for index in range(3):
+            self.proposal_for(lecturer, f'Legacy project {index}', 'Approved', student=self.user(f'Legacy{index}', UserRole.student))
+        self.db.commit()
+        blocked = self.request_approval(self.proposal)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.db.rollback()
+        self.assertEqual(self.db.query(StudentOwnProposal).filter_by(lecturer_user_id=lecturer.id, status='Approved').count(), 3)
+        quota_url = '/api/applications/lecturer/own-proposals/quota'
+        self.assertEqual(self.client.put(quota_url, json={'proposal_quota': 4}).status_code, 200)
+        self.approve()
 
     def test_removal_returns_to_pending_and_releases_allocation_without_deleting_history(self):
         allocation = self.approve()

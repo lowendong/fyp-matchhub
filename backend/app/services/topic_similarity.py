@@ -1,6 +1,7 @@
 """SBERT candidate-to-approved screening and version-bound reviewer decisions."""
 import hashlib
 import json
+import logging
 from functools import lru_cache
 
 import numpy as np
@@ -12,6 +13,9 @@ from app.models.fyp_title import FypTitle
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.topic_review import TopicClearance, TopicEmbedding, TopicProposalVersion, TopicReviewGuard
 from app.models.user import User
+
+
+logger = logging.getLogger(__name__)
 
 
 class TopicReviewError(ValueError):
@@ -44,10 +48,19 @@ def model_version():
 
 @lru_cache(maxsize=1)
 def get_topic_model():
+    model_name = get_settings().topic_similarity_model
     try:
         from sentence_transformers import SentenceTransformer
-        return SentenceTransformer(get_settings().topic_similarity_model)
+
+        try:
+            # A downloaded model must keep working without a Hub connection.
+            return SentenceTransformer(model_name, local_files_only=True)
+        except OSError:
+            # A first install or incomplete cache still needs the normal download.
+            logger.info("SBERT model %s is not available locally; trying the model Hub", model_name)
+            return SentenceTransformer(model_name)
     except Exception as exc:
+        logger.exception("Failed to load SBERT model %s", model_name)
         raise TopicReviewError("Similarity screening is unavailable. Load the configured SBERT model before approving proposals.") from exc
 
 

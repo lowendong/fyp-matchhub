@@ -12,15 +12,19 @@ from sqlalchemy.pool import StaticPool
 
 from app.db import Base, get_db
 from app.models.chatbot import ChatbotTurn
+from app.models.fyp_title import FypTitle, FypTitleStatus
+from app.models.lecturer_profile import LecturerProfile
+from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
 from app.routers.chatbot import router, _active_users
+from app.services import document_ai
 from app.services.chatbot import build_context, configuration_status, generate_answer
 
 
 def settings(**changes):
-    values = dict(chatbot_free_tier_confirmed=True, chatbot_gemini_api_key="test-secret", gemini_api_key="", chatbot_model="gemini-3.5-flash-lite", chatbot_timeout_seconds=40)
+    values = dict(chatbot_free_tier_confirmed=True, chatbot_gemini_api_key="test-secret", gemini_api_key="", gemini_model="gemini-3.5-flash-lite", chatbot_model="gemini-3.5-flash-lite", chatbot_timeout_seconds=40)
     return SimpleNamespace(**(values | changes))
 
 
@@ -80,11 +84,101 @@ class ChatbotTest(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertEqual(self.client.get("/api/chatbot/history").json(), [])
 
+    @patch("app.routers.chatbot.generate_answer", return_value="An FYP answer")
+    def test_name_uses_signed_in_profile_or_account_and_stays_out_of_gemini_history(self, generate):
+        profile = self.db.query(StudentProfile).filter_by(user_id=self.first.id).one()
+        profile.full_name = "Saved Profile Name"
+        self.db.commit()
+
+        with patch("app.routers.chatbot.get_settings", return_value=settings(chatbot_free_tier_confirmed=False)):
+            response = self.client.post("/api/chatbot/ask", json={"question": "what is my name"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["answer"], "Your saved name is Saved Profile Name.")
+            self.assertEqual(response.json()["model"], "account-record")
+        generate.assert_not_called()
+
+        response = self.client.post("/api/chatbot/ask", json={"question": "How do I rank?"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(generate.call_args.args[3], [])
+        self.assertNotIn("Saved Profile Name", json.dumps(generate.call_args.args[2]))
+
+        self.current = self.second
+        response = self.client.post("/api/chatbot/ask", json={"question": "What's my full name?"})
+        self.assertEqual(response.json()["answer"], "Your saved name is second Test.")
+
+    @patch.object(document_ai.genai, "Client")
+    def test_document_extraction_uses_the_confirmed_free_project_or_local_rules(self, client):
+        for changes in ({"chatbot_free_tier_confirmed": False}, {"gemini_model": "paid-model"}, {"chatbot_gemini_api_key": ""}):
+            config = settings(**changes)
+            with patch.object(document_ai, "settings", config):
+                document_ai.extract_with_gemini("Sample document")
+        client.assert_not_called()
+
+        config = settings(gemini_api_key="unconfirmed-other-key")
+        client.return_value.models.generate_content.return_value.text = '{"full_name": "Test Student"}'
+        with patch.object(document_ai, "settings", config):
+            result = document_ai.extract_with_gemini("Sample document")
+        self.assertEqual(result.full_name, "Test Student")
+        client.assert_called_once_with(api_key=config.chatbot_gemini_api_key, vertexai=False)
+        self.assertEqual(client.return_value.models.generate_content.call_args.kwargs["model"], "gemini-3.5-flash-lite")
+
+    @patch("app.services.suitability_engine.get_sentence_model", return_value=None)
+    @patch("app.services.chatbot.urlopen")
+    def test_title_question_uses_available_department_titles_and_official_scores(self, network, _model):
+        profile = self.db.query(StudentProfile).filter_by(user_id=self.first.id).one()
+        profile.programme = "Software Engineering"
+        other_lecturer = self.add_user("other-lecturer", UserRole.lecturer)
+        self.db.add(LecturerProfile(user_id=other_lecturer.id, department="Information System"))
+        java = FypTitle(lecturer_user_id=self.lecturer.id, title="Java Library Management System", required_skills="Java", status=FypTitleStatus.approved)
+        python = FypTitle(lecturer_user_id=self.lecturer.id, title="Python Student Scheduling System", required_skills="Python", status=FypTitleStatus.approved, allocated_count=1)
+        full = FypTitle(lecturer_user_id=self.lecturer.id, title="Full Python Project Listing", required_skills="Python", status=FypTitleStatus.approved)
+        pending = FypTitle(lecturer_user_id=self.lecturer.id, title="Pending Python Project Listing", required_skills="Python", status=FypTitleStatus.pending)
+        other = FypTitle(lecturer_user_id=other_lecturer.id, title="Other Department Python Project", required_skills="Python", status=FypTitleStatus.approved)
+        self.db.add_all([java, python, full, pending, other])
+        self.db.flush()
+        self.db.add(StudentProjectAllocation(student_user_id=self.second.id, supervisor_user_id=self.lecturer.id,
+                                             source_type="ranked_title", fyp_title_id=full.id, project_title=full.title))
+        self.db.commit()
+        choices = [
+            {"project_id": full.id, "reason": "This must be ignored."},
+            {"project_id": python.id, "reason": "It uses the Python skills in your profile."},
+        ]
+        network.return_value.__enter__.return_value.read.return_value = json.dumps({
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(choices)}]}}],
+        }).encode()
+
+        response = self.client.post("/api/chatbot/ask", json={"question": "which is title fyp suitable for me"})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["answer"], f"1. {python.title} (100%)\nIt uses the Python skills in your profile.")
+        body = json.loads(network.call_args.args[0].data)
+        records = json.loads(body["contents"][-1]["parts"][0]["text"])["current_records"]
+        candidates = records["title_recommendations"]["candidates"]
+        self.assertEqual([title["project_id"] for title in candidates], [python.id, java.id])
+        self.assertEqual(candidates[0]["available_places"], 1)
+        self.assertEqual(network.call_count, 1)
+
+        response = self.client.post("/api/chatbot/ask", json={"question": "Which one is best for Java?"})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = json.loads(network.call_args.args[0].data)
+        self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
+
+    def test_title_recommendations_explain_missing_programme_or_empty_catalogue(self):
+        question = "Recommend an FYP title"
+        records, _ = build_context(self.db, self.first, question)
+        self.assertIn("My Profile", records["title_recommendations"]["reason"])
+        profile = self.db.query(StudentProfile).filter_by(user_id=self.first.id).one()
+        profile.programme = "Software Engineering"
+        records, _ = build_context(self.db, self.first, question)
+        self.assertEqual(records["title_recommendations"]["candidates"], [])
+        self.assertIn("no approved titles", records["title_recommendations"]["reason"])
+
     @patch("app.routers.chatbot.generate_answer", return_value="Choose five approved titles.")
     def test_success_persists_and_followup_uses_own_history(self, generate):
         response = self.client.post("/api/chatbot/ask", json={"question": " How do I rank? "})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["question"], "How do I rank?")
+        self.assertNotIn("title_recommendations", generate.call_args.args[2])
         self.assertEqual(generate.call_args.args[3], [])
         response = self.client.post("/api/chatbot/ask", json={"question": "And then?"})
         self.assertEqual(response.status_code, 200)

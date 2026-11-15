@@ -14,7 +14,7 @@ from app.models.application import StudentFypRanking, StudentOwnProposal
 from app.models.lecturer_profile import LecturerProfile
 from app.models.deadline_event import AcademicPeriod, AcademicPeriodMembership, DeadlineEvent, DeadlineScopeState
 from app.models.fyp_title import FypTitle, FypTitleStatus
-from app.models.panel_assignment import StudentProjectAllocation
+from app.models.panel_assignment import PanelAssignment, StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
@@ -214,6 +214,52 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.actor_id = self.coordinator_id
         self.assertEqual(self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload()).status_code, 200)
         self.assertEqual(self.report_write(link='https://example.test/reopened').status_code, 200)
+
+    def test_academic_project_phases_keep_links_and_published_results_separate(self):
+        self.actor_id = self.student_id
+        endpoint = '/api/academic-project/student/submissions'
+        phase_two = {'project_phase': 2}
+        with self.Session() as db:
+            panel = User(first_name='Panel', last_name='Lecturer', email='panel@example.test',
+                         password_hash='test', role=UserRole.lecturer)
+            db.add(panel)
+            db.flush()
+            panel_id = panel.id
+            project = db.query(StudentProjectAllocation).filter_by(student_user_id=self.student_id).one()
+            db.add(PanelAssignment(project_allocation_id=project.id, panel_one_user_id=panel_id,
+                                   panel_two_user_id=self.coordinator_id, created_by_user_id=self.coordinator_id,
+                                   status='published'))
+            db.commit()
+
+        links = ['https://example.test/project-1', 'https://example.test/project-2']
+        for phase, link in enumerate(links, start=1):
+            for kind in academic_submissions.SUBMISSION_TYPES:
+                saved = self.client.put(f'{endpoint}/{kind}', params={'project_phase': phase}, json={'link_url': link})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()['submissions'][kind]['project_phase'], phase)
+        first = self.client.get(endpoint).json()
+        second = self.client.get(endpoint, params=phase_two).json()
+        for kind in academic_submissions.SUBMISSION_TYPES:
+            self.assertEqual(first['submissions'][kind]['link_url'], links[0])
+            self.assertEqual(second['submissions'][kind]['link_url'], links[1])
+            self.assertNotEqual(first['submissions'][kind]['id'], second['submissions'][kind]['id'])
+        self.assertEqual(self.client.get(endpoint, params={'project_phase': 3}).status_code, 422)
+
+        self.actor_id = panel_id
+        evaluation_endpoint = '/api/academic-project/lecturer/submissions'
+        rows = self.client.get(evaluation_endpoint).json()['submissions']
+        self.assertEqual({(row['project_phase'], row['submission_type']) for row in rows},
+                         {(phase, kind) for phase in (1, 2) for kind in ('monitoring', 'viva')})
+        submission_id = second['submissions']['monitoring']['id']
+        published = self.client.post(f'{evaluation_endpoint}/{submission_id}/evaluation/publish', json={
+            'overall_result': 'Satisfactory',
+            'criteria': {item['code']: 'Satisfactory' for item in academic_submissions.MONITORING_RUBRIC},
+        })
+        self.assertEqual(published.status_code, 200, published.text)
+        self.actor_id = self.student_id
+        self.assertIsNone(self.client.get(endpoint).json()['results']['monitoring']['panel_1'])
+        result = self.client.get(endpoint, params=phase_two).json()['results']['monitoring']['panel_1']
+        self.assertEqual(result['submission_id'], submission_id)
 
     def test_delete_removes_policy_but_preserves_submission_and_frees_activity_key(self):
         saved = self.create_policy()

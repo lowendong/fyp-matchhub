@@ -142,6 +142,12 @@ class AcademicEvaluationWorkflowTest(unittest.TestCase):
             monitoring_row = next(row for row in lecturer_rows if row["submission_type"] == "monitoring")
             self.assertEqual(monitoring_row["evaluation"]["status"], "published")
             self.assertTrue(monitoring_row["can_evaluate"])
+            supervisor_rows = get_lecturer_submissions(db=db, current_user=supervisor)["submissions"]
+            supervisor_row = next(row for row in supervisor_rows if row["submission_type"] == "monitoring")
+            self.assertEqual(supervisor_row["link_url"], submissions["monitoring"].link_url)
+            self.assertFalse(supervisor_row["can_evaluate"])
+            self.assertIsNone(supervisor_row["evaluation"])
+            self.assertEqual(supervisor_row["rubric"], [])
             self.assertEqual(
                 tuple(monitoring_row["rating_options"]),
                 ("Satisfactory", "Unsatisfactory", "Not Applicable"),

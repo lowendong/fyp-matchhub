@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db import Base
 from app.models.academic_submission import AcademicProjectSubmission
+from app.models.application import StudentOwnProposal
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.panel_assignment import PanelAssignment, StudentProjectAllocation
 from app.models.student_profile import StudentProfile
@@ -35,12 +36,11 @@ class AcademicSubmissionAuthorizationTest(unittest.TestCase):
                 StudentProfile(user_id=student_a.id, full_name="Student A", matric_number="A001"),
                 StudentProfile(user_id=student_b.id, full_name="Student B", matric_number="B001"),
             ])
-            title_a = FypTitle(
+            proposal_a = StudentOwnProposal(
+                student_id=student_a.id,
                 lecturer_user_id=lecturer_a.id,
                 title="Project A",
-                quota=1,
-                allocated_count=1,
-                status=FypTitleStatus.approved,
+                status="Approved",
             )
             title_b = FypTitle(
                 lecturer_user_id=lecturer_d.id,
@@ -49,16 +49,15 @@ class AcademicSubmissionAuthorizationTest(unittest.TestCase):
                 allocated_count=1,
                 status=FypTitleStatus.approved,
             )
-            db.add_all([title_a, title_b])
+            db.add_all([proposal_a, title_b])
             db.flush()
 
             project_a = StudentProjectAllocation(
                 student_user_id=student_a.id,
-                source_type="ranked_title",
-                fyp_title_id=title_a.id,
+                source_type="own_proposal",
+                own_proposal_id=proposal_a.id,
                 supervisor_user_id=lecturer_a.id,
-                project_title=title_a.title,
-                selected_rank=1,
+                project_title=proposal_a.title,
                 is_active=True,
             )
             project_b = StudentProjectAllocation(
@@ -92,31 +91,42 @@ class AcademicSubmissionAuthorizationTest(unittest.TestCase):
                 ),
             ])
             for project, student in ((project_a, student_a), (project_b, student_b)):
-                for submission_type in ("monitoring", "viva", "final_report"):
-                    db.add(
-                        AcademicProjectSubmission(
+                for phase in (1, 2):
+                    for submission_type in ("monitoring", "viva", "final_report"):
+                        db.add(AcademicProjectSubmission(
                             project_allocation_id=project.id,
+                            project_phase=phase,
                             submission_type=submission_type,
-                            link_url=f"https://example.test/{project.id}/{submission_type}",
+                            link_url=f"https://example.test/{project.id}/{phase}/{submission_type}",
                             submitted_by_user_id=student.id,
-                        )
-                    )
+                        ))
             db.commit()
 
             visible = get_lecturer_submissions(db=db, current_user=lecturer_a)["submissions"]
-            visible_pairs = {
-                (item["project_title"], item["submission_type"], item["relationship"])
+            visible_roles = {
+                (item["project_title"], item["project_phase"], item["submission_type"]):
+                    (item["relationship"], item["can_evaluate"])
                 for item in visible
             }
+            self.assertEqual(visible_roles, {
+                (title, phase, kind): (role, can_evaluate)
+                for phase in (1, 2)
+                for title, kind, role, can_evaluate in (
+                    ("Project A", "monitoring", "Supervisor", False),
+                    ("Project A", "viva", "Supervisor", False),
+                    ("Project A", "final_report", "Supervisor", False),
+                    ("Project B", "monitoring", "Panel 1", True),
+                    ("Project B", "viva", "Panel 1", True),
+                )
+            })
 
-            self.assertEqual(
-                visible_pairs,
-                {
-                    ("Project A", "final_report", "Supervisor"),
-                    ("Project B", "monitoring", "Panel 1"),
-                    ("Project B", "viva", "Panel 1"),
-                },
-            )
+            # A supervisor can open submissions before panels are assigned.
+            db.query(PanelAssignment).filter_by(project_allocation_id=project_a.id).delete()
+            db.query(PanelAssignment).filter_by(project_allocation_id=project_b.id).update({"status": "draft"})
+            visible = get_lecturer_submissions(db=db, current_user=lecturer_a)["submissions"]
+            self.assertEqual(len(visible), 6)
+            self.assertTrue(all(row["relationship"] == "Supervisor" for row in visible))
+            self.assertEqual(get_lecturer_submissions(db=db, current_user=lecturer_c)["submissions"], [])
 
     @staticmethod
     def make_user(db, first_name, last_name, email, role):

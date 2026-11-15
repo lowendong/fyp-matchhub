@@ -7,11 +7,12 @@ from app.core.config import get_settings
 from app.db import get_db
 from app.models.chatbot import ChatbotTurn
 from app.models.user import User
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_user, get_saved_profile_full_name
 from app.schemas.chatbot import ChatbotQuestion, ChatbotTurnOut
-from app.services.chatbot import build_context, configuration_status, generate_answer
+from app.services.chatbot import asks_for_account_name, build_context, configuration_status, generate_answer
 
 router = APIRouter(prefix="/chatbot", tags=["Q&A Chatbot"])
+ACCOUNT_RECORD_MODEL = "account-record"
 # These bounds protect one backend worker; use a shared limiter for multi-worker deployment.
 _guard = Lock()
 _active_users = set()
@@ -37,9 +38,12 @@ def chatbot_history(db: Session = Depends(get_db), user: User = Depends(student_
 
 @router.post("/ask", response_model=ChatbotTurnOut)
 def ask_chatbot(payload: ChatbotQuestion, db: Session = Depends(get_db), user: User = Depends(student_user)):
-    state = configuration_status(get_settings())
-    if not state["ready"]:
-        raise HTTPException(503, state["message"])
+    settings = get_settings()
+    account_name_question = asks_for_account_name(payload.question)
+    if not account_name_question:
+        state = configuration_status(settings)
+        if not state["ready"]:
+            raise HTTPException(503, state["message"])
     with _guard:
         if user.id in _active_users:
             raise HTTPException(429, "Please wait for your current answer before asking another question.")
@@ -48,10 +52,24 @@ def ask_chatbot(payload: ChatbotQuestion, db: Session = Depends(get_db), user: U
     try:
         if not acquired:
             raise HTTPException(429, "The chatbot is busy. Please try again shortly.")
-        records, sources = build_context(db, user)
-        history = list(reversed(db.query(ChatbotTurn).filter_by(user_id=user.id).order_by(ChatbotTurn.id.desc()).limit(4).all()))
-        answer = generate_answer(get_settings(), payload.question, records, history)
-        turn = ChatbotTurn(user_id=user.id, question=payload.question, answer=answer, sources=sources, model=get_settings().chatbot_model)
+        if account_name_question:
+            profile_name = (get_saved_profile_full_name(db, user) or "").strip()
+            account_name = f"{user.first_name or ''} {user.last_name or ''}".strip()
+            name = profile_name or account_name
+            answer = f"Your saved name is {name}." if name else "I couldn't find a saved name for your account."
+            sources = [{"label": "My profile", "path": "/student/profile"}]
+            model = ACCOUNT_RECORD_MODEL
+        else:
+            history = (
+                db.query(ChatbotTurn)
+                .filter(ChatbotTurn.user_id == user.id, ChatbotTurn.model != ACCOUNT_RECORD_MODEL)
+                .order_by(ChatbotTurn.id.desc()).limit(4).all()
+            )
+            history.reverse()
+            records, sources = build_context(db, user, payload.question, history)
+            answer = generate_answer(settings, payload.question, records, history)
+            model = settings.chatbot_model
+        turn = ChatbotTurn(user_id=user.id, question=payload.question, answer=answer, sources=sources, model=model)
         db.add(turn)
         db.commit()
         db.refresh(turn)

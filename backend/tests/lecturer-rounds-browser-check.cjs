@@ -31,6 +31,7 @@ const proposal = (id, round, status = 'Submitted', state = 'Open') => ({
   id, student_id: 30, student_name: 'Proposal Student', student_email: 'proposal@test.local', student_matric_number: 'WIA30',
   title: `Student proposal round ${round}`, application_round: round, status,
   submitted_at: '2026-09-01T00:00:00Z', description: 'A useful student project.', outcome: 'Working prototype.',
+  can_review: status === 'Submitted',
   review_policy: { ...policy(round, state), activity_id: 'lecturer_proposal_review' },
   decision_reason: status === 'Rejected' ? 'Rejected at the Round 1 deadline.' : null,
   similarity_review: { screening_available: true, review_token: `token-${id}`, content_hash: `hash-${id}`, matches: [] },
@@ -77,6 +78,7 @@ const proposals = [
         body = proposals[1];
       } else if (endpoint.endsWith('/fyp-titles/lecturer/mine')) body = [title];
       else if (endpoint.endsWith('/titles/101/applicants')) body = applicants;
+      else if (endpoint.endsWith('/lecturer/own-proposals/quota')) body = { proposal_quota: 2 };
       else if (endpoint.endsWith('/lecturer/own-proposals')) body = proposals;
       else if (endpoint.endsWith('/lecturer/submissions')) body = { submissions: [] };
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -100,8 +102,8 @@ const proposals = [
     assert(await page.getByRole('button', { name: 'Approve Missing Policy Student', exact: true }).isDisabled());
     await page.screenshot({ path: `${output}/ranked-round-history.png`, fullPage: true });
     await page.getByRole('button', { name: 'Approve Returning Student', exact: true }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: 'Yes, approve', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: "Returning Student's Round 2 application was approved." }).waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByRole('alertdialog').waitFor({ state: 'detached' });
     await historicalRow.locator('.applicant-action-status').getByText('Rejected. Deadline passed', { exact: true }).waitFor();
     assert.equal(writes[0].round, '2');
 

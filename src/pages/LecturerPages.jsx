@@ -1783,11 +1783,22 @@ export function LecturerApplicants({ routeParams = {} }) {
   const [proposalAction, setProposalAction] = useState({ id: null, decision: '' });
   const [proposalDecision, setProposalDecision] = useState(null);
   const [proposalDecisionError, setProposalDecisionError] = useState('');
+  const [proposalQuota, setProposalQuota] = useState(null);
+  const [quotaDraft, setQuotaDraft] = useState(null);
+  const [quotaSaving, setQuotaSaving] = useState(false);
+  const [quotaError, setQuotaError] = useState('');
 
   async function loadLecturerOwnProposals() {
     setProposalLoading(true);
     setProposalError('');
-    try { const proposals = await applicationApi.getLecturerOwnProposals(); setProposalRows((proposals || []).map(convertLecturerOwnProposal)); }
+    try {
+      const [proposals, quota] = await Promise.all([
+        applicationApi.getLecturerOwnProposals(),
+        applicationApi.getOwnProposalQuota().catch(() => null),
+      ]);
+      setProposalRows((proposals || []).map(convertLecturerOwnProposal));
+      setProposalQuota(quota?.proposal_quota ?? null);
+    }
     catch (error) { setProposalRows([]); setProposalError(error.message || 'Failed to load proposals.'); }
     finally { setProposalLoading(false); }
   }
@@ -1795,15 +1806,21 @@ export function LecturerApplicants({ routeParams = {} }) {
   useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
 
   useEffect(() => {
-    if (proposalLoading || proposalAction.id !== null || proposalDecision) return undefined;
+    if (proposalLoading || proposalAction.id !== null || proposalDecision || quotaSaving) return undefined;
     let active = true;
     let refreshing = false;
     async function refreshSubmissions() {
       if (document.visibilityState === 'hidden' || refreshing) return;
       refreshing = true;
       try {
-        const proposals = await applicationApi.getLecturerOwnProposals();
-        if (active) setProposalRows((proposals || []).map(convertLecturerOwnProposal));
+        const [proposals, quota] = await Promise.all([
+          applicationApi.getLecturerOwnProposals(),
+          applicationApi.getOwnProposalQuota().catch(() => null),
+        ]);
+        if (active) {
+          setProposalRows((proposals || []).map(convertLecturerOwnProposal));
+          setProposalQuota(quota?.proposal_quota ?? null);
+        }
       } catch {
         // Keep the current tables if a background refresh fails.
       } finally {
@@ -1819,12 +1836,32 @@ export function LecturerApplicants({ routeParams = {} }) {
       window.removeEventListener('focus', refreshSubmissions);
       document.removeEventListener('visibilitychange', refreshSubmissions);
     };
-  }, [proposalLoading, proposalAction.id, proposalDecision]);
+  }, [proposalLoading, proposalAction.id, proposalDecision, quotaSaving]);
 
   const selectedSubmission = proposalRows.find((item) => String(item.id) === selectedSubmissionId) || null;
   const approvedSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Approved');
   const pendingSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Pending');
   const rejectedSubmissions = proposalRows.filter((item) => item.reviewOutcome === 'Rejected');
+  const quotaReached = proposalQuota !== null && approvedSubmissions.length >= proposalQuota;
+  const quotaUnavailable = !proposalLoading && proposalQuota === null;
+  const quotaBlockReason = quotaReached ? 'Approval limit reached.' : quotaUnavailable ? 'Approval limit unavailable.' : '';
+  const quotaBusy = proposalLoading || quotaSaving || proposalAction.id !== null;
+
+  async function saveProposalQuota(event) {
+    event.preventDefault();
+    if (quotaBusy || proposalQuota === null || quotaDraft === null || Number(quotaDraft) === proposalQuota) return;
+    setQuotaSaving(true);
+    setQuotaError('');
+    try {
+      const saved = await applicationApi.updateOwnProposalQuota(Number(quotaDraft));
+      setProposalQuota(saved.proposal_quota);
+      setQuotaDraft(null);
+    } catch (error) {
+      setQuotaError(error.message || 'Failed to save the approval limit.');
+    } finally {
+      setQuotaSaving(false);
+    }
+  }
 
   function openSubmission(id) {
     navigate(proposalDetailPath(id), { state: { returnTo: location.pathname + location.search } });
@@ -1846,7 +1883,7 @@ export function LecturerApplicants({ routeParams = {} }) {
     if (proposalAction.id !== null || proposalLoading) return;
     const removing = decision === 'remove';
     if (removing ? item.reviewOutcome !== 'Approved' || !item.canRemoveApproval : item.reviewOutcome !== 'Pending' || !item.canReview) return;
-    if (decision === 'Approved' && !(item.similarityReview?.screening_available && item.similarityReview?.review_token)) return;
+    if (decision === 'Approved' && (quotaSaving || quotaBlockReason || !(item.similarityReview?.screening_available && item.similarityReview?.review_token))) return;
     setProposalDecisionError('');
     setProposalDecision({ item, student: { name: item.studentName }, action: removing ? 'remove' : decision === 'Approved' ? 'approve' : 'reject' });
   }
@@ -1925,13 +1962,13 @@ export function LecturerApplicants({ routeParams = {} }) {
     }
     if (item.reviewOutcome !== 'Pending') return <Badge tone={item.reviewOutcome === 'Approved' ? 'green' : 'red'}>{reviewOutcomeLabel(item.reviewOutcome, item.decisionReason)}</Badge>;
     const saving = proposalAction.id !== null;
-    const canApprove = item.similarityReview?.screening_available && item.similarityReview?.review_token;
+    const hasSimilarityReview = item.similarityReview?.screening_available && item.similarityReview?.review_token;
     return (
       <div className="applicant-decision-actions" aria-busy={proposalAction.id === item.id}>
         <button type="button" className="applicant-decision-btn approve"
           aria-label={`Approve proposal from ${item.studentName}`}
-          title={!item.canReview ? item.reviewBlockReason : canApprove ? 'Approve proposal' : 'Similarity screening must be available before approval'}
-          disabled={saving || proposalLoading || !canApprove || !item.canReview} onClick={() => requestProposalDecision(item, 'Approved')}>
+          title={!item.canReview ? item.reviewBlockReason : quotaBlockReason || (hasSimilarityReview ? 'Approve proposal' : 'Similarity screening must be available before approval')}
+          disabled={saving || proposalLoading || quotaSaving || Boolean(quotaBlockReason) || !hasSimilarityReview || !item.canReview} onClick={() => requestProposalDecision(item, 'Approved')}>
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
         </button>
         <button type="button" className="applicant-decision-btn reject"
@@ -1976,6 +2013,7 @@ export function LecturerApplicants({ routeParams = {} }) {
         />
 
         {proposalError && <div className="form-alert error">{proposalError}</div>}
+        {selectedSubmission.reviewOutcome === 'Pending' && quotaBlockReason && <p className="own-proposal-quota-note">{quotaBlockReason} <button type="button" className="table-link-name" onClick={() => navigate(proposalListPath)}>Go to Student Title</button></p>}
         {renderProposalDecisionDialog()}
 
         <div className="lecturer-student-detail-grid own-proposal-detail-grid">
@@ -2085,9 +2123,20 @@ export function LecturerApplicants({ routeParams = {} }) {
         <div className="lecturer-card-heading-row">
           <div>
             <h2>Approved</h2>
+            {proposalQuota !== null && !proposalLoading && <p>{approvedSubmissions.length} of {proposalQuota} titles approved</p>}
           </div>
-          <span className="own-proposal-count">{approvedSubmissions.length}</span>
+          <form className="own-proposal-quota-form" onSubmit={saveProposalQuota}>
+            <Field label="Approval limit" className="own-proposal-quota-field" error={quotaError}>
+              <input type="number" min="0" max="2147483647" step="1" required value={quotaDraft ?? proposalQuota ?? ''}
+                disabled={quotaBusy || proposalQuota === null}
+                onChange={(event) => { setQuotaDraft(event.target.value); setQuotaError(''); }} />
+            </Field>
+            <button type="submit" className="secondary-btn small" disabled={quotaBusy || proposalQuota === null || quotaDraft === null || Number(quotaDraft) === proposalQuota}>
+              Save
+            </button>
+          </form>
         </div>
+        {quotaBlockReason && <p className="own-proposal-quota-note" role="status">{quotaBlockReason} {quotaReached ? 'Increase the limit or remove an approval before approving another title.' : 'Reload the page to try again.'}</p>}
           <Table
             columns={['Student', 'Approved title', 'Approved on', 'Action']}
             rows={approvedSubmissions}
@@ -2673,6 +2722,7 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
                 </td>
                 <td>
                   <strong>{submission.project_title}</strong>
+                  <span className="table-subtext">Academic Project {submission.project_phase ?? 1}</span>
                 </td>
                 <td>{submission.updated_at ? new Date(submission.updated_at).toLocaleString('en-MY') : '-'}</td>
                 <td className="submission-link-cell">
@@ -2682,17 +2732,19 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
                 </td>
                 {activeType !== 'final_report' && (
                   <td>
-                    <button
-                      type="button"
-                      className="secondary-btn small"
-                      onClick={() => {
-                        setCurrentPage('lecturerEvaluation', { submissionId: submission.id });
-                      }}
-                    >
-                      {submission.evaluation?.status === 'published'
-                        ? 'View result'
-                        : submission.evaluation ? 'Continue evaluation' : 'Evaluate'}
-                    </button>
+                    {submission.can_evaluate ? (
+                      <button
+                        type="button"
+                        className="secondary-btn small"
+                        onClick={() => setCurrentPage('lecturerEvaluation', { submissionId: submission.id })}
+                      >
+                        {submission.evaluation?.status === 'published'
+                          ? 'View result'
+                          : submission.evaluation ? 'Continue evaluation' : 'Evaluate'}
+                      </button>
+                    ) : (
+                      <span className="table-subtext">Supervisor · View only</span>
+                    )}
                   </td>
                 )}
               </tr>
@@ -2700,7 +2752,7 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
           />
 
           {!isLoading && visibleSubmissions.length === 0 && !error && (
-            <div className="lecturer-submission-empty">No evaluations.</div>
+            <div className="lecturer-submission-empty">No submissions.</div>
           )}
           {isLoading && <div className="lecturer-submission-empty">Loading student evaluations...</div>}
         </Card>
@@ -2817,7 +2869,7 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
             <div className="lecturer-evaluation-heading">
               <div>
                 <h2>{submission.submission_type === 'monitoring' ? 'Monitoring' : 'Viva'} evaluation</h2>
-                <p>{submission.student_name} · {submission.project_title}</p>
+                <p>{submission.student_name} · {submission.project_title} · Academic Project {submission.project_phase ?? 1}</p>
               </div>
               <Badge tone={submission.evaluation?.status === 'published' ? 'green' : 'amber'}>
                 {submission.evaluation?.status === 'published' ? 'Published' : 'Draft'}

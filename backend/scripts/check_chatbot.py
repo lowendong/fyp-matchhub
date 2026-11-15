@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.core.config import get_settings
+from app.core.config import gemini_project_key, get_settings
 from app.services.chatbot import configuration_status
 from app.services import chatbot
 
@@ -22,7 +22,7 @@ def main():
     print(state["message"])
     if not state["ready"]:
         return 1
-    key = (settings.chatbot_gemini_api_key or settings.gemini_api_key).strip()
+    key = gemini_project_key(settings)
 
     def provider_error(error):
         data = json.loads(error.read()).get("error", {})

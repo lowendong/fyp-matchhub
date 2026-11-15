@@ -1,7 +1,7 @@
 # Student Q&A chatbot
 
 The React Q&A screen now calls the authenticated FastAPI backend. It sends a
-bounded snapshot of the current student's FYP records and the last four successful
+bounded snapshot of the current student's FYP records and the last four Gemini
 exchanges to Gemini. Successful questions and answers are saved in `chatbot_turns`;
 the UI displays the latest 50 exchanges. The table is created on backend startup
 using the existing SQLAlchemy startup process, on either MySQL or SQLite.
@@ -17,13 +17,15 @@ using the existing SQLAlchemy startup process, on either MySQL or SQLite.
    ```dotenv
    CHATBOT_GEMINI_API_KEY="your-free-plan-key"
    CHATBOT_MODEL="gemini-3.5-flash-lite"
+   GEMINI_MODEL="gemini-3.5-flash-lite"
    CHATBOT_FREE_TIER_CONFIRMED=true
    CHATBOT_TIMEOUT_SECONDS=40
    ```
 
-   You may leave `CHATBOT_GEMINI_API_KEY` blank to reuse `GEMINI_API_KEY`, but only
-   after checking that existing key's project is Free. Chatbot settings do not
-   modify the existing document extraction model or its billing behaviour.
+   Q&A and document extraction use `CHATBOT_GEMINI_API_KEY` when set, or
+   `GEMINI_API_KEY` when it is blank. Both require the Free-plan confirmation
+   and Gemini 3.5 Flash-Lite. Document extraction uses local rules when Gemini
+   is disabled or unavailable.
 4. Restart the backend from the `backend` directory:
 
    ```powershell
@@ -66,15 +68,20 @@ All endpoints require the existing Bearer JWT and a student account.
 Questions are trimmed and limited to 2,000 characters. Extra request fields such
 as `student_id`, `history`, `model` or `system` are rejected. Only the authenticated
 student's profile, rankings, own proposals, active allocation, document types and
-statuses are loaded, plus coordinator deadlines already visible to students.
+statuses are loaded alongside coordinator deadlines and approved titles visible
+to students.
 Names, email, matric number, CGPA, document text and file paths are omitted from
 the automatically retrieved context. User-entered text may still contain them.
+Direct questions about the student's own name are answered from the signed-in
+account's saved profile or sign-up name. These replies are saved in local chat
+history and excluded from the conversation sent to Gemini.
 
 The chatbot explains procedures using a maintained application guide, not a copy
 of uploaded documents. It does not execute generated SQL, tools or mutations.
-The source links show records supplied to the AI; they are not a guarantee that
-every generated statement is correct. Exact suitability percentages are not
-provided in context; the bot directs students to Projects for that calculation.
+For title recommendations, the backend shortlists up to five approved titles
+with places available in the student's department, using the Projects suitability
+engine. Gemini selects up to three and explains how they fit the student's profile.
+The backend displays the selected titles and scores directly from the shortlist.
 Update the guide in `app/services/chatbot.py` when application rules change.
 
 Failures do not create partial conversation rows or expose provider response bodies

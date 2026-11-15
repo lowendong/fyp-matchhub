@@ -562,14 +562,13 @@ async function handlePasswordResetConfirm(event) {
 
             {signupForm.role === 'collaborator' && (
               <Field label="Email verification code" error={fieldErrors.collaboratorCode}>
-                <small>Use the email approved by the FYP coordinator. Existing account holders should sign in with their current role.</small>
+                <div className="auth-icon-control">
+                  <AuthFieldIcon kind="code" />
+                  <input name="collaboratorCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={collaboratorCode} onChange={e => updateCollaboratorCode(e.target.value.replace(/\D/g, ''))} required />
+                </div>
                 <button type="button" className="secondary-btn" disabled={sendingCode || isLoading} onClick={sendCollaboratorCode}>
                   {sendingCode ? 'Sending…' : 'Send verification code'}
                 </button>
-                <div className="auth-icon-control">
-<AuthFieldIcon kind="code" />
-<input name="collaboratorCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" value={collaboratorCode} onChange={e => updateCollaboratorCode(e.target.value.replace(/\D/g, ''))} required />
-</div>
               </Field>
             )}
 

@@ -14,7 +14,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 
 function initialFixture() {
   const lecturers = lecturerNames.map((name, index) => ({
-    user_id: index + 1, name, department: 'Department of Software Engineering',
+    user_id: index + 1, name, department: ['Department of Software Engineering', 'Software Engineering', 'software engineering', 'Multimedia', 'Department of Information Systems', 'Research Computing'][index],
     area: 'Software Engineering', expertise: 'Software quality and allocation systems',
     is_available: true, max_panel_load: 6, assigned_count: 0, published_count: 0,
   }));
@@ -22,6 +22,7 @@ function initialFixture() {
     id: index === 1 ? null : 501 + index, project_allocation_id: 101 + index,
     student_user_id: 201 + index, student_name, matric_number: `WIA00${index + 1}`,
     project_title: `Panel workflow project ${index + 1}`, project_area: 'Software Engineering',
+    student_programme: ['Multimedia', 'Software Engineering', null][index],
     supervisor_user_id: 1, supervisor_name: 'Dr Supervisor', source_type: 'ranked_title',
     selected_rank: 1, source_reference: 'Ranked title · Choice 1 allocated',
     panel_one_user_id: index === 0 ? 2 : index === 2 ? 4 : null,
@@ -90,18 +91,20 @@ function updateWorkload(state) {
           return send({ detail: 'Dr Alpha exceeds the panel workload limit (7/6). Publish dependent changes together.' }, 409);
         }
         if (endpoint.endsWith('/generate')) {
+          let generatedCount = 0;
           for (const row of fixture.assignments) {
-            if (row.id != null && (payload.mode === 'missing' || row.published_panel_one_user_id != null)) continue;
+            if (payload.mode === 'missing' ? row.id != null : row.status !== 'ready') continue;
             row.id ??= 502;
             row.panel_one_user_id = 2;
             row.panel_two_user_id = 4;
             row.panel_one_name = 'Dr Alpha';
             row.panel_two_name = 'Dr Gamma';
             row.status = 'ready';
-            row.allocation_method = 'automatic';
+            row.allocation_method = row.has_pending_revision ? 'manual' : 'automatic';
             row.panel_reasons = ['Matching project area; saved workload 2/6.', 'Matching project area; saved workload 2/6.'];
+            generatedCount++;
           }
-          return send({ ...updateWorkload(fixture), generated_count: 1 });
+          return send({ ...updateWorkload(fixture), generated_count: generatedCount });
         }
         if (endpoint.endsWith('/validate')) {
           for (const edit of payload.assignments) {
@@ -116,6 +119,9 @@ function updateWorkload(state) {
             row.status = 'ready';
             row.allocation_method = 'manual';
             row.has_pending_revision = row.published_panel_one_user_id != null;
+          }
+          for (const row of fixture.assignments) {
+            if (['needs_review', 'draft'].includes(row.status)) row.status = 'ready';
           }
           return send(updateWorkload(fixture));
         }
@@ -136,24 +142,18 @@ function updateWorkload(state) {
           Object.assign(lecturer, payload);
           return send(updateWorkload(fixture));
         }
-        if (endpoint.endsWith('/conflicts') && method === 'POST') {
-          fixture.conflicts.push({ id: 901, ...payload });
-          return send(fixture, 201);
-        }
-        if (/\/conflicts\/\d+$/.test(endpoint) && method === 'DELETE') {
-          fixture.conflicts = fixture.conflicts.filter(item => item.id !== Number(endpoint.split('/').at(-1)));
-          return send(fixture);
-        }
         throw Error(`Unexpected mocked panel write: ${method} ${endpoint}`);
       }
       if (method !== 'GET') throw Error(`Unexpected write: ${method} ${endpoint}`);
       return send([]);
     });
     const open = () => page.goto(`${base}/coordinator/panels`, { waitUntil: 'networkidle' });
+    const status = page.getByRole('combobox', { name: 'Status', exact: true });
     const reset = async () => {
       fixture = updateWorkload(initialFixture());
       writes.length = 0;
       await open();
+      await status.selectOption('All assignments');
     };
     const lastWrite = suffix => writes.filter(item => item.endpoint.endsWith(suffix)).at(-1);
     const noOverflow = async () => {
@@ -171,27 +171,105 @@ function updateWorkload(state) {
     const row = name => page.locator('.panel-assignment-table tbody tr').filter({ hasText: name });
     const openStudent = name => page.getByRole('button', { name: `Review ${name}'s panel assignment`, exact: true }).click();
     const panel = slot => page.locator('.panel-member-editor').getByRole('combobox', { name: new RegExp(`^Panel ${slot}`) });
-    const save = () => page.getByRole('button', { name: 'Save & validate changes', exact: true }).click();
+    const editor = page.locator('.panel-assignment-editor');
+    const save = () => editor.getByRole('button', { name: 'Save changes', exact: true }).click();
     const saved = () => page.getByRole('status').filter({ hasText: 'Changes saved and validated.' }).waitFor();
     const selectForPublish = name => page.getByRole('checkbox', { name: `Select ${name} for publication`, exact: true }).check();
-    const publishPreview = () => page.getByRole('button', { name: /^Publish (selected|ready)/ }).click();
+    const publishPreview = () => page.locator('.panel-workflow-actions').getByRole('button', { name: /^Publish(?:$| selected)/ }).click();
     const dialog = () => page.getByRole('dialog');
     const confirmed = () => page.getByRole('status').filter({ hasText: 'assignment published.' }).waitFor();
 
     // Ready rows remain publishable when another student has no assignment.
     await open();
-    assert(await page.getByRole('button', { name: 'Generate missing assignments', exact: true }).isEnabled());
+    await row('Ready Chen').waitFor();
+    assert.equal(await page.locator('.page-breadcrumb-text').innerText(), 'Panel Allocation');
+    assert.equal(await page.getByRole('searchbox', { name: 'Search assignments' }).getAttribute('placeholder'), 'Student, matric no, project or supervisor');
+    assert.equal(await status.inputValue(), 'Ready');
+    assert.equal(await row('Published Ada').count(), 0);
+    assert.equal(await row('Unassigned Ben').count(), 0);
+    await status.selectOption('All assignments');
+    const workloadCard = page.locator('.panel-workload-card');
+    const person = name => workloadCard.locator('.panel-workload-person').filter({ hasText: name });
+    const departmentToggle = name => workloadCard.getByRole('button', { name, exact: true });
+    const editDepartment = name => workloadCard.getByRole('button', { name: `Edit ${name} lecturer limits`, exact: true });
+    const closeEditing = name => workloadCard.getByRole('button', { name: `Close ${name} lecturer settings`, exact: true });
+    const expandDepartment = async name => {
+      if (await departmentToggle(name).getAttribute('aria-expanded') === 'false') await departmentToggle(name).click();
+    };
+    const assertLecturerColumns = async (group, columns) => {
+      const boxes = await group.locator('.panel-workload-person').evaluateAll(nodes => nodes.map(node => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return { x, y, width, height };
+      }));
+      assert.equal(new Set(boxes.map(box => box.x)).size, columns, 'Lecturer cards use the expected number of columns.');
+      boxes.forEach((box, index) => {
+        if (index % columns > 0) {
+          const previous = boxes[index - 1];
+          assert(Math.abs(box.y - previous.y) <= 1 && box.x >= previous.x + previous.width, 'Cards align side by side without overlap.');
+        }
+        if (index >= columns) {
+          const above = boxes[index - columns];
+          assert(box.x === above.x && box.y >= above.y + above.height, 'Cards wrap into aligned rows without overlap.');
+        }
+      });
+    };
+    // Keep fixed page chrome out of the isolated component captures.
+    const captureWorkload = name => workloadCard.screenshot({ path: path.join(output, name), animations: 'disabled',
+      style: '.portal-topbar, .panel-publish-bar { display: none !important; }' });
+    assert.deepEqual(await workloadCard.locator('.panel-department-toggle').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))),
+      ['Software Engineering', 'Information System', 'Multimedia', 'Research Computing']);
+    const softwareGroup = workloadCard.locator('.panel-department-group').filter({ has: page.getByRole('button', { name: 'Software Engineering', exact: true }) });
+    assert.equal(await softwareGroup.locator('.panel-workload-person').count(), 3, 'Department name variants belong to one group.');
+    assert.deepEqual(await softwareGroup.locator('.panel-workload-name').allTextContents(), ['Dr Alpha', 'Dr Beta', 'Dr Supervisor']);
+    for (const name of lecturerNames) assert.equal(await workloadCard.getByText(name, { exact: true }).count(), 1, 'Each lecturer appears once.');
+    assert.equal(await workloadCard.getByRole('spinbutton').count(), 0, 'Settings start hidden.');
+    assert.equal(await workloadCard.getByText('Assignments / limit', { exact: true }).count(), 0);
+    assert.equal(await editDepartment('Software Engineering').count(), 0, 'Collapsed departments hide the pencil.');
+    assert.equal(await page.locator('.panel-publish-summary').innerText(), '1 assignment ready to publish');
+    assert.equal(await workloadCard.locator('.panel-department-toggle[aria-expanded="false"]').count(), 4, 'All departments start collapsed.');
+    assert.equal(await workloadCard.getByRole('meter').count(), 0, 'Collapsed lecturer lists are hidden from accessibility navigation.');
+    await captureWorkload('workload-collapsed-desktop.png');
+    await departmentToggle('Software Engineering').press('Enter');
+    assert.equal(await departmentToggle('Software Engineering').getAttribute('aria-expanded'), 'true');
+    assert(await person('Dr Alpha').isVisible());
+    await assertLecturerColumns(softwareGroup, 3);
+    await departmentToggle('Multimedia').click();
+    assert.equal(await departmentToggle('Software Engineering').getAttribute('aria-expanded'), 'true', 'Departments expand independently.');
+    assert(await person('Dr Gamma').isVisible());
+    await departmentToggle('Software Engineering').press('Space');
+    assert.equal(await departmentToggle('Software Engineering').getAttribute('aria-expanded'), 'false');
+    assert(await person('Dr Alpha').isHidden());
+    assert(await person('Dr Gamma').isVisible(), 'Collapsing one department keeps other departments open.');
+    await departmentToggle('Multimedia').click();
+    await expandDepartment('Software Engineering');
+    assert.equal(writes.length, 0, 'Department disclosure controls do not save data.');
+    await captureWorkload('workload-desktop.png');
+    assert.deepEqual((await page.getByRole('columnheader').allTextContents()).map(label => label.trim()), ['Select ready', 'Student & project', 'Department', 'Supervisor', 'Panels', 'Status']);
+    assert.equal(await row('Published Ada').locator('.panel-department-cell').innerText(), 'Multimedia');
+    assert.equal(await row('Ready Chen').locator('.panel-department-cell').innerText(), '—');
+    assert.equal(await row('Published Ada').locator('.panel-student-name small').innerText(), 'WIA001');
+    assert.equal(await row('Published Ada').locator('.panel-student-name + span').innerText(), 'Panel workflow project 1');
+    assert.doesNotMatch(await page.locator('.panel-assignment-list-card').innerText(), /Select ready rows to publish a smaller batch/);
+    await row('Ready Chen').getByText('Ready Chen', { exact: true }).press('Enter');
+    assert.equal(await editor.getAttribute('aria-label'), 'Edit panels for Ready Chen');
+    await row('Published Ada').getByText('Dr Supervisor', { exact: true }).click();
+    assert.equal(await editor.getAttribute('aria-label'), 'Edit panels for Published Ada');
+    assert.doesNotMatch(await editor.innerText(), /Published Ada|WIA001|Panel workflow project 1|Panel members/);
+    assert.doesNotMatch(await page.locator('.panel-assignment-editor').innerText(), /Choose two different lecturers|saved workload|Currently published|Project conflicts/);
+    assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isEnabled());
     await selectForPublish('Ready Chen');
     await publishPreview();
-    assert.match(await dialog().innerText(), /Ready Chen/);
-    assert.doesNotMatch(await dialog().innerText(), /Unassigned Ben/);
-    await dialog().getByRole('button', { name: 'Publish 1 assignment', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Publish 1 assignment?', exact: true }).waitFor();
+    assert(await dialog().evaluate(node => node.matches('.applicant-decision-dialog')));
+    assert.deepEqual(await dialog().getByRole('button').allTextContents(), ['Cancel', 'Publish']);
+    assert.doesNotMatch(await dialog().innerText(), /Ready Chen|Unassigned Ben/);
+    await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await confirmed();
     assert.deepEqual(lastWrite('/publish').payload.assignment_ids, [503]);
     assert.deepEqual(lastWrite('/publish').payload.expected_assignments, [{ assignment_id: 503, panel_one_user_id: 4, panel_two_user_id: 5 }]);
     assert.equal(fixture.assignments[1].status, 'unassigned');
 
-    // Manual creation previews load and saves by project ID; failed saves retain edits.
+    // Manual creation updates the table and workload only after a successful save.
     await reset();
     await openStudent('Unassigned Ben');
     assert(await panel(1).isEnabled());
@@ -203,22 +281,34 @@ function updateWorkload(state) {
     assert.equal(writes.length, 0);
     await panel(2).selectOption('4');
     assert.notEqual(await panel(2).getAttribute('aria-invalid'), 'true', 'Selecting a member should clear the field error.');
-    assert.match(await row('Unassigned Ben').innerText(), /Unsaved changes/);
-    assert.match(await page.locator('.panel-workload-item').filter({ hasText: 'Dr Alpha' }).innerText(), /1\/6.*2\/6/s);
-    assert(await page.getByRole('button', { name: 'Generate missing assignments', exact: true }).isDisabled());
-    await page.screenshot({ path: path.join(output, 'desktop-unsaved.png'), fullPage: true });
+    assert.equal(await row('Unassigned Ben').locator('td:last-child').innerText(), 'Pending');
+    assert.match(await row('Unassigned Ben').innerText(), /Choose or generate panels/);
+    assert.doesNotMatch(await row('Unassigned Ben').innerText(), /Unsaved edits/);
+    await expandDepartment('Software Engineering');
+    assert.equal(await person('Dr Alpha').locator('.panel-workload-value').innerText(), '1/6');
+    assert.equal(await person('Dr Alpha').getByRole('meter').getAttribute('aria-valuenow'), '1');
+    await editDepartment('Software Engineering').click();
+    assert(await person('Dr Alpha').getByRole('spinbutton').isEnabled());
+    assert(await person('Dr Alpha').getByRole('checkbox').isEnabled());
+    assert.equal(await person('Dr Alpha').locator('.panel-workload-identity').innerText(), 'Dr Alpha');
+    assert.equal(await person('Dr Alpha').locator('.panel-workload-identity > input + strong').count(), 1);
+    assert.equal(await closeEditing('Software Engineering').innerText(), '');
+    assert.equal(await closeEditing('Software Engineering').getAttribute('title'), null);
+    await closeEditing('Software Engineering').click();
+    assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isEnabled());
     failNextWrite = true;
     await save();
     await page.getByRole('alert').filter({ hasText: 'Dr Alpha exceeds' }).waitFor();
     assert.equal(await panel(1).inputValue(), '2');
-    assert.match(await row('Unassigned Ben').innerText(), /Unsaved changes/);
+    assert.match(await row('Unassigned Ben').innerText(), /Choose or generate panels/);
     await save();
     await saved();
     assert.deepEqual(lastWrite('/validate').payload.assignments, [{ project_allocation_id: 102, panel_one_user_id: 2, panel_two_user_id: 4 }]);
     assert.match(await row('Unassigned Ben').innerText(), /Ready/);
+    assert.equal(await person('Dr Alpha').locator('.panel-workload-value').innerText(), '2/6');
     await selectForPublish('Unassigned Ben');
     await publishPreview();
-    await dialog().getByRole('button', { name: 'Publish 1 assignment', exact: true }).click();
+    await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await confirmed();
     assert.deepEqual(lastWrite('/publish').payload.assignment_ids, [502]);
     assert.equal(fixture.assignments[2].status, 'ready');
@@ -227,70 +317,100 @@ function updateWorkload(state) {
     await reset();
     await openStudent('Published Ada');
     await panel(1).selectOption('6');
+    assert.match(await row('Published Ada').locator('.panel-member-stack').innerText(), /Dr Alpha/);
+    assert.doesNotMatch(await row('Published Ada').locator('.panel-member-stack').innerText(), /Dr Epsilon/);
+    await openStudent('Ready Chen');
+    await panel(1).selectOption('6');
+    await openStudent('Published Ada');
+    assert.equal(await panel(1).inputValue(), '2');
+    assert(await editor.getByRole('button', { name: 'Save changes', exact: true }).isDisabled());
+    assert.equal(writes.length, 0);
+    await panel(1).selectOption('6');
     await save();
     await saved();
+    assert.deepEqual(lastWrite('/validate').payload.assignments, [{ assignment_id: 501, panel_one_user_id: 6, panel_two_user_id: 3 }]);
     assert.equal(fixture.assignments[0].published_panel_one_user_id, 2);
-    assert.match(await page.locator('.panel-published-pair').innerText(), /Dr Alpha/);
+    assert.equal(fixture.assignments[2].panel_one_user_id, 4);
+    assert.match(await row('Published Ada').locator('.panel-member-stack').innerText(), /Dr Epsilon/);
+    assert.equal(await row('Published Ada').locator('td:last-child').innerText(), 'Ready');
+    assert.doesNotMatch(await editor.innerText(), /The current panel stays published/);
     await selectForPublish('Published Ada');
     await publishPreview();
-    assert.match(await dialog().innerText(), /Replacement/);
-    assert.match(await dialog().innerText(), /Dr Alpha/);
-    assert.match(await dialog().innerText(), /Dr Epsilon/);
+    assert.doesNotMatch(await dialog().innerText(), /Replacement|Dr Alpha|Dr Epsilon/);
     await page.screenshot({ path: path.join(output, 'desktop-publication-preview.png'), fullPage: true });
     failNextWrite = true;
-    await dialog().getByRole('button', { name: 'Publish 1 assignment', exact: true }).click();
+    await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await dialog().getByRole('alert').filter({ hasText: 'Publish dependent changes together' }).waitFor();
     assert.equal(fixture.assignments[0].published_panel_one_user_id, 2);
     await dialog().getByRole('button', { name: 'Cancel', exact: true }).click();
     await publishPreview();
-    await dialog().getByRole('button', { name: 'Publish 1 assignment', exact: true }).click();
+    await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await confirmed();
     assert.equal(fixture.assignments[0].published_panel_one_user_id, 6);
 
-    // Incremental generation and deliberate rebalance preserve published panels.
+    // Fill missing panels leaves existing rows alone. Rebalance covers every Ready row.
     await reset();
     const originalPublished = clone(fixture.assignments[0]);
-    await page.getByRole('button', { name: 'Generate missing assignments', exact: true }).click();
+    await page.getByRole('button', { name: 'Fill missing panels', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'assignment generated and validated' }).waitFor();
     assert.equal(lastWrite('/generate').payload.mode, 'missing');
     assert.deepEqual(fixture.assignments[0], originalPublished);
     assert.equal(fixture.assignments[1].status, 'ready');
-    await page.getByRole('button', { name: 'Rebalance unpublished', exact: true }).click();
+    await openStudent('Published Ada');
+    await panel(1).selectOption('6');
+    await save();
+    await saved();
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('Published');
+    await page.getByRole('button', { name: 'Rebalance', exact: true }).click();
+    assert.match(await dialog().innerText(), /all 3 Ready assignments/);
     await dialog().getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.equal(writes.filter(item => item.endpoint.endsWith('/generate')).length, 1);
-    await page.getByRole('button', { name: 'Rebalance unpublished', exact: true }).click();
-    await dialog().getByRole('button', { name: 'Rebalance assignments', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'assignment rebalanced and validated' }).waitFor();
-    assert.equal(lastWrite('/generate').payload.mode, 'rebalance_unpublished');
-    assert.deepEqual(fixture.assignments[0], originalPublished);
+    await page.getByRole('button', { name: 'Rebalance', exact: true }).click();
+    await dialog().getByRole('button', { name: 'Rebalance', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: '3 assignments rebalanced and validated' }).waitFor();
+    assert.equal(lastWrite('/generate').payload.mode, 'rebalance_ready');
+    assert.equal(fixture.assignments[0].panel_one_user_id, 2);
+    assert.equal(fixture.assignments[0].panel_two_user_id, 4);
+    assert.equal(fixture.assignments[0].published_panel_one_user_id, originalPublished.published_panel_one_user_id);
+    assert.equal(fixture.assignments[0].published_panel_two_user_id, originalPublished.published_panel_two_user_id);
 
     // Configuration is available after publication, with excluded options explained.
     await reset();
-    await page.getByText('Manage lecturer availability and capacity', { exact: true }).click();
-    const epsilon = page.locator('.panel-setting-row').filter({ hasText: 'Dr Epsilon' });
+    fixture.conflicts = [{ id: 901, project_allocation_id: 101, lecturer_user_id: 4, reason: 'Declared project conflict' }];
+    await expandDepartment('Software Engineering');
+    await expandDepartment('Research Computing');
+    await editDepartment('Research Computing').click();
+    assert.equal(await softwareGroup.getByRole('spinbutton').count(), 0, 'The pencil only opens settings for its own department.');
+    await captureWorkload('workload-edit-desktop.png');
+    const epsilon = person('Dr Epsilon');
+    await epsilon.getByRole('spinbutton').fill('501');
+    await epsilon.getByRole('button', { name: 'Save', exact: true }).click();
+    assert.equal(writes.length, 0, 'Invalid capacity cannot be saved.');
     await epsilon.getByRole('spinbutton').fill('0');
     await epsilon.getByRole('checkbox').uncheck();
+    await departmentToggle('Research Computing').click();
+    assert(await epsilon.isHidden());
+    await departmentToggle('Research Computing').click();
+    assert.equal(await epsilon.getByRole('spinbutton').inputValue(), '0', 'Collapsing a department preserves pending capacity.');
+    assert.equal(await epsilon.getByRole('checkbox').isChecked(), false, 'Collapsing a department preserves pending availability.');
+    assert.equal(writes.length, 0, 'Toggling a department never saves pending lecturer settings.');
+    await closeEditing('Research Computing').click();
+    await editDepartment('Research Computing').click();
+    assert.equal(await epsilon.getByRole('spinbutton').inputValue(), '0', 'Toggling settings preserves pending input.');
     await epsilon.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Lecturer settings saved.' }).waitFor();
     assert.deepEqual(lastWrite('/lecturers/6').payload, { is_available: false, max_panel_load: 0 });
+    assert.match(await epsilon.innerText(), /Unavailable/);
     assert(await panel(1).locator('option[value="6"]').evaluate(option => option.disabled), await panel(1).locator('option[value="6"]').evaluate(option => option.outerHTML));
-    await page.locator('.panel-project-conflicts summary').click();
-    await page.locator('.panel-project-conflicts').getByRole('combobox').selectOption('4');
-    await page.getByPlaceholder('Describe the conflict').fill('Declared project conflict');
-    await page.getByRole('button', { name: 'Add conflict', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'Project conflict recorded.' }).waitFor();
-    assert.deepEqual(lastWrite('/conflicts').payload, { project_allocation_id: 101, lecturer_user_id: 4, reason: 'Declared project conflict' });
-    assert(await panel(1).locator('option[value="4"]').evaluate(option => option.disabled));
-    await page.getByRole('button', { name: 'Remove conflict for Dr Gamma', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'Project conflict removed.' }).waitFor();
-    assert.equal(lastWrite('/conflicts/901').method, 'DELETE');
-    assert.equal(fixture.conflicts.length, 0);
-    assert.equal(await panel(1).locator('option[value="4"]').evaluate(option => option.disabled), false);
+    const conflictOption = panel(1).locator('option[value="4"]');
+    assert(await conflictOption.evaluate(option => option.disabled));
+    assert.match(await conflictOption.innerText(), /Declared project conflict/);
 
     // A deactivated lecturer's existing published name remains visible for replacement.
     fixture = updateWorkload(initialFixture());
     fixture.lecturers = fixture.lecturers.filter(lecturer => lecturer.user_id !== 2);
     await open();
+    await status.selectOption('Published');
     assert.match(await row('Published Ada').innerText(), /Dr Alpha/);
     assert.match(await panel(1).locator('option[value="2"]').innerText(), /Dr Alpha.*No longer active/);
     assert(await panel(1).locator('option[value="2"]').evaluate(option => option.disabled));
@@ -299,7 +419,19 @@ function updateWorkload(state) {
     await reset();
     await noOverflow();
     await page.screenshot({ path: path.join(output, 'desktop-panels.png'), fullPage: true });
+    await page.setViewportSize({ width: 800, height: 900 });
+    await expandDepartment('Software Engineering');
+    await assertLecturerColumns(softwareGroup, 2);
+    await departmentToggle('Software Engineering').click();
     await page.setViewportSize({ width: 390, height: 844 });
+    await captureWorkload('workload-collapsed-mobile.png');
+    await expandDepartment('Software Engineering');
+    await assertLecturerColumns(softwareGroup, 1);
+    await captureWorkload('workload-mobile.png');
+    await editDepartment('Software Engineering').click();
+    await captureWorkload('workload-edit-mobile.png');
+    await noOverflow();
+    await closeEditing('Software Engineering').click();
     await page.screenshot({ path: path.join(output, 'mobile-panels.png'), fullPage: true });
     await noOverflow();
     await publishPreview();
@@ -310,10 +442,103 @@ function updateWorkload(state) {
     failLoad = true;
     await open();
     await page.getByRole('alert').filter({ hasText: 'Panel service is temporarily unavailable.' }).waitFor();
-    assert(await page.getByRole('button', { name: 'Generate missing assignments', exact: true }).isDisabled());
+    assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isDisabled());
     failLoad = false;
     await open();
-    await row('Published Ada').waitFor();
+    await row('Ready Chen').waitFor();
+
+    fixture.assignments[2].status = 'needs_review';
+    await open();
+    assert.deepEqual(await status.locator('option').allTextContents(), ['All assignments', 'Pending', 'Ready', 'Published']);
+    await status.selectOption('Pending');
+    assert.equal(await row('Published Ada').count(), 0);
+    assert.equal(await row('Unassigned Ben').locator('td:last-child').innerText(), 'Pending');
+    assert.equal(await row('Ready Chen').locator('td:last-child').innerText(), 'Pending');
+    await openStudent('Ready Chen');
+    assert(await page.getByRole('checkbox', { name: 'Select Ready Chen for publication' }).isDisabled());
+    await save();
+    await saved();
+    assert.equal(await row('Ready Chen').count(), 0);
+    await status.selectOption('Ready');
+    assert.equal(await row('Ready Chen').locator('td:last-child').innerText(), 'Ready');
+
+    // The scrollable list keeps whole-cohort search, drafts and publication selection working.
+    fixture = initialFixture();
+    const [, unassigned, ready] = fixture.assignments;
+    for (let number = 4; number <= 400; number++) {
+      const isReady = number <= 12 || number === 400;
+      fixture.assignments.push({
+        ...(isReady ? ready : unassigned),
+        id: isReady ? 500 + number : null,
+        project_allocation_id: 100 + number,
+        student_user_id: 200 + number,
+        student_name: `Student ${number}`,
+        matric_number: `WIA${String(number).padStart(4, '0')}`,
+        project_title: `Panel workflow project ${number}`,
+      });
+    }
+    fixture.lecturers.forEach(lecturer => { lecturer.max_panel_load = 25; });
+    updateWorkload(fixture);
+    await page.setViewportSize({ width: 1176, height: 1031 });
+    await open();
+    await status.selectOption('All assignments');
+    await row('Student 400').waitFor();
+    const tableRows = page.locator('.panel-assignment-table tbody tr');
+    const list = page.getByRole('region', { name: 'Assignment list' });
+    const selectMatching = page.getByRole('checkbox', { name: 'Select all matching ready assignments' });
+    const search = page.getByRole('searchbox', { name: 'Search assignments' });
+    const assertListFits = async () => {
+      const bounds = await list.evaluate(node => ({ width: node.clientWidth, scrollWidth: node.scrollWidth, height: node.clientHeight, scrollHeight: node.scrollHeight }));
+      assert(bounds.scrollWidth <= bounds.width + 1, `All columns must fit: ${JSON.stringify(bounds)}`);
+      assert(bounds.scrollHeight > bounds.height, 'Long lists must scroll vertically');
+    };
+
+    assert.equal(await tableRows.count(), 400);
+    assert.equal(await page.getByRole('navigation', { name: 'Assignment pages' }).count(), 0);
+    await assertListFits();
+    await list.focus();
+    await page.keyboard.press('PageDown');
+    await page.waitForFunction(() => document.querySelector('.panel-assignment-table-shell').scrollTop > 0);
+    const headingOffset = await list.evaluate(node => node.querySelector('th').getBoundingClientRect().top - node.getBoundingClientRect().top);
+    assert(Math.abs(headingOffset) <= 2, 'The table header stays visible as the list scrolls');
+
+    await selectMatching.check();
+    await publishPreview();
+    await page.getByRole('dialog', { name: 'Publish 11 assignments?', exact: true }).waitFor();
+    assert.equal(await dialog().locator('article').count(), 0);
+    await dialog().getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+
+    await search.fill('WIA0400');
+    assert.equal(await tableRows.count(), 1);
+    assert.match(await tableRows.first().innerText(), /Student 400/);
+    await search.clear();
+    assert.equal(await list.evaluate(node => node.scrollTop), 0);
+    await status.selectOption('Ready');
+    assert.equal(await tableRows.count(), 11);
+    await selectForPublish('Student 400');
+    await publishPreview();
+    await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
+    await confirmed();
+    assert.deepEqual(lastWrite('/publish').payload.assignment_ids, [900]);
+    assert.equal(await tableRows.count(), 10);
+
+    await status.selectOption('All assignments');
+    await openStudent('Student 399');
+    assert(await list.evaluate(node => node.scrollTop > 0));
+    await panel(1).selectOption('2');
+    await search.fill('Ready Chen');
+    assert.equal(await editor.getAttribute('aria-label'), 'Edit panels for Ready Chen');
+    await search.clear();
+    assert.equal(await editor.getAttribute('aria-label'), 'Edit panels for Student 399');
+    assert.equal(await panel(1).inputValue(), '');
+    assert(await editor.getByRole('button', { name: 'Save changes', exact: true }).isDisabled());
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await noOverflow();
+    await assertListFits();
+    await openStudent('Student 399');
+    assert.match(await row('Student 399').innerText(), /Choose or generate panels/);
     assert.deepEqual(errors, []);
     console.log('PASS: mocked panel workflow browser checks.');
     console.log(`Screenshots: ${output}`);

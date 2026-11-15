@@ -89,15 +89,59 @@ supervising-lecturer decisions; it is not a coordinator prerequisite.
 
 ## Setup and accuracy
 
-Install `backend/requirements.txt` in a working Python environment and restart the backend.
-The model loads on first screening; allow its initial download/load to finish. Subsequent
-checks reuse embeddings. Optional configuration:
+Install `backend/requirements.txt` in the same Python environment that starts the API.
+For the project's Windows Python 3.11 environment, run from `backend`:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe scripts\check_topic_similarity.py
+.\venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+If using a differently named environment, replace `venv` in **every** command. Using
+the explicit Python path prevents installing into one environment and starting another.
+The Windows torch version is pinned to the runtime verified for this project. The CPU
+wheel installation follows the [official PyTorch previous-version instructions](https://pytorch.org/get-started/previous-versions/).
+
+The model loads on first screening, trying the local model cache before attempting a
+download. A complete cached model can work without internet; an initial download needs
+internet access. Subsequent checks reuse the loaded model and saved proposal embeddings.
+Optional configuration:
 
 ```dotenv
 TOPIC_SIMILARITY_MODEL="sentence-transformers/all-MiniLM-L6-v2"
 TOPIC_SIMILARITY_THRESHOLD=0.50
 TOPIC_SIMILARITY_THRESHOLD_VALIDATED=false
 ```
+
+### Troubleshooting unavailable screening
+
+Run `.\venv\Scripts\python.exe scripts\check_topic_similarity.py` from `backend`.
+It prints the exact interpreter, dependency versions, and the underlying chained error,
+then loads the configured model and encodes one synthetic proposal. It does not read or
+change proposal records. A successful check prints `PASS` with the embedding dimension
+and a norm of `1.000000`.
+
+On the affected Windows installation, torch `2.12.0+cpu` failed during import with
+`WinError 1114` for `torch\lib\c10.dll`; the cached model worked with torch `2.8.0+cpu`.
+For that failure, stop the backend and repair torch in its actual environment:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install --force-reinstall --no-deps torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+.\venv\Scripts\python.exe scripts\check_topic_similarity.py
+.\venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+Restart the backend even if automatic reload is enabled, then refresh the proposal page.
+If the diagnostic reports a missing package, install `requirements.txt` with that same
+Python executable. If model files are missing, allow the initial download or configure
+`TOPIC_SIMILARITY_MODEL` to point at a complete local SentenceTransformer model.
+
+Earlier approvals can work using stored embeddings even while the current model runtime
+is broken. A new or edited proposal needs a new embedding and exposes the failure; the
+whole review response then pauses approval until screening succeeds. Approval must not
+bypass this check, and no lexical fallback is used.
 
 50% is the requested screening threshold, not a validated accuracy claim. Before relying
 on it in production, label real faculty proposal pairs (duplicates, paraphrases,

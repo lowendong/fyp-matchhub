@@ -1,0 +1,60 @@
+.panel-workflow-page .panel-grouped-workload .panel-card-heading { align-items: center; padding: 20px 22px 18px; }
+.panel-department-groups { padding: 0 22px 14px; }
+.panel-department-group { min-width: 0; border-top: 1px solid #e5ebf3; }
+.panel-department-heading h3 { margin: 0; }
+.panel-department-toggle { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 62px; padding: 14px 8px; border: 0; border-radius: 8px; background: transparent; color: #315376; text-align: left; font: inherit; font-size: .8rem; font-weight: 750; line-height: 1.45; cursor: pointer; }
+.panel-department-toggle:hover { background: #f6f9fe; }
+.panel-department-toggle svg { flex: 0 0 18px; width: 18px; height: 18px; color: #2456db; transition: transform .15s ease; }
+.panel-department-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.panel-department-label { min-width: 0; overflow-wrap: anywhere; }
+.panel-department-count { display: inline-flex; flex-shrink: 0; justify-content: center; align-items: center; min-width: 26px; height: 24px; margin-left: auto; padding: 0 7px; border-radius: 6px; background: #edf3fb; color: #52729a; font-size: .7rem; font-weight: 700; }
+.panel-department-content { padding: 0 8px 12px 38px; }
+.panel-department-lecturers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.panel-department-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.panel-department-edit {
+  display: inline-grid;
+  place-items: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid #d8e1ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #2456db;
+  font-size: .75rem;
+  font-weight: 700;
+}
+.panel-department-edit:hover:not(:disabled) { background: #eff6ff; }
+.panel-department-edit svg { width: 17px; height: 17px; }
+.panel-workload-person { min-width: 0; border: 1px solid #e7edf5; border-radius: 10px; padding: 13px 14px; background: #f9fbfe; }
+.panel-workload-person-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel-workload-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.panel-workload-identity input[type="checkbox"] { flex-shrink: 0; margin: 0; }
+.panel-workload-summary { display: flex; flex-shrink: 0; align-items: center; justify-content: flex-end; gap: 8px; }
+.panel-workload-summary .panel-workload-meter { width: 64px; }
+.panel-workload-name { min-width: 0; color: #183454; font-size: .76rem; font-weight: 650; overflow-wrap: anywhere; line-height: 1.4; }
+.panel-workload-value { flex-shrink: 0; font-size: .78rem; font-variant-numeric: tabular-nums; white-space: nowrap; color: #183454; }
+.panel-workload-limit { color: #718198; font-size: .7rem; font-weight: 500; }
+.panel-grouped-workload .panel-workload-meter { height: 5px; background: #e5ecf6; }
+.panel-workload-flags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: .65rem; color: #64748b; }
+.panel-workload-person.is-over-limit { background: #fffbf3; border-color: #f2d7a6; }
+.panel-workload-person.is-over-limit .panel-workload-meter i { background: #d97706; }
+.panel-workload-person.is-over-limit .panel-workload-value > b, .panel-workload-warning { color: #a55b10; }
+.panel-workload-inline-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid #e2e9f3; padding-top: 12px; margin-top: 12px; }
+.panel-workload-inline-settings[hidden] { display: none; }
+.panel-workload-inline-settings label { display: flex; align-items: center; gap: 6px; margin: 0; color: #52637a; font-size: .7rem; }
+.panel-workload-inline-settings input[type="number"] { width: 56px; min-width: 0; height: 32px; padding: 5px 6px; border: 1px solid #d5dfec; border-radius: 6px; background: #fff; color: #183454; font: inherit; }
+.panel-workload-inline-settings .secondary-btn { margin-left: auto; min-height: 32px; padding: 6px 10px; font-size: .7rem; }
+@media (max-width: 960px) {
+  .panel-department-lecturers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .panel-workflow-page .panel-grouped-workload .panel-card-heading { padding: 18px 16px 16px; gap: 10px; }
+  .panel-department-groups { padding: 0 16px 10px; }
+  .panel-department-toggle { padding-inline: 0; gap: 10px; }
+  .panel-department-content { padding-inline: 0; }
+  .panel-department-lecturers { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-department-toggle svg { transition: none; }
+}

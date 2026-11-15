@@ -56,6 +56,7 @@ from app.routers.topic_review import router as topic_review_router
 from app.services.topic_review_schema import ensure_topic_status_schema
 from app.services.student_profile_schema import ensure_student_experience_schema, ensure_user_profile_picture_schema
 from app.services.application_schema import ensure_ranking_review_schema
+from app.services.academic_submission_schema import ensure_academic_submission_phase_schema
 from app.services.project_allocation_schema import ensure_project_allocation_history_schema
 from app.services.deadline_schema import ensure_deadline_policy_schema
 from app.services.deadline_policy import finalize_expired_applications
@@ -67,6 +68,7 @@ Base.metadata.create_all(bind=engine)
 ensure_deadline_policy_schema(engine)
 ensure_ranking_review_schema(engine)
 ensure_project_allocation_history_schema(engine)
+ensure_academic_submission_phase_schema(engine)
 ensure_student_experience_schema(engine)
 ensure_user_profile_picture_schema(engine)
 ensure_topic_status_schema(engine)

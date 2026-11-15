@@ -13,7 +13,7 @@ from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
 
-from app.core.config import get_settings
+from app.core.config import FREE_TIER_GEMINI_MODEL, gemini_project_key, get_settings
 
 
 
@@ -277,15 +277,15 @@ def post_process_extracted_profile(profile: ExtractedStudentProfile) -> Extracte
 
 
 def extract_with_gemini(text: str) -> ExtractedStudentProfile:
-    if not settings.gemini_api_key:
-        print("No Gemini API key found")
+    api_key = gemini_project_key(settings)
+    if not settings.chatbot_free_tier_confirmed or not api_key or settings.gemini_model != FREE_TIER_GEMINI_MODEL:
         return fallback_rule_extraction(text)
 
 
     print("Using Gemini AI extraction")
 
 
-    client = genai.Client(api_key=settings.gemini_api_key)
+    client = genai.Client(api_key=api_key, vertexai=False)
 
 
     prompt = f"""

@@ -11,7 +11,7 @@ import {
   RankingPage,
   ApplicationPathwayPage,
   StudentDashboard,
-  AcademicProjectOnePage,
+  AcademicProjectPage,
   TemplatePage,
 } from './pages/StudentPages.jsx';
 import {
@@ -144,8 +144,9 @@ export default function App() {
       case 'dashboard':
         return <StudentDashboard {...pageProps} />;
       case 'browse':
-      case 'rankedTitleStatusDetail':
         return <BrowseProjects {...pageProps} />;
+      case 'rankedTitleStatusDetail':
+        return <BrowseProjects key={`${currentUser?.id}:${routeParams.titleId}`} {...pageProps} />;
       case 'applicationPath':
         return <ApplicationPathwayPage {...pageProps} />;
       case 'ranking':
@@ -157,9 +158,9 @@ export default function App() {
       case 'status':
         return <ApplicationStatus {...pageProps} />;
       case 'ownProposalStatusDetail':
-        return <OwnProposalStatusDetail {...pageProps} />;
+        return <OwnProposalStatusDetail key={`${currentUser?.id}:${routeParams.proposalId}`} {...pageProps} />;
       case 'academicProject':
-        return <AcademicProjectOnePage {...pageProps} />;
+        return <AcademicProjectPage key={currentUser?.id} />;
       case 'template':
         return <TemplatePage {...pageProps} />;
       case 'lecturerDashboard':

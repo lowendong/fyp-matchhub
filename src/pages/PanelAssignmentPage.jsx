@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Breadcrumb, Card, Field } from '../components/UI.jsx';
+import PanelLecturerWorkload from '../components/PanelLecturerWorkload.jsx';
 import { panelApi } from '../services/api';
 import { focusFirstInvalid } from '../services/formValidation.js';
 import './PanelAssignmentPage.css';
 
-const statusLabels = { ready: 'Ready', needs_review: 'Needs review', published: 'Published', unassigned: 'Unassigned' };
-const statusTone = (status) => (status === 'Ready' || status === 'Published' ? 'green' : status === 'Needs review' ? 'amber' : 'gray');
+const statusLabels = { ready: 'Ready', published: 'Published' };
+const assignmentStatuses = ['All assignments', 'Pending', 'Ready', 'Published'];
+const statusTones = { Pending: 'gray', Ready: 'blue', Published: 'green' };
 const issueText = (issue) => typeof issue === 'string' ? issue : issue.message || issue.reason || issue.detail || 'Review this assignment.';
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-function ReviewDialog({ title, children, onClose, busy, onConfirm, confirmLabel, disabled = false }) {
+function ReviewDialog({ title, children, onClose, busy, onConfirm, confirmLabel, disabled = false, compact = false }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -17,25 +19,22 @@ function ReviewDialog({ title, children, onClose, busy, onConfirm, confirmLabel,
     return () => dialog.close();
   }, []);
   return (
-    <dialog ref={dialogRef} className="panel-review-dialog" aria-labelledby="panel-review-title" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
-      <div className="panel-dialog-heading"><h2 id="panel-review-title">{title}</h2><button type="button" className="panel-dialog-close" onClick={onClose} disabled={busy} aria-label="Close review">×</button></div>
-      <div className="panel-dialog-body">{children}</div>
-      <div className="panel-dialog-actions"><button type="button" className="secondary-btn" onClick={onClose} disabled={busy}>Cancel</button><button type="button" className="primary-btn" onClick={onConfirm} disabled={busy || disabled}>{busy ? 'Please wait…' : confirmLabel}</button></div>
+    <dialog ref={dialogRef} className={compact ? 'applicant-decision-dialog' : 'panel-review-dialog'}
+      aria-labelledby="panel-review-title" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      {compact ? <p id="panel-review-title">{title}</p> : (
+        <div className="panel-dialog-heading">
+          <h2 id="panel-review-title">{title}</h2>
+          <button type="button" className="panel-dialog-close" onClick={onClose} disabled={busy} aria-label="Close review">×</button>
+        </div>
+      )}
+      {children && <div className={compact ? undefined : 'panel-dialog-body'}>{children}</div>}
+      <div className={compact ? 'applicant-decision-footer' : 'panel-dialog-actions'}>
+        <button type="button" className="secondary-btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className={compact ? 'applicant-decision-confirm' : 'primary-btn'} onClick={onConfirm} disabled={busy || disabled}>
+          {busy ? 'Please wait…' : confirmLabel}
+        </button>
+      </div>
     </dialog>
-  );
-}
-
-function LecturerSetting({ lecturer, disabled, saving, onSave }) {
-  const [available, setAvailable] = useState(lecturer.isAvailable);
-  const [capacity, setCapacity] = useState(String(lecturer.capacity));
-  const changed = capacity === '' || available !== lecturer.isAvailable || Number(capacity) !== lecturer.capacity;
-  return (
-    <form className="panel-setting-row" onSubmit={(event) => { event.preventDefault(); if (changed) onSave(lecturer.id, { is_available: available, max_panel_load: Number(capacity) }); }}>
-      <div><strong>{lecturer.name}</strong><small>{lecturer.assigned} assigned · {lecturer.published} published</small></div>
-      <label className="panel-setting-available"><input type="checkbox" checked={available} onChange={(event) => setAvailable(event.target.checked)} disabled={disabled} aria-label={`${lecturer.name} available for panels`} /> Available</label>
-      <Field label="Capacity" className="panel-setting-capacity"><input type="number" min="0" max="500" step="1" required value={capacity} onChange={(event) => setCapacity(event.target.value)} disabled={disabled} aria-label={`${lecturer.name} panel capacity`} /></Field>
-      <button type="submit" className="secondary-btn" disabled={disabled || !changed}>{saving ? 'Saving…' : 'Save'}</button>
-    </form>
   );
 }
 
@@ -45,28 +44,37 @@ export default function PanelAssignmentPage() {
   const [conflicts, setConflicts] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All assignments');
+  const [statusFilter, setStatusFilter] = useState('Ready');
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState('success');
-  const [localEdits, setLocalEdits] = useState({});
+  const [panelDraft, setPanelDraft] = useState(null);
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [workingAction, setWorkingAction] = useState('');
   const [publishSelection, setPublishSelection] = useState([]);
   const [review, setReview] = useState(null);
-  const [conflictLecturer, setConflictLecturer] = useState('');
-  const [conflictReason, setConflictReason] = useState('');
-  const [conflictReasonError, setConflictReasonError] = useState('');
-  const [panelFieldErrors, setPanelFieldErrors] = useState({});
+  const [panelFieldErrors, setPanelFieldErrors] = useState([]);
   const memberEditorRef = useRef(null);
-  const conflictReasonRef = useRef(null);
-  const selected = rows.find((row) => row.projectAllocationId === selectedId) || rows[0] || null;
-  const selectedPanelIds = selected ? localEdits[selected.projectAllocationId] || selected.panelIds : [];
-  const unsavedCount = Object.keys(localEdits).length;
+  const assignmentListRef = useRef(null);
+
+  const filteredRows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return rows.filter((row) => (!query || [row.student, row.matricNo, row.title, row.supervisor].some((value) => String(value || '').toLowerCase().includes(query)))
+      && (statusFilter === 'All assignments' || row.status === statusFilter));
+  }, [rows, search, statusFilter]);
+  const selected = filteredRows.find((row) => row.projectAllocationId === selectedId) || filteredRows[0];
+  const currentDraft = panelDraft?.projectId === selected?.projectAllocationId ? panelDraft : null;
+  if (panelDraft && !currentDraft) {
+    setPanelDraft(null);
+    setPanelFieldErrors([]);
+  }
+  const selectedPanelIds = currentDraft?.panelIds || selected?.panelIds || [];
   const busy = Boolean(workingAction) || loading;
   const readyRows = rows.filter((row) => row.status === 'Ready');
+  const pendingCount = rows.filter((row) => row.status === 'Pending').length;
+  const publishedCount = rows.length - pendingCount - readyRows.length;
+  const needsValidation = rows.some((row) => row.needsValidation);
   const missingCount = rows.filter((row) => !row.assignmentId).length;
-  const unpublishedCount = rows.filter((row) => !row.publishedPanelIds.some(Boolean)).length;
   const selectedConflicts = selected ? conflicts.filter((conflict) => conflict.project_allocation_id === selected.projectAllocationId) : [];
   const lecturerName = (id) => {
     const activeName = lecturers.find((lecturer) => lecturer.id === id)?.name;
@@ -87,19 +95,18 @@ export default function PanelAssignmentPage() {
       matricNo: assignment.matric_number || '—',
       title: assignment.project_title,
       student: assignment.student_name,
-      area: assignment.project_area || 'Project area not specified',
+      department: assignment.student_programme?.trim() || '—',
       supervisor: assignment.supervisor_name,
       supervisorId: assignment.supervisor_user_id,
       panelIds: [assignment.panel_one_user_id, assignment.panel_two_user_id],
       panelNames: [assignment.panel_one_name, assignment.panel_two_name],
-      panelReasons: assignment.panel_reasons || [],
       publishedPanelIds: [assignment.published_panel_one_user_id, assignment.published_panel_two_user_id].some(Boolean)
         ? [assignment.published_panel_one_user_id, assignment.published_panel_two_user_id]
         : assignment.status === 'published' ? [assignment.panel_one_user_id, assignment.panel_two_user_id] : [],
       publishedPanelNames: [assignment.published_panel_one_name, assignment.published_panel_two_name],
-      hasPendingRevision: Boolean(assignment.has_pending_revision),
       issues: assignment.issues || [],
-      status: statusLabels[assignment.status] || assignment.status,
+      needsValidation: ['needs_review', 'draft'].includes(assignment.status),
+      status: statusLabels[assignment.status] || 'Pending',
     }));
     setRows(nextRows);
     setLecturers((data.lecturers || []).map((lecturer) => ({
@@ -113,6 +120,8 @@ export default function PanelAssignmentPage() {
     })));
     setConflicts(data.conflicts || []);
     setIssues(data.issues || []);
+    setPanelDraft(null);
+    setPanelFieldErrors([]);
     setSelectedId((current) => nextRows.some((row) => row.projectAllocationId === current) ? current : nextRows[0]?.projectAllocationId || null);
     setPublishSelection((current) => current.filter((id) => nextRows.some((row) => row.assignmentId === id && row.status === 'Ready')));
   }
@@ -133,32 +142,6 @@ export default function PanelAssignmentPage() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => { setConflictLecturer(''); setConflictReason(''); }, [selectedId]);
-
-  useEffect(() => {
-    if (!unsavedCount) return undefined;
-    const warnBeforeLeaving = (event) => { event.preventDefault(); event.returnValue = ''; };
-    window.addEventListener('beforeunload', warnBeforeLeaving);
-    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
-  }, [unsavedCount]);
-
-  const filteredRows = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return rows.filter((row) => (!query || [row.student, row.matricNo, row.title, row.supervisor].some((value) => String(value || '').toLowerCase().includes(query)))
-      && (statusFilter === 'All assignments' || (statusFilter === 'Unsaved changes' ? Boolean(localEdits[row.projectAllocationId]) : row.status === statusFilter)));
-  }, [rows, search, statusFilter, localEdits]);
-
-  const workload = useMemo(() => {
-    const counts = new Map(lecturers.map((lecturer) => [lecturer.id, lecturer.assigned]));
-    rows.forEach((row) => {
-      const edit = localEdits[row.projectAllocationId];
-      if (!edit) return;
-      row.panelIds.filter(Boolean).forEach((id) => counts.set(id, (counts.get(id) || 0) - 1));
-      edit.filter(Boolean).forEach((id) => counts.set(id, (counts.get(id) || 0) + 1));
-    });
-    return lecturers.map((lecturer) => ({ ...lecturer, proposed: counts.get(lecturer.id) || 0 }));
-  }, [lecturers, rows, localEdits]);
-
   function optionReason(lecturer, slot) {
     if (lecturer.id === selected.supervisorId) return 'Student’s supervisor';
     if (lecturer.id === selectedPanelIds[slot === 0 ? 1 : 0]) return 'Selected in the other panel slot';
@@ -170,7 +153,7 @@ export default function PanelAssignmentPage() {
   }
 
   async function generateAssignments(mode) {
-    if (busy || unsavedCount) return;
+    if (busy) return;
     setWorkingAction('generate');
     try {
       const data = await panelApi.generateAll(null, mode);
@@ -184,44 +167,32 @@ export default function PanelAssignmentPage() {
 
   function updatePanel(slot, value) {
     if (!selected || busy) return;
-    setLocalEdits((current) => {
-      const panelIds = [...(current[selected.projectAllocationId] || selected.panelIds)];
-      panelIds[slot] = value ? Number(value) : null;
-      const next = { ...current };
-      if ([0, 1].every((index) => (panelIds[index] || null) === (selected.panelIds[index] || null))) delete next[selected.projectAllocationId];
-      else next[selected.projectAllocationId] = panelIds;
-      return next;
-    });
+    const panelIds = [...selectedPanelIds];
+    panelIds[slot] = value ? Number(value) : null;
+    const changed = panelIds.some((id, index) => (id ?? null) !== (selected.panelIds[index] ?? null));
+    setPanelDraft(changed ? { projectId: selected.projectAllocationId, panelIds } : null);
+    setPanelFieldErrors((current) => changed ? current.map((error, index) => index === slot && value ? '' : error) : []);
     setNotice('');
-    setPanelFieldErrors(current => ({ ...current, [`${selected.projectAllocationId}-${slot}`]: value ? '' : current[`${selected.projectAllocationId}-${slot}`] }));
   }
 
   async function validateAssignments() {
-    if (busy) return;
-    const edits = Object.entries(localEdits).map(([projectId, panelIds]) => {
-      const row = rows.find((item) => item.projectAllocationId === Number(projectId));
-      return { ...(row.assignmentId ? { assignment_id: row.assignmentId } : { project_allocation_id: Number(projectId) }), panel_one_user_id: panelIds[0], panel_two_user_id: panelIds[1] };
-    });
-    const incomplete = edits.filter(edit => !edit.panel_one_user_id || !edit.panel_two_user_id);
-    if (incomplete.length) {
-      const nextErrors = {};
-      for (const edit of incomplete) {
-        const row = rows.find(item => item.assignmentId === edit.assignment_id || item.projectAllocationId === edit.project_allocation_id);
-        if (!edit.panel_one_user_id) nextErrors[`${row.projectAllocationId}-0`] = 'Select a lecturer for Panel 1.';
-        if (!edit.panel_two_user_id) nextErrors[`${row.projectAllocationId}-1`] = 'Select a lecturer for Panel 2.';
-      }
-      setPanelFieldErrors(nextErrors);
-      setSelectedId(Number(Object.keys(nextErrors)[0].split('-')[0]));
+    if (busy || (!currentDraft && !needsValidation)) return;
+    if (currentDraft && selectedPanelIds.some((id) => !id)) {
+      setPanelFieldErrors(selectedPanelIds.map((id, index) => id ? '' : `Select a lecturer for Panel ${index + 1}.`));
       setNotice('');
       focusFirstInvalid(memberEditorRef);
       return;
     }
-    setPanelFieldErrors({});
+    const edits = currentDraft ? [{
+      ...(selected.assignmentId ? { assignment_id: selected.assignmentId } : { project_allocation_id: selected.projectAllocationId }),
+      panel_one_user_id: selectedPanelIds[0],
+      panel_two_user_id: selectedPanelIds[1],
+    }] : [];
+    setPanelFieldErrors([]);
     setWorkingAction('validate');
     try {
       const data = await panelApi.validateAll(edits);
       applyPanelState(data);
-      setLocalEdits({});
       setNoticeTone('success');
       setNotice('Changes saved and validated. Review and publish ready assignments to make them visible to students and lecturers.');
     } catch (error) { showError(error, 'Panel assignment validation failed. Your changes have not been saved.'); }
@@ -230,13 +201,13 @@ export default function PanelAssignmentPage() {
 
   function openPublishReview() {
     const targets = publishSelection.length ? readyRows.filter((row) => publishSelection.includes(row.assignmentId)) : readyRows;
-    if (!targets.length || unsavedCount || busy) return;
+    if (!targets.length || busy) return;
     setNotice('');
     setReview({ type: 'publish', rows: targets });
   }
 
   async function publishAssignments() {
-    if (busy || unsavedCount || review?.type !== 'publish') return;
+    if (busy || review?.type !== 'publish') return;
     setWorkingAction('publish');
     try {
       const data = await panelApi.publishAll(review.rows.map((row) => row.assignmentId), review.rows.map((row) => ({ assignment_id: row.assignmentId, panel_one_user_id: row.panelIds[0], panel_two_user_id: row.panelIds[1] })));
@@ -250,7 +221,7 @@ export default function PanelAssignmentPage() {
   }
 
   async function saveLecturerSetting(userId, setting) {
-    if (busy || unsavedCount) return;
+    if (busy) return;
     setWorkingAction(`lecturer-${userId}`);
     try {
       applyPanelState(await panelApi.updateLecturerSetting(userId, setting));
@@ -260,43 +231,13 @@ export default function PanelAssignmentPage() {
     finally { setWorkingAction(''); }
   }
 
-  async function addConflict(event) {
-    event.preventDefault();
-    if (busy || unsavedCount || !selected || !conflictLecturer) return;
-    if (!conflictReason.trim()) {
-      setConflictReasonError('Describe the conflict before adding it.');
-      conflictReasonRef.current?.focus();
-      return;
-    }
-    setConflictReasonError('');
-    setWorkingAction('conflict');
-    try {
-      applyPanelState(await panelApi.createConflict({ project_allocation_id: selected.projectAllocationId, lecturer_user_id: Number(conflictLecturer), reason: conflictReason.trim() }));
-      setConflictLecturer('');
-      setConflictReason('');
-      setNoticeTone('success');
-      setNotice('Project conflict recorded. Review any affected assignment.');
-    } catch (error) { showError(error, 'Failed to record project conflict.'); }
-    finally { setWorkingAction(''); }
-  }
-
-  async function removeConflict(id) {
-    if (busy || unsavedCount) return;
-    setWorkingAction('conflict');
-    try {
-      applyPanelState(await panelApi.deleteConflict(id));
-      setNoticeTone('success');
-      setNotice('Project conflict removed. The lecturer can be considered if the other assignment rules are met.');
-    } catch (error) { showError(error, 'Failed to remove project conflict.'); }
-    finally { setWorkingAction(''); }
-  }
-
   function togglePublishSelection(id, checked) {
     setPublishSelection((current) => checked ? [...new Set([...current, id])] : current.filter((item) => item !== id));
   }
 
-  const visibleReadyIds = filteredRows.filter((row) => row.status === 'Ready').map((row) => row.assignmentId);
-  const allVisibleSelected = visibleReadyIds.length > 0 && visibleReadyIds.every((id) => publishSelection.includes(id));
+  const matchingReadyIds = filteredRows.filter((row) => row.status === 'Ready').map((row) => row.assignmentId);
+  const allMatchingSelected = matchingReadyIds.length > 0 && matchingReadyIds.every((id) => publishSelection.includes(id));
+  const someMatchingSelected = !allMatchingSelected && matchingReadyIds.some((id) => publishSelection.includes(id));
   const publishRows = review?.type === 'publish' ? review.rows : [];
   const publishedAfterReview = new Map(lecturers.map((lecturer) => [lecturer.id, lecturer.published]));
   publishRows.forEach((row) => {
@@ -304,74 +245,133 @@ export default function PanelAssignmentPage() {
     row.panelIds.filter(Boolean).forEach((id) => publishedAfterReview.set(id, (publishedAfterReview.get(id) || 0) + 1));
   });
   const overCapacityAfterPublish = lecturers.filter((lecturer) => (publishedAfterReview.get(lecturer.id) || 0) > lecturer.capacity);
+  const reviewError = noticeTone === 'warning' && notice;
 
   return (
     <div className="project-browser-page coordinator-module-page panel-allocation-page panel-workflow-page">
-      <section className="project-browser-hero compact-project-hero coordinator-module-hero"><div className="project-browser-hero-inner coordinator-hero-inner"><div><h1>Panel Allocation</h1><span><Breadcrumb>⌂ FYP Coordinator • Panels</Breadcrumb></span></div></div></section>
+      <section className="project-browser-hero compact-project-hero coordinator-module-hero"><div className="project-browser-hero-inner coordinator-hero-inner"><div><h1>Panel Allocation</h1><span><Breadcrumb>Panel Allocation</Breadcrumb></span></div></div></section>
       <section className="project-browser-content coordinator-module-content">
         {notice && <div className={`panel-allocation-notice ${noticeTone}`} role={noticeTone === 'warning' ? 'alert' : 'status'}><span aria-hidden="true">{noticeTone === 'warning' ? '!' : '✓'}</span><p>{notice}</p><button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
-        <Card className="panel-workflow-summary">
-          <div><h2>Assign, review and publish</h2><p>Two panel members per student, shared by monitoring and viva.</p></div>
-          <div className="panel-workflow-counts"><span><b>{missingCount}</b> unassigned</span><span><b>{readyRows.length}</b> ready</span><span><b>{rows.filter((row) => row.publishedPanelIds.some(Boolean)).length}</b> published</span></div>
-        </Card>
+        <div className="panel-workflow-counts" role="group" aria-label="Panel assignment counts">
+          <span><b>{pendingCount}</b> pending</span>
+          <span><b>{readyRows.length}</b> ready</span>
+          <span><b>{publishedCount}</b> published</span>
+        </div>
         {issues.length > 0 && <details className="panel-issues" open><summary>{plural(issues.length, 'allocation issue')} to review</summary><ul>{issues.map((issue, index) => <li key={index}>{issueText(issue)}</li>)}</ul></details>}
         <div className="panel-allocation-workspace">
           <Card className="panel-assignment-list-card">
-            <div className="panel-table-toolbar"><label className="panel-search-field"><span>Search assignments</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search student, project or supervisor" /></label><label className="panel-filter-field"><span>Status</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>{['All assignments', 'Ready', 'Needs review', 'Unassigned', 'Published', 'Unsaved changes'].map((status) => <option key={status}>{status}</option>)}</select></label></div>
-            <div className="panel-batch-help"><span>{publishSelection.length ? `${plural(publishSelection.length, 'assignment')} selected to publish` : 'Select ready rows to publish a smaller batch.'}</span>{publishSelection.length > 0 && <button type="button" className="panel-text-button" onClick={() => setPublishSelection([])} disabled={busy}>Clear selection</button>}</div>
-            <div className="panel-assignment-table-shell">
-              <table className="panel-assignment-table">
-                <thead><tr><th className="panel-selection-cell"><input type="checkbox" aria-label="Select all visible ready assignments" checked={allVisibleSelected} disabled={!visibleReadyIds.length || busy || Boolean(unsavedCount)} onChange={(event) => setPublishSelection((current) => event.target.checked ? [...new Set([...current, ...visibleReadyIds])] : current.filter((id) => !visibleReadyIds.includes(id)))} /></th><th>Student &amp; project</th><th>Supervisor</th><th>Assigned panels</th><th>Status</th><th><span className="sr-only">Open</span></th></tr></thead>
-                <tbody>{filteredRows.map((row) => {
-                  const draft = localEdits[row.projectAllocationId];
-                  const panels = draft || row.panelIds;
-                  return <tr key={row.projectAllocationId} className={row.projectAllocationId === selected?.projectAllocationId ? 'is-selected' : ''} onClick={() => setSelectedId(row.projectAllocationId)}>
-                    <td className="panel-selection-cell" onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${row.student} for publication`} checked={publishSelection.includes(row.assignmentId)} disabled={row.status !== 'Ready' || busy || Boolean(unsavedCount)} onChange={(event) => togglePublishSelection(row.assignmentId, event.target.checked)} /></td>
-                    <td><strong>{row.student}</strong><span>{row.matricNo} · {row.title}</span></td><td><strong>{row.supervisor}</strong></td>
-                    <td>{panels.some(Boolean) ? <div className="panel-member-stack">{[0, 1].map((slot) => <span key={slot}><b>P{slot + 1}</b>{panels[slot] ? lecturerName(panels[slot]) : 'Choose a lecturer'}</span>)}</div> : <span className="panel-empty-value">Choose or generate panels</span>}</td>
-                    <td><Badge tone={draft ? 'amber' : statusTone(row.status)}>{draft ? 'Unsaved changes' : row.status}</Badge>{row.hasPendingRevision && <small className="panel-revision-label">Published pair retained</small>}{!row.hasPendingRevision && row.status === 'Ready' && <small className="panel-revision-label">Awaiting publication</small>}</td>
-                    <td><button type="button" className="panel-row-open-btn" aria-label={`Review ${row.student}'s panel assignment`} aria-pressed={row.projectAllocationId === selected?.projectAllocationId} onClick={(event) => { event.stopPropagation(); setSelectedId(row.projectAllocationId); }}>›</button></td>
-                  </tr>;
-                })}</tbody>
+            <div className="panel-table-toolbar">
+              <label className="panel-search-field">
+                <span>Search assignments</span>
+                <input type="search" value={search} onChange={(event) => { setSearch(event.target.value); assignmentListRef.current.scrollTop = 0; }} placeholder="Student, matric no, project or supervisor" />
+              </label>
+              <label className="panel-filter-field">
+                <span>Status</span>
+                <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); assignmentListRef.current.scrollTop = 0; }}>
+                  {assignmentStatuses.map((status) => <option key={status}>{status}</option>)}
+                </select>
+              </label>
+            </div>
+            {publishSelection.length > 0 && <div className="panel-batch-help"><span>{plural(publishSelection.length, 'assignment')} selected to publish</span><button type="button" className="panel-text-button" onClick={() => setPublishSelection([])} disabled={busy}>Clear selection</button></div>}
+            <div ref={assignmentListRef} className="panel-assignment-table-shell" role="region" aria-label="Assignment list" tabIndex={0}>
+              <table className="panel-assignment-table" role="table">
+                <thead role="rowgroup"><tr role="row">
+                  <th role="columnheader" scope="col" className="panel-selection-cell">
+                    <label className="panel-select-ready">
+                      <input type="checkbox" aria-label="Select all matching ready assignments" title="Select all matching ready assignments"
+                        checked={allMatchingSelected} ref={(input) => { if (input) input.indeterminate = someMatchingSelected; }}
+                        disabled={!matchingReadyIds.length || busy}
+                        onChange={(event) => setPublishSelection((current) => event.target.checked ? [...new Set([...current, ...matchingReadyIds])] : current.filter((id) => !matchingReadyIds.includes(id)))} />
+                      <span>Select ready</span>
+                    </label>
+                  </th>
+                  <th role="columnheader" scope="col">Student &amp; project</th>
+                  <th role="columnheader" scope="col">Department</th>
+                  <th role="columnheader" scope="col">Supervisor</th>
+                  <th role="columnheader" scope="col">Panels</th>
+                  <th role="columnheader" scope="col">Status</th>
+                </tr></thead>
+                <tbody role="rowgroup">{filteredRows.map((row) => (
+                  <tr role="row" key={row.projectAllocationId} className={row.projectAllocationId === selected?.projectAllocationId ? 'is-selected' : ''} onClick={() => setSelectedId(row.projectAllocationId)}>
+                    <td role="cell" className="panel-selection-cell" onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${row.student} for publication`} checked={publishSelection.includes(row.assignmentId)} disabled={row.status !== 'Ready' || busy} onChange={(event) => togglePublishSelection(row.assignmentId, event.target.checked)} /></td>
+                    <td role="cell" className="panel-student-cell">
+                      <div className="panel-student-name">
+                        <button type="button" className="panel-student-button" aria-label={`Review ${row.student}'s panel assignment`} aria-pressed={row.projectAllocationId === selected?.projectAllocationId} onClick={(event) => { event.stopPropagation(); setSelectedId(row.projectAllocationId); }}>{row.student}</button>
+                        <small>{row.matricNo}</small>
+                      </div>
+                      <span>{row.title}</span>
+                    </td>
+                    <td role="cell" className="panel-department-cell"><small className="panel-cell-label" aria-hidden="true">Department</small>{row.department}</td>
+                    <td role="cell"><small className="panel-cell-label" aria-hidden="true">Supervisor</small><strong>{row.supervisor}</strong></td>
+                    <td role="cell">
+                      {row.panelIds.some(Boolean) ? <div className="panel-member-stack">{row.panelIds.map((id, slot) => <span key={slot}><b>P{slot + 1}</b>{id ? lecturerName(id) : 'Choose a lecturer'}</span>)}</div> : <span className="panel-empty-value">Choose or generate panels</span>}
+                    </td>
+                    <td role="cell"><Badge tone={statusTones[row.status]}>{row.status}</Badge></td>
+                  </tr>
+                ))}</tbody>
               </table>
               {loading && <div className="panel-empty-state">Loading panel assignments…</div>}
-              {!loading && !filteredRows.length && <div className="panel-empty-state">{rows.length ? 'No assignments match your search.' : 'No confirmed student project allocations yet.'}</div>}
+              {!loading && !filteredRows.length && <div className="panel-empty-state">{rows.length ? 'No assignments match your search and filters.' : 'No confirmed student project allocations yet.'}</div>}
             </div>
           </Card>
 
-          <Card className="panel-assignment-editor">
-            {selected ? <>
-              <div className="panel-editor-heading"><div><h2>{selected.student}</h2><p>{selected.matricNo}</p></div><Badge tone={localEdits[selected.projectAllocationId] ? 'amber' : statusTone(selected.status)}>{localEdits[selected.projectAllocationId] ? 'Unsaved' : selected.status}</Badge></div>
-              <div className="panel-selected-project"><strong>{selected.title}</strong><span>{selected.area}</span></div>
-              <div className="panel-supervisor-lock"><div className="panel-lock-icon" aria-hidden="true">✓</div><div><span>SUPERVISOR</span><strong>{selected.supervisor}</strong></div></div>
-              <div ref={memberEditorRef} className="panel-editor-section panel-member-editor">
-                <div className="panel-editor-section-heading"><div><h3>Panel members</h3><p>Choose two different lecturers. Save all pending edits together.</p></div></div>
-                {[0, 1].map((slot) => <Field key={slot} label={`Panel ${slot + 1}`} error={panelFieldErrors[`${selected.projectAllocationId}-${slot}`]} hint={localEdits[selected.projectAllocationId] ? 'Manual change · eligibility checked when saved.' : selected.panelReasons[slot] || undefined}><select value={selectedPanelIds[slot] || ''} disabled={busy} onChange={(event) => updatePanel(slot, event.target.value)}><option value="">Select lecturer</option>{selectedPanelIds[slot] && !workload.some((lecturer) => lecturer.id === selectedPanelIds[slot]) && <option value={selectedPanelIds[slot]} disabled>{lecturerName(selectedPanelIds[slot])} · No longer active</option>}{workload.map((lecturer) => {
+          <Card className="panel-assignment-editor" aria-label={selected ? `Edit panels for ${selected.student}` : 'Panel editor'}>
+            {selected ? (
+              <div ref={memberEditorRef} className="panel-member-editor">
+                {[0, 1].map((slot) => <Field key={slot} label={`Panel ${slot + 1}`} error={currentDraft ? panelFieldErrors[slot] : ''}><select value={selectedPanelIds[slot] || ''} disabled={busy} onChange={(event) => updatePanel(slot, event.target.value)}><option value="">Select lecturer</option>{selectedPanelIds[slot] && !lecturers.some((lecturer) => lecturer.id === selectedPanelIds[slot]) && <option value={selectedPanelIds[slot]} disabled>{lecturerName(selectedPanelIds[slot])} · No longer active</option>}{lecturers.map((lecturer) => {
                   const reason = optionReason(lecturer, slot);
-                  return <option key={lecturer.id} value={lecturer.id} disabled={Boolean(reason)}>{lecturer.name} · {lecturer.proposed}/{lecturer.capacity}{reason ? ` · ${reason}` : lecturer.proposed >= lecturer.capacity && lecturer.id !== selectedPanelIds[slot] ? ' · at capacity (swap required)' : ''}</option>;
+                  return <option key={lecturer.id} value={lecturer.id} disabled={Boolean(reason)}>{lecturer.name} · {lecturer.assigned}/{lecturer.capacity}{reason ? ` · ${reason}` : lecturer.assigned >= lecturer.capacity && !selected.panelIds.includes(lecturer.id) ? ' · at capacity' : ''}</option>;
                 })}</select></Field>)}
                 {selected.issues.length > 0 && <ul className="panel-inline-issues">{selected.issues.map((issue, index) => <li key={index}>{issueText(issue)}</li>)}</ul>}
-                <div className="panel-editor-validation-action"><button type="button" className="secondary-btn full" disabled={busy || (!unsavedCount && !rows.some((row) => row.status === 'Needs review'))} onClick={validateAssignments}>{workingAction === 'validate' ? 'Saving and validating…' : 'Save & validate changes'}</button>{unsavedCount > 0 && <div className="panel-unsaved-note" role="status"><p>{plural(unsavedCount, 'unsaved assignment')}. This saves changes across all edited students.</p><button type="button" className="panel-text-button" disabled={busy} onClick={() => { setLocalEdits({}); setNotice(''); }}>Discard unsaved changes</button></div>}</div>
+                {selected.needsValidation && !selected.issues.length && <p className="panel-muted-note">Validate these panel members before publishing.</p>}
+                <div className="panel-editor-validation-action"><button type="button" className="secondary-btn full" disabled={busy || (!currentDraft && !needsValidation)} onClick={validateAssignments}>Save changes</button></div>
               </div>
-              {selected.publishedPanelIds.some(Boolean) && <div className="panel-published-pair"><strong>Currently published</strong><p>{selected.publishedPanelIds.map((id, index) => selected.publishedPanelNames[index] || lecturerName(id)).join(' · ')}</p>{(selected.hasPendingRevision || localEdits[selected.projectAllocationId]) && <small>This pair remains visible until the replacement is published.</small>}</div>}
-              <details className="panel-project-conflicts"><summary>Project conflicts <span>{selectedConflicts.length}</span></summary><p>Exclude a lecturer from this student’s project and record the reason.</p>{selectedConflicts.length > 0 && <ul>{selectedConflicts.map((conflict) => <li key={conflict.id}><div><strong>{lecturerName(conflict.lecturer_user_id)}</strong><small>{conflict.reason || 'Excluded from this project'}</small></div><button type="button" className="panel-text-button" disabled={busy || Boolean(unsavedCount)} onClick={() => removeConflict(conflict.id)} aria-label={`Remove conflict for ${lecturerName(conflict.lecturer_user_id)}`}>Remove</button></li>)}</ul>}
-                <form onSubmit={addConflict}><Field label="Lecturer"><select value={conflictLecturer} onChange={(event) => setConflictLecturer(event.target.value)} disabled={busy || Boolean(unsavedCount)} required><option value="">Select lecturer to exclude</option>{lecturers.filter((lecturer) => lecturer.id !== selected.supervisorId && !selectedConflicts.some((item) => item.lecturer_user_id === lecturer.id)).map((lecturer) => <option key={lecturer.id} value={lecturer.id}>{lecturer.name}</option>)}</select></Field><Field label="Reason" error={conflictReasonError}><input ref={conflictReasonRef} value={conflictReason} onChange={(event) => { setConflictReason(event.target.value); if (event.target.value.trim()) setConflictReasonError(''); }} maxLength={500} placeholder="Describe the conflict" required disabled={busy || Boolean(unsavedCount)} /></Field><button type="submit" className="secondary-btn full" disabled={busy || Boolean(unsavedCount)}>Add conflict</button></form>{unsavedCount > 0 && <p className="panel-muted-note">Save or discard pending edits before changing conflicts.</p>}
-              </details>
-            </> : <div className="panel-empty-state">Select a confirmed student project to assign panels.</div>}
+            ) : <div className="panel-empty-state">{rows.length ? 'Find an assignment to review its panel members.' : 'Select a confirmed student project to assign panels.'}</div>}
           </Card>
         </div>
 
-        <Card className="panel-workload-card"><div className="panel-card-heading"><div><h2>Lecturer panel workload</h2><p>{unsavedCount ? 'Saved → proposed workload, including unsaved changes.' : 'Saved assignments across both panel positions; supervision is excluded.'}</p></div></div><div className="panel-workload-grid">{workload.map((lecturer) => <div className={`panel-workload-item${lecturer.proposed > lecturer.capacity ? ' is-over-capacity' : ''}`} key={lecturer.id}><div><strong>{lecturer.name}</strong><span>{lecturer.area}{!lecturer.isAvailable ? ' · Unavailable' : ''}</span></div><div className="panel-workload-meter" role="meter" aria-label={`${lecturer.name} proposed panel workload`} aria-valuemin={0} aria-valuemax={Math.max(lecturer.capacity, lecturer.proposed, 1)} aria-valuenow={lecturer.proposed} aria-valuetext={`${lecturer.proposed} assignments, capacity ${lecturer.capacity}`}><i style={{ width: `${lecturer.capacity > 0 ? Math.min(100, lecturer.proposed / lecturer.capacity * 100) : lecturer.proposed > 0 ? 100 : 0}%` }} /></div><b>{lecturer.proposed !== lecturer.assigned && <span className="panel-workload-before">{lecturer.assigned}/{lecturer.capacity} → </span>}{lecturer.proposed}/{lecturer.capacity}</b></div>)}</div>
-          <details className="panel-lecturer-settings"><summary>Manage lecturer availability and capacity</summary><p>Capacity is the maximum number of panel assignments. Set zero to exclude a lecturer from new assignments.</p>{unsavedCount > 0 && <p className="panel-muted-note">Save or discard pending assignment edits before changing lecturer settings.</p>}{lecturers.map((lecturer) => <LecturerSetting key={`${lecturer.id}-${lecturer.capacity}-${lecturer.isAvailable}`} lecturer={lecturer} disabled={busy || Boolean(unsavedCount)} saving={workingAction === `lecturer-${lecturer.id}`} onSave={saveLecturerSetting} />)}</details>
-        </Card>
+        <PanelLecturerWorkload workload={lecturers} busy={busy} loading={loading}
+          workingAction={workingAction} onSave={saveLecturerSetting} />
 
-        <div className="panel-publish-bar"><div className="panel-publish-summary"><strong>{unsavedCount ? plural(unsavedCount, 'unsaved assignment') : `${plural(readyRows.length, 'assignment')} ready to publish`}</strong><span>{unsavedCount ? 'Save or discard your edits before generating or publishing.' : 'Publish completed assignments while other students are still unassigned.'}</span></div><div className="panel-workflow-actions"><button type="button" className="secondary-btn" disabled={busy || Boolean(unsavedCount) || !missingCount} onClick={() => generateAssignments('missing')}>{workingAction === 'generate' && !review ? 'Generating…' : 'Generate missing assignments'}</button><button type="button" className="panel-text-button" disabled={busy || Boolean(unsavedCount) || !unpublishedCount} onClick={() => { setNotice(''); setReview({ type: 'rebalance' }); }}>Rebalance unpublished</button><button type="button" className="primary-btn" disabled={busy || Boolean(unsavedCount) || !readyRows.length} onClick={openPublishReview}>{publishSelection.length ? `Publish selected (${publishSelection.length})` : 'Publish ready assignments'}</button></div></div>
+        <div className="panel-publish-bar">
+          <div className="panel-publish-summary">
+            <strong>{plural(readyRows.length, 'assignment')} ready to publish</strong>
+          </div>
+          <div className="panel-workflow-actions">
+            <button type="button" className="secondary-btn" disabled={busy || !missingCount} onClick={() => generateAssignments('missing')}>
+              {workingAction === 'generate' && !review ? 'Generating…' : 'Fill missing panels'}
+            </button>
+            <button type="button" className="panel-text-button" disabled={busy || !readyRows.length} onClick={() => { setNotice(''); setReview({ type: 'rebalance' }); }}>
+              Rebalance
+            </button>
+            <button type="button" className="primary-btn" disabled={busy || !readyRows.length} onClick={openPublishReview}>
+              {publishSelection.length ? `Publish selected (${publishSelection.length})` : 'Publish'}
+            </button>
+          </div>
+        </div>
       </section>
 
-      {review && <ReviewDialog title={review.type === 'publish' ? 'Review assignments before publishing' : 'Rebalance unpublished assignments'} onClose={() => setReview(null)} busy={Boolean(workingAction)} onConfirm={review.type === 'publish' ? publishAssignments : () => generateAssignments('rebalance_unpublished')} confirmLabel={review.type === 'publish' ? `Publish ${plural(publishRows.length, 'assignment')}` : 'Rebalance assignments'} disabled={review.type === 'publish' && overCapacityAfterPublish.length > 0}>
-        {noticeTone === 'warning' && notice && <div className="panel-dialog-warning" role="alert">{notice}</div>}
-        {review.type === 'publish' ? <><p>These panel members will become visible to students and lecturers for monitoring and viva.</p><div className="panel-publish-preview-list">{publishRows.map((row) => <article key={row.assignmentId}><div><strong>{row.student}</strong><small>{row.matricNo} · {row.title}</small></div><Badge tone={row.publishedPanelIds.some(Boolean) ? 'amber' : 'blue'}>{row.publishedPanelIds.some(Boolean) ? 'Replacement' : 'New assignment'}</Badge>{row.publishedPanelIds.some(Boolean) && <p><span>Currently published</span>{row.publishedPanelIds.map((id, index) => row.publishedPanelNames[index] || lecturerName(id)).join(' · ')}</p>}<p><span>Publish this pair</span>{row.panelIds.map(lecturerName).join(' · ')}</p></article>)}</div>{overCapacityAfterPublish.length > 0 && <div className="panel-dialog-warning" role="alert"><strong>This batch would exceed published workload limits.</strong><ul>{overCapacityAfterPublish.map((lecturer) => <li key={lecturer.id}>{lecturer.name}: {publishedAfterReview.get(lecturer.id)}/{lecturer.capacity}</li>)}</ul><p>Include the related assignment swaps in the same batch, or revise the assignments before publishing.</p></div>}<p className="panel-muted-note">Assignments outside this batch keep their current publication status. Related lecturer swaps must be published together when needed to stay within capacity.</p></> : <><p>Generate a new balanced pair for each of the {plural(unpublishedCount, 'unpublished project')}. This replaces saved manual choices for those projects and includes students still awaiting panels.</p><p>Projects that already have a published pair, including their saved revisions, are preserved. Their saved assignments count toward remaining lecturer capacity.</p><p>Review the resulting assignments before publishing them.</p></>}
-      </ReviewDialog>}
+      {review?.type === 'publish' && (
+        <ReviewDialog compact title={`Publish ${plural(publishRows.length, 'assignment')}?`}
+          onClose={() => setReview(null)} busy={Boolean(workingAction)} onConfirm={publishAssignments}
+          confirmLabel="Publish" disabled={overCapacityAfterPublish.length > 0}>
+          {(reviewError || overCapacityAfterPublish.length > 0) && <>
+            {reviewError && <div className="panel-dialog-warning" role="alert">{reviewError}</div>}
+            {overCapacityAfterPublish.length > 0 && <div className="panel-dialog-warning" role="alert">
+              <strong>This batch would exceed published workload limits.</strong>
+              <ul>{overCapacityAfterPublish.map((lecturer) => <li key={lecturer.id}>{lecturer.name} ({publishedAfterReview.get(lecturer.id)}/{lecturer.capacity})</li>)}</ul>
+              <p>Include related assignments in the same batch or revise the panels.</p>
+            </div>}
+          </>}
+        </ReviewDialog>
+      )}
+      {review?.type === 'rebalance' && (
+        <ReviewDialog title="Rebalance Ready assignments" onClose={() => setReview(null)} busy={Boolean(workingAction)}
+          onConfirm={() => generateAssignments('rebalance_ready')} confirmLabel="Rebalance">
+          {reviewError && <div className="panel-dialog-warning" role="alert">{reviewError}</div>}
+          <p>Rebalance panels for all <strong>{plural(readyRows.length, 'Ready assignment')}</strong>, including saved replacements for published panels.</p>
+        </ReviewDialog>
+      )}
     </div>
   );
 }

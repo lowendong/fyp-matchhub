@@ -17,6 +17,8 @@ let state = { application_round: 2, has_title: false, can_apply: true, selected_
   rounds: [{ application_round: 1, rankings: [firstRanking], proposals: [] }, { application_round: 2, rankings: [], proposals: [] }] };
 const users = { student: { id: 2, role: 'student', first_name: 'Student', last_name: 'Test' }, coordinator: { id: 1, role: 'coordinator', first_name: 'Coordinator', last_name: 'Test' } };
 const events = [], writes = [], errors = [];
+let rankedTitleResponseGate;
+let rankedTitleRequests = 0;
 
 (async () => {
   fs.mkdirSync('round-ui-artifacts', { recursive: true });
@@ -56,7 +58,11 @@ const events = [], writes = [], errors = [];
         } else if (path.endsWith('/student/me/profile')) body = { programme: 'Software Engineering', submission_missing_fields: [] };
         else if (path.endsWith('/applications/student/rankings')) body = state.rounds.find(round => round.application_round === state.application_round)?.rankings || [];
         else if (path.endsWith('/applications/student/own-proposals')) body = [];
-        else if (path.endsWith('/fyp-titles/student/titles/11')) body = { id: 11, title: firstRanking.project_title, lecturer_name: 'Lecturer Test', department: 'Software Engineering', quota: 2, allocated_count: 1, student_names: ['Student Test'], description: 'Confirmed ranked project details.', expected_outcome: 'A tested ranked project.' };
+        else if (path.endsWith('/fyp-titles/student/titles/11')) {
+          rankedTitleRequests += 1;
+          await rankedTitleResponseGate;
+          body = { id: 11, title: firstRanking.project_title, lecturer_name: 'Lecturer Test', department: 'Software Engineering', quota: 2, allocated_count: 1, student_names: ['Student Test'], description: 'Confirmed ranked project details.', expected_outcome: 'A tested ranked project.' };
+        }
         else if (path.endsWith('/fyp-titles/student/approved')) body = [{ id: 11, title: 'Available second-round project', department: 'Software Engineering', quota: 2, allocated_count: 1 }];
         else if (path.endsWith('/applications/student/own-proposals/lecturers')) body = [{ id: 3, name: 'Lecturer Test', initials: 'LT', field: 'Software Engineering', department: 'Department of Software Engineering', proposal_quota: 2, submissions: [], own_submission: null }];
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -129,14 +135,34 @@ const events = [], writes = [], errors = [];
     await student.goto(`${base}/student/application`, { waitUntil: 'networkidle' });
     assert.equal(await student.getByRole('button', { name: /Lecturer Titles.*Rank/ }).isDisabled(), true);
     assert.equal(await student.getByRole('button', { name: /Propose Own Title Submit/ }).isDisabled(), true);
-    await student.goto(`${base}/student/status`, { waitUntil: 'networkidle' });
-    assert.equal(await student.locator('.secured-project-summary').getByText('Lecturer Test', { exact: true }).count(), 1);
-    assert(!/You have secured a title/.test(await student.locator('body').innerText()));
-    assert((await student.getByLabel('View application round').boundingBox()).width < 140, 'Round selector should fit its short options');
-    await student.locator('.secured-project-title').click();
-    await student.getByRole('heading', { name: 'Project Details', exact: true }).waitFor();
-    assert(student.url().endsWith('/student/status/titles/11'));
+    let releaseRankedTitleResponse;
+    rankedTitleResponseGate = new Promise(resolve => { releaseRankedTitleResponse = resolve; });
+    const earlierRankedTitleRequests = rankedTitleRequests;
+    try {
+      const prefetch = student.waitForRequest(request => request.url().endsWith('/fyp-titles/student/titles/11'));
+      await student.goto(`${base}/student/status`, { waitUntil: 'domcontentloaded' });
+      const securedLink = student.locator('.secured-project-title');
+      await securedLink.waitFor();
+      await prefetch;
+      assert.equal(await student.locator('.secured-project-summary').getByText('Lecturer Test', { exact: true }).count(), 1);
+      assert(!/You have secured a title/.test(await student.locator('body').innerText()));
+      assert((await student.getByLabel('View application round').boundingBox()).width < 140, 'Round selector should fit its short options');
+      await student.mouse.move(0, 0);
+      const normalColor = await securedLink.evaluate(link => getComputedStyle(link).color);
+      assert.equal(normalColor, await securedLink.evaluate(link => getComputedStyle(link.parentElement).color));
+      await securedLink.hover();
+      assert.notEqual(await securedLink.evaluate(link => getComputedStyle(link).color), normalColor);
+      await securedLink.click();
+      await student.locator('.student-project-detail-hero').waitFor();
+      await student.getByRole('heading', { name: firstRanking.project_title, exact: true }).waitFor();
+      assert.equal(await student.getByText('Loading title details...').count(), 0);
+      assert(student.url().endsWith('/student/status/titles/11'));
+    } finally {
+      releaseRankedTitleResponse();
+      rankedTitleResponseGate = undefined;
+    }
     await student.getByText('Confirmed ranked project details.', { exact: true }).waitFor();
+    assert.equal(rankedTitleRequests - earlierRankedTitleRequests, 1, 'Opening the title should reuse the in-flight prefetch');
     await student.reload({ waitUntil: 'networkidle' });
     await student.getByText('Confirmed ranked project details.', { exact: true }).waitFor();
     await student.getByRole('button', { name: 'Back to application results', exact: true }).click();

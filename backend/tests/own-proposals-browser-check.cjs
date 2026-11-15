@@ -68,6 +68,7 @@ Object.assign(proposals[1], {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
     const errors = [], writes = [], removals = [], viewedDocuments = [], previewedDocuments = [];
     let failPublished = false, staleApproval = false, longDetails = false, failRemoval = false, nextAllocationId = 2000;
+    let proposalQuota = 2;
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       sessionStorage.setItem('fypAuthToken', 'own-proposal-ui-test-token');
@@ -117,6 +118,16 @@ Object.assign(proposals[1], {
       } else if (endpoint.endsWith('/applications/lecturer/own-proposals/2/documents/501/view')) {
         viewedDocuments.push(endpoint);
         return route.fulfill({ status: 200, contentType: 'application/pdf', body: 'Student portfolio' });
+      } else if (endpoint.endsWith('/applications/lecturer/own-proposals/quota')) {
+        if (request.method() === 'PUT') {
+          const limit = request.postDataJSON().proposal_quota;
+          const approvedCount = proposals.filter(item => item.status === 'Approved').length;
+          if (limit < approvedCount) {
+            return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: `Your approval limit must be at least ${approvedCount}.` }) });
+          }
+          proposalQuota = limit;
+        }
+        body = { proposal_quota: proposalQuota };
       } else if (endpoint.endsWith('/applications/lecturer/own-proposals')) body = proposals;
       else if (endpoint.includes('/topic-review/published/')) {
         if (failPublished) {
@@ -407,6 +418,27 @@ Object.assign(proposals[1], {
     await page.getByText('Student title not found.', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Back to student titles', exact: true }).click();
     await page.getByRole('heading', { name: 'Pending', exact: true }).waitFor();
+    const quotaInput = page.getByRole('spinbutton', { name: 'Approval limit' });
+    const saveLimit = page.locator('.own-proposal-quota-form').getByRole('button', { name: 'Save', exact: true });
+    const approvePending = page.getByRole('button', { name: 'Approve proposal from Pending Student', exact: true });
+    await page.getByText('1 of 2 titles approved', { exact: true }).waitFor();
+    await quotaInput.fill('0');
+    await saveLimit.click();
+    await page.getByRole('alert').getByText('Your approval limit must be at least 1.', { exact: true }).waitFor();
+    assert.equal(proposalQuota, 2);
+    await quotaInput.fill('1');
+    await saveLimit.click();
+    await page.getByText('1 of 1 titles approved', { exact: true }).waitFor();
+    assert(await approvePending.isDisabled());
+    assert(await page.getByRole('button', { name: 'Reject proposal from Pending Student', exact: true }).isEnabled());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await openPage();
+    await page.getByText('1 of 1 titles approved', { exact: true }).waitFor();
+    assert(await approvePending.isDisabled());
+    await quotaInput.fill('3');
+    await saveLimit.click();
+    await page.getByText('1 of 3 titles approved', { exact: true }).waitFor();
+    assert(await approvePending.isEnabled());
     assert.deepEqual(errors, []);
     console.log('PASS: approved proposal removal from list/details, cancellation, retry, stale allocation protection and mobile layout; resubmission, similarity navigation and approvals remain working; all APIs mocked.');
   } finally {

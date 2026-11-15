@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { authStorage, studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
 import ActivityDeadlineNotice, { ActivityDeadlineReason, InformationNotice } from '../components/ActivityDeadlineNotice.jsx';
 import { formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import { projects } from '../data/mockData.js';
 import ApplicationRoundStatus from '../components/ApplicationRoundStatus.jsx';
-import { useApplicationState } from '../services/applicationState.js';
+import { getOwnProposals, useApplicationState } from '../services/applicationState.js';
 import { showAlert, confirmAction } from '../services/appDialogs.js';
 import { focusFirstInvalid, getApiFieldErrors, getFieldValidationMessage } from '../services/formValidation.js';
 import { ProjectCategoryIcon } from '../components/DepartmentTabs.jsx';
@@ -177,17 +178,6 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
                   <div>
                     <span>Project Title</span>
                     <span className="info-value-muted">{projectInformation.project_title}</span>
-                  </div>
-                  <div>
-                    <span>Monitoring Panel</span>
-                    {projectInformation.panel_one_name && projectInformation.panel_two_name ? (
-                      <ul>
-                        <li>{projectInformation.panel_one_name}</li>
-                        <li>{projectInformation.panel_two_name}</li>
-                      </ul>
-                    ) : (
-                      <span className="info-value-muted">Not published yet</span>
-                    )}
                   </div>
                   <div>
                     <span>Viva Panel</span>
@@ -542,8 +532,12 @@ function getProjectRankingMessage(policy) {
   return messages[policy.reason] || policy.reason;
 }
 
-export function BrowseProjects({ setCurrentPage, routeParams = {} }) {
+export function BrowseProjects({ currentUser, setCurrentPage, routeParams = {} }) {
   const linkedTitleId = routeParams.titleId;
+  const location = useLocation();
+  const titlePreview = location.state?.rankedTitlePreview;
+  const previewTitle = currentUser?.id != null && titlePreview?.studentId === currentUser.id
+    && isSameTitleId(titlePreview.titleId, linkedTitleId) ? titlePreview.title : '';
   const { getPolicy } = useActivityPolicies();
   const rankingPolicy = getPolicy('student_ranking');
   const [query, setQuery] = useState('');
@@ -554,7 +548,10 @@ export function BrowseProjects({ setCurrentPage, routeParams = {} }) {
   const [selectedDetailProject, setDetailProject] = useState(null);
   const projectListScroll = useRef(null);
   const projectTableRef = useRef(null);
-  const [approvedProjects, setApprovedProjects] = useState([]);
+  const [approvedProjects, setApprovedProjects] = useState(() => {
+    const prefetched = linkedTitleId && fypTitleApi.getCachedStudentTitleDetails(linkedTitleId);
+    return prefetched ? [convertApprovedTitle(prefetched)] : [];
+  });
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState('');
   const [suitabilityResults, setSuitabilityResults] = useState({});
@@ -576,17 +573,18 @@ export function BrowseProjects({ setCurrentPage, routeParams = {} }) {
 const detailProject = linkedTitleId
   ? projectsWithSuitability.find(project => String(project.id) === String(linkedTitleId))
   : projectsWithSuitability.find(project => project.id === selectedDetailProject?.id) || selectedDetailProject;
+const activeDetailId = linkedTitleId ?? detailProject?.id;
 
 useLayoutEffect(() => {
-  if (detailProject) {
+  if (activeDetailId) {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-  } else if (!linkedTitleId && projectListScroll.current) {
+  } else if (projectListScroll.current) {
     const { top, left, tableLeft } = projectListScroll.current;
     if (projectTableRef.current) projectTableRef.current.scrollLeft = tableLeft;
     window.scrollTo({ top, left, behavior: 'instant' });
     projectListScroll.current = null;
   }
-}, [detailProject?.id, linkedTitleId]);
+}, [activeDetailId]);
 
 function openProjectDetails(project) {
   projectListScroll.current = {
@@ -728,8 +726,6 @@ async function loadStudentProgramme() {
 
 useEffect(() => {
   let active = true;
-  setApprovedProjects([]);
-  setDetailProject(null);
   loadApprovedProjects(() => active);
   loadSuitabilityResults();
   loadStudentProgramme();
@@ -775,23 +771,11 @@ useEffect(() => {
 
   
 
-  if (linkedTitleId && !detailProject) {
-    return (
-      <div className="page-stack">
-        <PageHeader title="Project Details" />
-        <Card>
-          <p className="empty-note" role={projectsError ? 'alert' : undefined}>{projectsLoading ? 'Loading title details...' : projectsError || 'Title details were not found.'}</p>
-          <button type="button" className="secondary-btn" onClick={() => setCurrentPage('status')}>Back to application results</button>
-        </Card>
-      </div>
-    );
-  }
-
-  if (detailProject) {
-    const collaborators = getPotentialCollaborators(detailProject);
+  if (linkedTitleId || detailProject) {
+    const collaborators = detailProject && getPotentialCollaborators(detailProject);
     const showDetailRankingAction = isProjectInRankingDepartment(detailProject);
     const canAddDetailProjectToRanking = isProjectAllowedForRanking(detailProject);
-    const titleWords = detailProject.title.trim().split(/\s+/);
+    const titleWords = detailProject?.title.trim().split(/\s+/) || [];
     const lastTitleWord = titleWords.pop();
 
     return (
@@ -808,8 +792,18 @@ useEffect(() => {
           </div>
         </section>
 
-        <section className="project-details-wrap">
-          <Card className="project-details-card">
+        <section className="project-details-wrap" aria-busy={projectsLoading && !detailProject}>
+          {!detailProject && projectsLoading && previewTitle && (
+            <Card className="project-details-card">
+              <div className="project-detail-title-row"><h2>{previewTitle}</h2></div>
+            </Card>
+          )}
+          {!detailProject && !projectsLoading && (
+            <Card className="project-details-card">
+              <p className="empty-note" role="alert">{projectsError || 'Title details were not found.'}</p>
+            </Card>
+          )}
+          {detailProject && <Card className="project-details-card">
             <div className="project-detail-title-row">
               <h2>
                 {titleWords.length > 0 && `${titleWords.join(' ')} `}
@@ -898,7 +892,7 @@ useEffect(() => {
                   : 'You can only rank titles from your department.'}
               </div>
             )}
-          </Card>
+          </Card>}
         </section>
 
         {rankingDialogProject && (
@@ -1204,7 +1198,7 @@ function convertProposalLecturer(lecturer) {
     department: lecturer.department,
     field: lecturer.field,
     email: lecturer.email,
-    proposalQuota: lecturer.proposal_quota || 2,
+    proposalQuota: lecturer.proposal_quota,
     acceptedScope: lecturer.accepted_scope,
     expectedLevel: lecturer.expected_level,
     submissions: (lecturer.submissions || []).map((submission) => ({
@@ -2922,7 +2916,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
     const error = mode === 'approved-detail' ? approvedTitlesError : proposalError;
     return (
       <div className="proposal-page-shell own-proposal-page">
-        {renderHero(mode === 'approved-detail' ? 'Approved Title Details' : mode === 'form' ? 'Submit Proposed Title' : 'Lecturer Proposal Details', mode === 'approved-detail' ? 'Approved Titles' : 'Supervisor List', () => navigate(`${proposalBasePath}/${mode === 'approved-detail' ? 'approved-titles' : 'supervisors'}`))}
+        {renderHero(mode === 'approved-detail' ? 'Approved Title Details' : mode === 'form' ? 'Submit Proposed Title' : 'Application', mode === 'approved-detail' ? 'Approved Titles' : 'Supervisor List', () => navigate(`${proposalBasePath}/${mode === 'approved-detail' ? 'approved-titles' : 'supervisors'}`))}
         <section className="proposal-flow-content">
           <Card><p>{loading ? 'Loading details...' : error || 'This record was not found.'}</p></Card>
         </section>
@@ -2961,7 +2955,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
     const selectedLecturerAllowed = isLecturerInStudentProgramme(selectedLecturer);
     return (
       <div className="proposal-page-shell own-proposal-page">
-        {renderHero('Lecturer Proposal Details', selectedLecturer.name, () => navigate(`${proposalBasePath}/supervisors`))}
+        {renderHero('Application', selectedLecturer.name, () => navigate(`${proposalBasePath}/supervisors`))}
 
         <section className="proposal-flow-content lecturer-detail-content">
           {proposalError && <div className="form-alert error">{proposalError}</div>}
@@ -2995,12 +2989,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             <div className="lecturer-detail-stack lecturer-detail-main">
               <Card className="lecturer-submission-list-card">
                 <div className="simple-section-heading">
-                  <div>
-                    <h2>Submitted proposed titles</h2>
-                  </div>
-                  <Badge tone="green">
-                    {totalApproved}/{selectedLecturer.proposalQuota} approved title
-                  </Badge>
+                  <h2>Submitted proposed titles</h2>
                 </div>
 
                 <div className="proposal-submission-table-wrap">
@@ -3040,12 +3029,12 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
               <div className="lecturer-proposal-footer">
                 <div className="lecturer-quota-grid">
                   <div>
-                    <span>Received title:</span>
-                    <strong className={totalReceived > selectedLecturer.proposalQuota ? 'received-title-over-quota' : 'received-title-within-quota'}>{totalReceived}</strong>
+                    <span>Received titles</span>
+                    <strong>{totalReceived}</strong>
                   </div>
                   <div>
-                    <span>Quota:</span>
-                    <strong>{selectedLecturer.proposalQuota} student{selectedLecturer.proposalQuota > 1 ? 's' : ''}</strong>
+                    <span>Approval limit</span>
+                    <span className="lecturer-approval-usage">{totalApproved}/<strong>{selectedLecturer.proposalQuota}</strong></span>
                   </div>
                 </div>
                 <div className="lecturer-proposal-submit-actions">
@@ -3067,7 +3056,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                         disabled={!proposalPolicy.can_submit || proposalWithdrawing || proposalSubmitting || proposalLoading}
                         onClick={withdrawProposal}
                       >
-                        {proposalWithdrawing ? 'Withdrawing…' : 'Withdraw application'}
+                        {proposalWithdrawing ? 'Withdrawing…' : 'Withdraw'}
                       </button>
                     )}
                   </div>
@@ -3227,8 +3216,8 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                 <tr>
                   <th>No</th>
                   <th>Lecturer</th>
-                  <th>No of Student</th>
-                  <th>Received Title</th>
+                  <th>Approval limit</th>
+                  <th>Received titles</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -3238,9 +3227,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                     <td colSpan="5" className="empty-table-message">Loading lecturers...</td>
                   </tr>
                 )}
-                {!proposalLoading && filteredLecturers.map((lecturer, index) => {
-                  const isOverQuota = lecturer.submissions.length > lecturer.proposalQuota;
-                  return (
+                {!proposalLoading && filteredLecturers.map((lecturer, index) => (
                     <tr key={lecturer.id} onClick={() => openLecturerDetail(lecturer)}>
                       <td>{index + 1}</td>
                       <td>
@@ -3252,20 +3239,15 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                           </div>
                         </div>
                       </td>
-                      <td>{lecturer.proposalQuota} student{lecturer.proposalQuota > 1 ? 's' : ''}</td>
-                      <td>
-                        <Badge tone={isOverQuota ? 'red' : 'green'}>
-                          {lecturer.submissions.length} title
-                        </Badge>
-                      </td>
+                      <td>{lecturer.proposalQuota}</td>
+                      <td>{lecturer.submissions.length}</td>
                       <td>
                         <button type="button" className="table-icon-btn" onClick={(event) => { event.stopPropagation(); openLecturerDetail(lecturer); }}>
                           View
                         </button>
                       </td>
                     </tr>
-                  );
-                })}
+                ))}
                 {!proposalLoading && filteredLecturers.length === 0 && (
                   <tr>
                     <td colSpan="5" className="empty-table-message">No lecturer is available for this department yet.</td>
@@ -3290,7 +3272,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                   <tbody>
                     {approvedTitlesLoading ? <tr><td colSpan="5" className="empty-table-message">Loading approved titles...</td></tr> : visibleApprovedTitles.map((proposal, index) => (
                       <tr key={proposal.id}>
-                        <td>{approvedStartIndex + index + 1}</td><td>{proposal.title}</td><td>{proposal.lecturer_name}</td><td>{proposal.allocated_count ?? 0} of {proposal.quota ?? 1} student</td>
+                        <td>{approvedStartIndex + index + 1}</td><td>{proposal.title}</td><td>{proposal.lecturer_name}</td><td>{proposal.allocated_count ?? 0} of {proposal.quota ?? 1}</td>
                         <td><button type="button" className="table-icon-btn" onClick={() => navigate(`${proposalBasePath}/approved-titles/${encodeURIComponent(proposal.id)}`)}>View</button></td>
                       </tr>
                     ))}
@@ -3310,15 +3292,20 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
     </div>
   );
 }
-export function ApplicationStatus({ setCurrentPage }) {
-  return <ApplicationRoundStatus setCurrentPage={setCurrentPage} />;
+export function ApplicationStatus({ currentUser, setCurrentPage }) {
+  return <ApplicationRoundStatus setCurrentPage={setCurrentPage} studentId={currentUser?.id} />;
 }
 
-export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
-  const [proposal, setProposal] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+export function OwnProposalStatusDetail({ currentUser, routeParams, setCurrentPage }) {
   const proposalId = routeParams?.proposalId;
+  const { state: navigationState } = useLocation();
+  const [proposal, setProposal] = useState(() => {
+    const snapshot = navigationState?.ownProposal;
+    return currentUser?.id != null && navigationState?.studentId === currentUser.id
+      && snapshot && String(snapshot.id) === String(proposalId)
+      ? convertOwnProposalSubmission(snapshot) : null;
+  });
+  const [error, setError] = useState('');
   const listItems = (value) => String(value || 'Not specified')
     .split(/[\n,;]+/)
     .map((item) => item.trim())
@@ -3326,30 +3313,21 @@ export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
 
   useEffect(() => {
     let isActive = true;
-    setLoading(true);
-    setError('');
-    setProposal(null);
 
     applicationApi.getApplicationState()
       .then((state) => {
-        const proposals = (state.rounds || []).flatMap(round => round.proposals || []);
         if (!isActive) return;
-        const match = (Array.isArray(proposals) ? proposals : []).find(
+        const match = getOwnProposals(state).find(
           (item) => String(item.id) === String(proposalId)
         );
 
-        if (!match) {
-          setError('Proposal details were not found.');
-          return;
-        }
-
-        setProposal(convertOwnProposalSubmission(match));
+        setProposal(match ? convertOwnProposalSubmission(match) : null);
+        if (!match) setError('Proposal details were not found.');
       })
       .catch((loadError) => {
-        if (isActive) setError(loadError.message || 'Failed to load proposal details.');
-      })
-      .finally(() => {
-        if (isActive) setLoading(false);
+        if (!isActive) return;
+        setProposal(null);
+        setError(loadError.message || 'Failed to load proposal details.');
       });
 
     return () => {
@@ -3375,9 +3353,8 @@ export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
         </div>
       </section>
 
-      <section className="portal-hero-content own-proposal-status-detail-content">
-        {loading && <Card className="project-details-card own-proposal-student-input-card"><p className="empty-note">Loading proposal details...</p></Card>}
-        {error && <div className="form-alert error">{error}</div>}
+      <section className="portal-hero-content own-proposal-status-detail-content" aria-busy={!proposal && !error}>
+        {error && <div className="form-alert error" role="alert">{error}</div>}
         {proposal && (
           <Card className="project-details-card own-proposal-student-input-card">
             <div className="project-detail-title-row">
@@ -3414,122 +3391,40 @@ export function OwnProposalStatusDetail({ routeParams, setCurrentPage }) {
   );
 }
 
-export function AcademicProjectOnePage({ currentUser }) {
-  const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
+const ACADEMIC_PROJECT_PHASES = [1, 2];
+const ACADEMIC_PROJECT_SESSIONS = {
+  monitoring: {
+    label: 'Monitoring Session',
+    icon: '👥',
+    inputLabel: 'Google Drive Link',
+    placeholder: 'Paste Google Drive link',
+    resultTitle: 'Monitoring Result',
+  },
+  viva: {
+    label: 'Viva Session',
+    icon: '🛡',
+    inputLabel: 'Viva Slide Link',
+    placeholder: 'Paste viva slide link',
+    resultTitle: 'Viva Result',
+  },
+  final_report: {
+    label: 'Final Report Submission',
+    icon: '📄',
+    inputLabel: 'Final Report Link',
+    placeholder: 'Paste final report link',
+  },
+};
+
+export function AcademicProjectPage() {
+  const { getPolicy, refresh } = useActivityPolicies();
+  const [activePhase, setActivePhase] = useState(1);
+  const [expandedPhase, setExpandedPhase] = useState(1);
   const [activeSession, setActiveSession] = useState('monitoring');
   const [activePanel, setActivePanel] = useState('Panel 1');
-  const [project, setProject] = useState(null);
-  const [submissions, setSubmissions] = useState({ monitoring: null, viva: null, final_report: null });
-  const [results, setResults] = useState({
-    monitoring: { panel_1: null, panel_2: null },
-    viva: { panel_1: null, panel_2: null },
-  });
-  const [links, setLinks] = useState({ monitoring: '', viva: '', final_report: '' });
-  const [linkErrors, setLinkErrors] = useState({});
-  const submissionLinkRef = useRef(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [savingType, setSavingType] = useState('');
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
 
-  const sessions = {
-    monitoring: {
-      label: 'Monitoring Session',
-      icon: '👥',
-      inputLabel: 'Google Drive Link',
-      placeholder: 'Paste Google Drive link',
-      resultTitle: 'Monitoring Result',
-    },
-    viva: {
-      label: 'Viva Session',
-      icon: '🛡',
-      inputLabel: 'Viva Slide Link',
-      placeholder: 'Paste viva slide link',
-      resultTitle: 'Viva Result',
-    },
-    final_report: {
-      label: 'Final Report Submission',
-      icon: '📄',
-      inputLabel: 'Final Report Link',
-      placeholder: 'Paste final report link',
-      resultTitle: 'Final Report Result',
-    },
-  };
-
-  const current = sessions[activeSession];
-  const submissionPolicy = getPolicy(activeSession);
-  const currentResult = activeSession === 'final_report'
-    ? null
-    : results[activeSession]?.[activePanel === 'Panel 1' ? 'panel_1' : 'panel_2'];
-
-  function applySubmissionState(data) {
-    const nextSubmissions = data?.submissions || {};
-    setProject(data?.project || null);
-    setSubmissions({
-      monitoring: nextSubmissions.monitoring || null,
-      viva: nextSubmissions.viva || null,
-      final_report: nextSubmissions.final_report || null,
-    });
-    setResults({
-      monitoring: data?.results?.monitoring || { panel_1: null, panel_2: null },
-      viva: data?.results?.viva || { panel_1: null, panel_2: null },
-    });
-    setLinks({
-      monitoring: nextSubmissions.monitoring?.link_url || '',
-      viva: nextSubmissions.viva?.link_url || '',
-      final_report: nextSubmissions.final_report?.link_url || '',
-    });
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadSubmissions() {
-      try {
-        setIsLoading(true);
-        setError('');
-        const data = await academicProjectApi.getStudentSubmissions();
-        if (!cancelled) applySubmissionState(data);
-      } catch (loadError) {
-        if (!cancelled) setError(loadError.message || 'Failed to load Academic Project submissions.');
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-    loadSubmissions();
-    return () => { cancelled = true; };
-  }, [currentUser?.id]);
-
-  async function saveSubmission() {
-    if (!submissionPolicy.can_submit) { setError(submissionPolicy.reason); return; }
-    const linkUrl = links[activeSession].trim();
-    const isUpdatingSubmission = Boolean(submissions[activeSession]);
-    const linkError = !linkUrl ? 'Please paste a submission link.'
-      : !submissionLinkRef.current?.validity.valid || !/^https?:\/\//i.test(linkUrl) ? 'Please enter a valid link, starting with https:// or http://.'
-        : linkUrl.length > 2048 ? 'Use no more than 2048 characters.' : '';
-    setLinkErrors((currentErrors) => ({ ...currentErrors, [activeSession]: linkError }));
-    if (linkError) {
-      setError('');
-      setMessage('');
-      submissionLinkRef.current?.focus();
-      return;
-    }
-    try {
-      setSavingType(activeSession);
-      setError('');
-      setMessage('');
-      const data = await academicProjectApi.saveStudentSubmission(activeSession, linkUrl);
-      applySubmissionState(data);
-      setMessage(isUpdatingSubmission ? 'Link updated successfully.' : 'Link saved successfully.');
-    } catch (saveError) {
-      const inputErrors = getApiFieldErrors(saveError, { link_url: activeSession });
-      if (inputErrors[activeSession]) {
-        setLinkErrors((currentErrors) => ({ ...currentErrors, ...inputErrors }));
-        submissionLinkRef.current?.focus();
-      } else setError(saveError.message || 'Failed to save submission.');
-      await refreshPolicies();
-    } finally {
-      setSavingType('');
-    }
+  function selectSession(session) {
+    setActiveSession(session);
+    setActivePanel('Panel 1');
   }
 
   return (
@@ -3537,176 +3432,291 @@ export function AcademicProjectOnePage({ currentUser }) {
       <section className="project-browser-hero academic-hero">
         <div className="project-browser-hero-inner">
           <h1>Submission</h1>
-          <span><Breadcrumb>Submission • {current.label}</Breadcrumb></span>
+          <span><Breadcrumb>Academic Project {activePhase} • {ACADEMIC_PROJECT_SESSIONS[activeSession].label}</Breadcrumb></span>
         </div>
       </section>
 
       <section className="academic-project-content">
         <Card className="academic-side-menu">
-          {Object.entries(sessions).map(([key, session]) => (
-            <button
-              key={key}
-              className={activeSession === key ? 'academic-side-item active' : 'academic-side-item'}
-              type="button"
-              onClick={() => {
-                setActiveSession(key);
-                setActivePanel('Panel 1');
-                setError('');
-                setMessage('');
-              }}
-            >
-              <span aria-hidden="true">{session.icon}</span>
-              <strong>{session.label}</strong>
-            </button>
-          ))}
-        </Card>
-
-        <div className="academic-main-stack">
-          <Card className="academic-form-card">
-            <div className="card-title-row">
-              <div className="academic-form-heading">
-                <h2>{current.label}</h2>
-                <span role="status" aria-live="polite" aria-label="Submission status">
-                  <Badge tone={submissionPolicy.status === 'Open' ? 'green' : submissionPolicy.status === 'Closed' ? 'red' : 'amber'}>{submissionPolicy.status}</Badge>
-                </span>
-              </div>
-              <button
-                type="button"
-                className="primary-btn small"
-                onClick={saveSubmission}
-                disabled={isLoading || savingType === activeSession || !project || !submissionPolicy.can_submit}
-              >
-                {savingType === activeSession
-                  ? 'Saving...'
-                  : submissions[activeSession]
-                    ? 'Update'
-                    : 'Save'}
-              </button>
-            </div>
-
-            <ActivityDeadlineNotice policy={submissionPolicy} showStatus={false} />
-            <div className="drive-input-row">
-              <label htmlFor={`academic-submission-${activeSession}`}>{current.inputLabel}</label>
-              <div className={`drive-input-box${linkErrors[activeSession] ? ' field-invalid' : ''}`}>
-                <span className="drive-google-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" focusable="false">
-                    <path d="M21.6 12.23c0-.71-.06-1.4-.18-2.07H12v3.92h5.38a4.6 4.6 0 0 1-2 3.02v2.55h3.24c1.9-1.75 2.98-4.33 2.98-7.42Z" />
-                    <path d="M12 22c2.7 0 4.98-.9 6.64-2.35l-3.24-2.55c-.9.6-2.05.96-3.4.96-2.61 0-4.82-1.76-5.61-4.13H3.04v2.63A10 10 0 0 0 12 22Z" />
-                    <path d="M6.39 13.93A6.02 6.02 0 0 1 6.08 12c0-.67.12-1.32.31-1.93V7.44H3.04A10 10 0 0 0 2 12c0 1.61.39 3.14 1.04 4.56l3.35-2.63Z" />
-                    <path d="M12 5.94c1.47 0 2.79.5 3.83 1.5l2.87-2.87A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.96 5.44l3.35 2.63C7.18 7.7 9.39 5.94 12 5.94Z" />
-                  </svg>
-                </span>
-                <input
-                  ref={submissionLinkRef}
-                  id={`academic-submission-${activeSession}`}
-                  type="url"
-                  value={links[activeSession]}
-                  placeholder={isLoading ? 'Loading submission...' : current.placeholder}
-                  disabled={isLoading || !project || !submissionPolicy.can_submit}
-                  aria-invalid={linkErrors[activeSession] ? 'true' : undefined}
-                  aria-describedby={linkErrors[activeSession] ? `academic-submission-${activeSession}-error` : undefined}
-                  onInvalid={(event) => event.preventDefault()}
-                  onChange={(event) => {
-                    setLinks((previous) => ({ ...previous, [activeSession]: event.target.value }));
-                    if (/^https?:\/\//i.test(event.target.value.trim()) && event.target.validity.valid && event.target.value.trim().length <= 2048) {
-                      setLinkErrors((currentErrors) => ({ ...currentErrors, [activeSession]: '' }));
+          <nav className="academic-project-navigation" aria-label="Academic Project submissions">
+            {ACADEMIC_PROJECT_PHASES.map((phase) => (
+              <div className="academic-project-group" key={phase}>
+                <button
+                  className="academic-side-item academic-project-toggle"
+                  type="button"
+                  aria-expanded={expandedPhase === phase}
+                  aria-controls={`academic-project-sessions-${phase}`}
+                  onClick={() => {
+                    setExpandedPhase(expandedPhase === phase ? null : phase);
+                    if (activePhase !== phase) {
+                      setActivePhase(phase);
+                      selectSession('monitoring');
                     }
-                    setError('');
-                    setMessage('');
-                  }}
-                />
-                <a
-                  className={`drive-open-btn${links[activeSession].trim() ? '' : ' disabled'}`}
-                  href={links[activeSession].trim() || undefined}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-disabled={!links[activeSession].trim()}
-                  onClick={(event) => {
-                    if (!links[activeSession].trim()) event.preventDefault();
                   }}
                 >
-                  Open
-                </a>
+                  Academic Project {phase}
+                  <span className="academic-project-chevron" aria-hidden="true" />
+                </button>
+                <div id={`academic-project-sessions-${phase}`} className="academic-project-sessions" hidden={expandedPhase !== phase}>
+                  {Object.entries(ACADEMIC_PROJECT_SESSIONS).map(([key, session]) => {
+                    const selected = activePhase === phase && activeSession === key;
+                    return (
+                      <button
+                        key={key}
+                        className={`academic-side-item${selected ? ' active' : ''}`}
+                        type="button"
+                        aria-current={selected ? 'true' : undefined}
+                        onClick={() => selectSession(key)}
+                      >
+                        <span aria-hidden="true">{session.icon}</span>
+                        {session.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              {linkErrors[activeSession] && <small id={`academic-submission-${activeSession}-error`} className="field-error">{linkErrors[activeSession]}</small>}
-              {submissions[activeSession]?.updated_at && (
-                <small className="academic-submission-meta">
-                  Last updated {formatMalaysiaTime(submissions[activeSession].updated_at)}
-                </small>
-              )}
-              {error && <div className="form-alert error">{error}</div>}
-            </div>
-          </Card>
+            ))}
+          </nav>
+        </Card>
 
-          {activeSession !== 'final_report' && (
-            <Card className="academic-result-card">
-              <div className="card-title-row">
-                <h2>{current.resultTitle}</h2>
-                <div className="panel-tabs">
-                  {['Panel 1', 'Panel 2'].map((panel) => (
-                    <button
-                      key={panel}
-                      className={activePanel === panel ? 'active' : ''}
-                      type="button"
-                      onClick={() => setActivePanel(panel)}
-                    >
-                      {panel}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {currentResult ? (
-                <div className="student-result-body">
-                  <div className="student-result-summary">
-                    <span>Evaluated by: <strong>{currentResult.evaluator_name}</strong></span>
-                    <span>Overall Result: <strong>{currentResult.overall_result}</strong></span>
-                  </div>
-                  <div className="student-result-table-wrap">
-                    <table className="student-result-table">
-                      <thead>
-                        <tr><th>No</th><th>Criteria/Dimension</th><th>Evaluation</th></tr>
-                      </thead>
-                      <tbody>
-                        {(currentResult.criteria || []).flatMap((criterion, index, criteria) => [
-                          ...(index === 0 || criteria[index - 1].category !== criterion.category
-                            ? [
-                                <tr className="evaluation-category-row" key={`category-${criterion.category}`}>
-                                  <td colSpan="3">{criterion.category}</td>
-                                </tr>,
-                              ]
-                            : []),
-                          <tr key={criterion.code}>
-                            <td>{index + 1}</td>
-                            <td>{criterion.label}</td>
-                            <td><span className="student-evaluation-value">{criterion.rating}</span></td>
-                          </tr>,
-                        ])}
-                        <tr className="evaluation-category-row">
-                          <td colSpan="3">Overall</td>
-                        </tr>
-                        <tr className="evaluation-overall-row">
-                          <td />
-                          <td><strong>Overall Result</strong></td>
-                          <td><span className="student-evaluation-value">{currentResult.overall_result}</span></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="student-result-feedback">
-                    <div className="student-result-feedback-title">Comment/Suggestion</div>
-                    <p>{currentResult.feedback || 'No comment provided.'}</p>
-                  </div>
-                </div>
-              ) : (
-                <p>No result has been published for {activePanel}.</p>
-              )}
-            </Card>
-          )}
-        </div>
+        {ACADEMIC_PROJECT_PHASES.map((phase) => (
+          <AcademicProjectSubmissionForm
+            key={phase}
+            phase={phase}
+            isActive={activePhase === phase}
+            activeSession={activeSession}
+            activePanel={activePanel}
+            setActivePanel={setActivePanel}
+            submissionPolicy={getPolicy(activeSession)}
+            refreshPolicies={refresh}
+          />
+        ))}
       </section>
+    </div>
+  );
+}
 
-      {message && (
-        <div className="ranking-choice-modal-backdrop system-message-backdrop" role="presentation" onMouseDown={() => setMessage('')}>
+function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activePanel, setActivePanel, submissionPolicy, refreshPolicies }) {
+  const [data, setData] = useState(null);
+  const [links, setLinks] = useState({ monitoring: '', viva: '', final_report: '' });
+  const [linkErrors, setLinkErrors] = useState({});
+  const submissionLinkRef = useRef(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [savingType, setSavingType] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState(null);
+
+  const current = ACADEMIC_PROJECT_SESSIONS[activeSession];
+  const project = data?.project;
+  const submission = data?.submissions?.[activeSession];
+  const inputId = `academic-submission-${phase}-${activeSession}`;
+  const error = loadError || (notice?.session === activeSession && notice.error);
+  const message = notice?.session === activeSession && notice.message;
+  const currentResult = activeSession === 'final_report'
+    ? null
+    : data?.results?.[activeSession]?.[activePanel === 'Panel 1' ? 'panel_1' : 'panel_2'];
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSubmissions() {
+      try {
+        const loaded = await academicProjectApi.getStudentSubmissions(phase);
+        if (cancelled) return;
+        setData(loaded);
+        setLinks(Object.fromEntries(Object.keys(ACADEMIC_PROJECT_SESSIONS).map((session) => (
+          [session, loaded?.submissions?.[session]?.link_url || '']
+        ))));
+      } catch (error) {
+        if (!cancelled) setLoadError(error.message || 'Failed to load Academic Project submissions.');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }
+    loadSubmissions();
+    return () => { cancelled = true; };
+  }, [phase]);
+
+  async function saveSubmission() {
+    if (!submissionPolicy.can_submit) {
+      setNotice({ session: activeSession, error: submissionPolicy.reason });
+      return;
+    }
+    const linkUrl = links[activeSession].trim();
+    const linkError = !linkUrl ? 'Please paste a submission link.'
+      : !submissionLinkRef.current?.validity.valid || !/^https?:\/\//i.test(linkUrl) ? 'Please enter a valid link, starting with https:// or http://.'
+        : linkUrl.length > 2048 ? 'Use no more than 2048 characters.' : '';
+    setLinkErrors((currentErrors) => ({ ...currentErrors, [activeSession]: linkError }));
+    setNotice(null);
+    if (linkError) {
+      submissionLinkRef.current?.focus();
+      return;
+    }
+    try {
+      setSavingType(activeSession);
+      const saved = await academicProjectApi.saveStudentSubmission(activeSession, linkUrl, phase);
+      setData(saved);
+      setLinks((previous) => ({ ...previous, [activeSession]: saved.submissions[activeSession].link_url }));
+      setNotice({ session: activeSession, message: submission ? 'Link updated successfully.' : 'Link saved successfully.' });
+    } catch (saveError) {
+      const inputErrors = getApiFieldErrors(saveError, { link_url: activeSession });
+      if (inputErrors[activeSession]) {
+        setLinkErrors((currentErrors) => ({ ...currentErrors, ...inputErrors }));
+        if (submissionLinkRef.current?.id === inputId) submissionLinkRef.current.focus();
+      } else setNotice({ session: activeSession, error: saveError.message || 'Failed to save submission.' });
+      await refreshPolicies();
+    } finally {
+      setSavingType('');
+    }
+  }
+
+  if (!isActive) return null;
+
+  return (
+    <>
+      <div className="academic-main-stack">
+        <Card className="academic-form-card">
+          <div className="card-title-row">
+            <div className="academic-form-heading">
+              <h2>{current.label}</h2>
+              <span role="status" aria-live="polite" aria-label="Submission status">
+                <Badge tone={submissionPolicy.status === 'Open' ? 'green' : submissionPolicy.status === 'Closed' ? 'red' : 'amber'}>{submissionPolicy.status}</Badge>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="primary-btn small"
+              onClick={saveSubmission}
+              disabled={isLoading || Boolean(savingType) || !project || !submissionPolicy.can_submit}
+            >
+              {savingType === activeSession
+                ? 'Saving...'
+                : submission
+                  ? 'Update'
+                  : 'Save'}
+            </button>
+          </div>
+
+          <ActivityDeadlineNotice policy={submissionPolicy} showStatus={false} />
+          <div className="drive-input-row">
+            <label htmlFor={inputId}>{current.inputLabel}</label>
+            <div className={`drive-input-box${linkErrors[activeSession] ? ' field-invalid' : ''}`}>
+              <span className="drive-google-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <path d="M21.6 12.23c0-.71-.06-1.4-.18-2.07H12v3.92h5.38a4.6 4.6 0 0 1-2 3.02v2.55h3.24c1.9-1.75 2.98-4.33 2.98-7.42Z" />
+                  <path d="M12 22c2.7 0 4.98-.9 6.64-2.35l-3.24-2.55c-.9.6-2.05.96-3.4.96-2.61 0-4.82-1.76-5.61-4.13H3.04v2.63A10 10 0 0 0 12 22Z" />
+                  <path d="M6.39 13.93A6.02 6.02 0 0 1 6.08 12c0-.67.12-1.32.31-1.93V7.44H3.04A10 10 0 0 0 2 12c0 1.61.39 3.14 1.04 4.56l3.35-2.63Z" />
+                  <path d="M12 5.94c1.47 0 2.79.5 3.83 1.5l2.87-2.87A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.96 5.44l3.35 2.63C7.18 7.7 9.39 5.94 12 5.94Z" />
+                </svg>
+              </span>
+              <input
+                ref={submissionLinkRef}
+                id={inputId}
+                type="url"
+                value={links[activeSession]}
+                placeholder={isLoading ? 'Loading submission...' : current.placeholder}
+                disabled={isLoading || !project || !submissionPolicy.can_submit}
+                readOnly={savingType === activeSession}
+                aria-invalid={linkErrors[activeSession] ? 'true' : undefined}
+                aria-describedby={linkErrors[activeSession] ? `${inputId}-error` : undefined}
+                onInvalid={(event) => event.preventDefault()}
+                onChange={(event) => {
+                  setLinks((previous) => ({ ...previous, [activeSession]: event.target.value }));
+                  if (/^https?:\/\//i.test(event.target.value.trim()) && event.target.validity.valid && event.target.value.trim().length <= 2048) {
+                    setLinkErrors((currentErrors) => ({ ...currentErrors, [activeSession]: '' }));
+                  }
+                  setNotice(null);
+                }}
+              />
+              <a
+                className={`drive-open-btn${links[activeSession].trim() ? '' : ' disabled'}`}
+                href={links[activeSession].trim() || undefined}
+                target="_blank"
+                rel="noreferrer"
+                aria-disabled={!links[activeSession].trim()}
+                onClick={(event) => {
+                  if (!links[activeSession].trim()) event.preventDefault();
+                }}
+              >
+                Open
+              </a>
+            </div>
+            {linkErrors[activeSession] && <small id={`${inputId}-error`} className="field-error">{linkErrors[activeSession]}</small>}
+            {submission?.updated_at && (
+              <small className="academic-submission-meta">
+                Last updated {formatMalaysiaTime(submission.updated_at)}
+              </small>
+            )}
+            {error && <div className="form-alert error">{error}</div>}
+          </div>
+        </Card>
+
+        {activeSession !== 'final_report' && (
+          <Card className="academic-result-card">
+            <div className="card-title-row">
+              <h2>{current.resultTitle}</h2>
+              <div className="panel-tabs">
+                {['Panel 1', 'Panel 2'].map((panel) => (
+                  <button
+                    key={panel}
+                    className={activePanel === panel ? 'active' : ''}
+                    type="button"
+                    onClick={() => setActivePanel(panel)}
+                  >
+                    {panel}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {currentResult ? (
+              <div className="student-result-body">
+                <div className="student-result-summary">
+                  <span>Evaluated by: <strong>{currentResult.evaluator_name}</strong></span>
+                  <span>Overall Result: <strong>{currentResult.overall_result}</strong></span>
+                </div>
+                <div className="student-result-table-wrap">
+                  <table className="student-result-table">
+                    <thead>
+                      <tr><th>No</th><th>Criteria/Dimension</th><th>Evaluation</th></tr>
+                    </thead>
+                    <tbody>
+                      {(currentResult.criteria || []).flatMap((criterion, index, criteria) => [
+                        ...(index === 0 || criteria[index - 1].category !== criterion.category
+                          ? [
+                              <tr className="evaluation-category-row" key={`category-${criterion.category}`}>
+                                <td colSpan="3">{criterion.category}</td>
+                              </tr>,
+                            ]
+                          : []),
+                        <tr key={criterion.code}>
+                          <td>{index + 1}</td>
+                          <td>{criterion.label}</td>
+                          <td><span className="student-evaluation-value">{criterion.rating}</span></td>
+                        </tr>,
+                      ])}
+                      <tr className="evaluation-category-row">
+                        <td colSpan="3">Overall</td>
+                      </tr>
+                      <tr className="evaluation-overall-row">
+                        <td />
+                        <td><strong>Overall Result</strong></td>
+                        <td><span className="student-evaluation-value">{currentResult.overall_result}</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div className="student-result-feedback">
+                  <div className="student-result-feedback-title">Comment/Suggestion</div>
+                  <p>{currentResult.feedback || 'No comment provided.'}</p>
+                </div>
+              </div>
+            ) : (
+              <p>No result has been published for {activePanel}.</p>
+            )}
+          </Card>
+        )}
+      </div>
+      {message && createPortal(
+        <div className="ranking-choice-modal-backdrop system-message-backdrop" role="presentation" onMouseDown={() => setNotice(null)}>
           <div
             className="ranking-choice-modal ranking-feedback-modal academic-submission-success-modal system-message-popup"
             role="dialog"
@@ -3716,12 +3726,12 @@ export function AcademicProjectOnePage({ currentUser }) {
           >
             <p id="academic-submission-success-title" className="system-message-text">{message}</p>
             <div className="ranking-feedback-actions applicant-decision-footer">
-              <button type="button" className="applicant-decision-confirm" onClick={() => setMessage('')}>OK</button>
+              <button type="button" className="applicant-decision-confirm" onClick={() => setNotice(null)}>OK</button>
             </div>
           </div>
-        </div>
+        </div>, document.body
       )}
-    </div>
+    </>
   );
 }
 

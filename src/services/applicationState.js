@@ -29,6 +29,10 @@ export function useApplicationState() {
   return { state, error, loading };
 }
 
+export function getOwnProposals(state) {
+  return state?.own_proposals || (state?.rounds || []).flatMap(round => round.proposals || []);
+}
+
 export function applicationResult(rankings = [], proposals = []) {
   const statuses = [...rankings.map(row => row.review_status), ...proposals.map(row => row.status)];
   if (statuses.includes('Approved')) return 'Approved';

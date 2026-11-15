@@ -1,10 +1,26 @@
 """Only coordinator-approved email requests can grant project access."""
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from app.models.application import StudentOwnProposal
 from app.models.collaborator_request import CollaboratorRequest
 from app.models.collaborator_tracking import ProjectCollaboratorAssignment
+from app.models.fyp_title import FypTitle
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.user import User, UserRole
+
+
+def collaborator_project_content(db: Session, allocation: StudentProjectAllocation) -> dict:
+    title = (db.get(FypTitle, allocation.fyp_title_id) if allocation.source_type == 'ranked_title'
+             else db.get(StudentOwnProposal, allocation.own_proposal_id))
+    return {
+        'source_type': allocation.source_type,
+        'description': getattr(title, 'description', None),
+        'expected_outcome': getattr(title, 'expected_outcome', None),
+        'tools': getattr(title, 'tools', None),
+        'required_skills': getattr(title, 'required_skills', None),
+        'preferred_skills': getattr(title, 'preferred_skills', None),
+        'prerequisite_courses': getattr(title, 'prerequisite_courses', None),
+    }
 
 
 def approved_requests(db: Session, email: str):

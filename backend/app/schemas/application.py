@@ -53,6 +53,10 @@ class OwnProposalReviewRequest(BaseModel):
     review_token: str | None = None
 
 
+class OwnProposalQuota(BaseModel):
+    proposal_quota: int = Field(strict=True, ge=0, le=2_147_483_647)
+
+
 class OwnProposalStudentDocument(BaseModel):
     id: int
     name: str

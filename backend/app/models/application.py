@@ -7,6 +7,7 @@ from app.db import Base
 
 INACTIVE_OWN_PROPOSAL_STATUSES = ("Rejected", "Withdrawn")
 PENDING_OWN_PROPOSAL_STATUSES = ("Submitted", "Pending", "Under Review", "Revision Requested")
+DEFAULT_PROPOSAL_QUOTA = 2
 
 
 class StudentFypRanking(Base):
@@ -62,3 +63,10 @@ class StudentOwnProposal(Base):
     __table_args__ = (
         UniqueConstraint("student_id", "application_round", "lecturer_user_id", name="uq_student_round_own_proposal_lecturer"),
     )
+
+
+class OwnProposalApprovalSetting(Base):
+    __tablename__ = "own_proposal_approval_settings"
+
+    lecturer_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    proposal_quota = Column(Integer, nullable=False)

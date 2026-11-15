@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from app.services.deadline_policy import activity_state, aware, enforce_activity
 
 router = APIRouter(prefix="/academic-project", tags=["Academic Project Submissions"])
 SUBMISSION_TYPES = ("monitoring", "viva", "final_report")
+ProjectPhase = Annotated[int, Query(ge=1, le=2)]
 RATING_OPTIONS = ("Satisfactory", "Unsatisfactory", "Not Applicable")
 OVERALL_RESULTS = RATING_OPTIONS
 MONITORING_RUBRIC = [
@@ -81,6 +83,7 @@ def submission_dict(submission: AcademicProjectSubmission | None):
         return None
     return {
         "id": submission.id,
+        "project_phase": submission.project_phase,
         "submission_type": submission.submission_type,
         "link_url": submission.link_url,
         "created_at": aware(submission.created_at),
@@ -126,13 +129,13 @@ def evaluation_dict(db: Session, evaluation: AcademicProjectEvaluation | None):
     }
 
 
-def student_submission_state(db: Session, project: StudentProjectAllocation):
-    rows = (
+def student_submission_state(db: Session, project: StudentProjectAllocation, project_phase: int = 1):
+    submissions = (
         db.query(AcademicProjectSubmission)
-        .filter(AcademicProjectSubmission.project_allocation_id == project.id)
+        .filter_by(project_allocation_id=project.id, project_phase=project_phase)
         .all()
     )
-    by_type = {row.submission_type: submission_dict(row) for row in rows}
+    by_type = {submission.submission_type: submission for submission in submissions}
     supervisor = db.query(User).filter(User.id == project.supervisor_user_id).first()
     panel_assignment = (
         db.query(PanelAssignment)
@@ -145,7 +148,7 @@ def student_submission_state(db: Session, project: StudentProjectAllocation):
     results = {"monitoring": {"panel_1": None, "panel_2": None}, "viva": {"panel_1": None, "panel_2": None}}
     if panel_assignment:
         for submission_type in ("monitoring", "viva"):
-            submission = next((item for item in rows if item.submission_type == submission_type), None)
+            submission = by_type.get(submission_type)
             if not submission:
                 continue
             for panel_slot, lecturer_id in (
@@ -176,7 +179,7 @@ def student_submission_state(db: Session, project: StudentProjectAllocation):
             ),
         },
         "submissions": {
-            submission_type: by_type.get(submission_type)
+            submission_type: submission_dict(by_type.get(submission_type))
             for submission_type in SUBMISSION_TYPES
         },
         "results": results,
@@ -186,18 +189,20 @@ def student_submission_state(db: Session, project: StudentProjectAllocation):
 
 @router.get("/student/submissions")
 def get_student_submissions(
+    project_phase: ProjectPhase = 1,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     require_role(current_user, "student")
     project = get_student_allocation(db, current_user.id)
-    return student_submission_state(db, project)
+    return student_submission_state(db, project, project_phase)
 
 
 @router.put("/student/submissions/{submission_type}")
 def upsert_student_submission(
     submission_type: str,
     payload: AcademicSubmissionUpsert,
+    project_phase: ProjectPhase = 1,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -209,15 +214,13 @@ def upsert_student_submission(
     project = get_student_allocation(db, current_user.id)
     submission = (
         db.query(AcademicProjectSubmission)
-        .filter(
-            AcademicProjectSubmission.project_allocation_id == project.id,
-            AcademicProjectSubmission.submission_type == submission_type,
-        )
+        .filter_by(project_allocation_id=project.id, project_phase=project_phase, submission_type=submission_type)
         .first()
     )
     if submission is None:
         submission = AcademicProjectSubmission(
             project_allocation_id=project.id,
+            project_phase=project_phase,
             submission_type=submission_type,
             link_url=payload.link_url,
             submitted_by_user_id=current_user.id,
@@ -229,7 +232,7 @@ def upsert_student_submission(
 
     db.commit()
     db.refresh(submission)
-    return student_submission_state(db, project)
+    return student_submission_state(db, project, project_phase)
 
 
 def authorized_panel_submission(
@@ -361,13 +364,9 @@ def get_lecturer_submissions(
         .filter(StudentProjectAllocation.is_active.is_(True))
         .filter(
             or_(
+                StudentProjectAllocation.supervisor_user_id == current_user.id,
                 and_(
-                    AcademicProjectSubmission.submission_type == "final_report",
-                    StudentProjectAllocation.supervisor_user_id == current_user.id,
-                ),
-                and_(
-                    AcademicProjectSubmission.submission_type.in_(("monitoring", "viva")),
-                    StudentProjectAllocation.supervisor_user_id != current_user.id,
+                    AcademicProjectSubmission.submission_type.in_(tuple(RUBRICS)),
                     PanelAssignment.status == "published",
                     or_(
                         PanelAssignment.panel_one_user_id == current_user.id,
@@ -382,15 +381,17 @@ def get_lecturer_submissions(
 
     submissions = []
     for submission, project, assignment, student, profile in rows:
-        if submission.submission_type == "final_report":
+        is_supervisor = project.supervisor_user_id == current_user.id
+        if is_supervisor:
             relationship = "Supervisor"
-        elif assignment and assignment.panel_one_user_id == current_user.id:
+        elif assignment.panel_one_user_id == current_user.id:
             relationship = "Panel 1"
         else:
             relationship = "Panel 2"
 
+        can_evaluate = not is_supervisor and submission.submission_type in RUBRICS
         evaluation = None
-        if submission.submission_type in RUBRICS:
+        if can_evaluate:
             evaluation = db.query(AcademicProjectEvaluation).filter(
                 AcademicProjectEvaluation.submission_id == submission.id,
                 AcademicProjectEvaluation.evaluator_user_id == current_user.id,
@@ -410,8 +411,8 @@ def get_lecturer_submissions(
                 "project_title": project.project_title,
                 "project_area": project.project_area,
                 "relationship": relationship,
-                "can_evaluate": submission.submission_type in RUBRICS,
-                "rubric": rubric_for_evaluation(submission.submission_type, evaluation),
+                "can_evaluate": can_evaluate,
+                "rubric": rubric_for_evaluation(submission.submission_type, evaluation) if can_evaluate else [],
                 "rating_options": RATING_OPTIONS,
                 "overall_result_options": OVERALL_RESULTS,
                 "evaluation": evaluation_dict(db, evaluation),

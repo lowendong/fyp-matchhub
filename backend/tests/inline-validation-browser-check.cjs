@@ -19,7 +19,9 @@ const writes = [], runtimeErrors = [], nativeDialogs = [], screenshots = [], che
 let rejectNextRegistration = false;
 let rejectNextTitle = false;
 let titles = [];
-const studentSubmissions = { project: { id: 1, title: 'Validation project', supervisor_name: 'Lecturer Test' }, submissions: {}, results: {} };
+const studentSubmissions = [1, 2].map(() => ({
+  project: { id: 1, title: 'Validation project', supervisor_name: 'Lecturer Test' }, submissions: {}, results: {},
+}));
 
 (async () => {
   fs.mkdirSync(output, { recursive: true });
@@ -48,7 +50,7 @@ const studentSubmissions = { project: { id: 1, title: 'Validation project', supe
       page.on('pageerror', error => runtimeErrors.push(error.message));
       page.on('dialog', async dialog => { nativeDialogs.push(dialog.message()); await dialog.dismiss(); });
       await page.route('**/api/**', async route => {
-        const request = route.request(), endpoint = new URL(request.url()).pathname, method = request.method();
+        const request = route.request(), url = new URL(request.url()), endpoint = url.pathname, method = request.method();
         if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) writes.push({ group, endpoint, method, payload: request.postDataJSON() });
         let body = [], status = 200;
         if (endpoint.endsWith('/auth/login')) { status = 401; body = { detail: 'Invalid email or password.' }; }
@@ -65,11 +67,13 @@ const studentSubmissions = { project: { id: 1, title: 'Validation project', supe
         else if (endpoint.endsWith('/student/me/profile')) body = { programme: 'Software Engineering', submission_missing_fields: [] };
         else if (endpoint.endsWith('/applications/student/application-state')) body = { application_round: 1, has_title: false, can_apply: true, rounds: [] };
         else if (endpoint.endsWith('/applications/student/own-proposals/lecturers')) body = [{ id: 101, name: 'Lecturer Test', field: 'Software Engineering', department: 'Software Engineering', proposal_quota: 2, submissions: [] }];
-        else if (endpoint.endsWith('/academic-project/student/submissions')) body = studentSubmissions;
-        else if (endpoint.includes('/academic-project/student/submissions/') && method === 'PUT') {
-          const kind = endpoint.split('/').at(-1);
-          studentSubmissions.submissions[kind] = { id: 1, submission_type: kind, link_url: request.postDataJSON().link_url, updated_at: at(0) };
-          body = studentSubmissions;
+        else if (endpoint.includes('/academic-project/student/submissions')) {
+          const phase = Number(url.searchParams.get('project_phase') || 1);
+          body = studentSubmissions[phase - 1];
+          if (method === 'PUT') {
+            const kind = endpoint.split('/').at(-1);
+            body.submissions[kind] = { id: phase, submission_type: kind, link_url: request.postDataJSON().link_url, updated_at: at(0) };
+          }
         }
         else if (endpoint.endsWith('/collaborator-requests/student')) body = { project: { id: 1, title: 'Validation project' }, request: null };
         else if (endpoint.endsWith('/announcements/coordinator') && method === 'POST') body = { id: 1, ...request.postDataJSON(), created_at: at(0) };
@@ -328,6 +332,35 @@ const studentSubmissions = { project: { id: 1, title: 'Validation project', supe
     await student.getByRole('dialog', { name: 'Link saved successfully.', exact: true }).waitFor();
     assert.equal(writeCount('student'), 1);
     checks.push('student ranking/proposal required hints, invalid submission links block requests, correction keeps success feedback');
+
+    await student.getByRole('button', { name: 'OK', exact: true }).click();
+    const projectOne = student.getByRole('button', { name: 'Academic Project 1', exact: true });
+    const projectTwo = student.getByRole('button', { name: 'Academic Project 2', exact: true });
+    assert.equal(await projectOne.getAttribute('aria-expanded'), 'true');
+    assert.equal(await projectTwo.getAttribute('aria-expanded'), 'false');
+    await projectTwo.click();
+    assert.equal(await projectOne.getAttribute('aria-expanded'), 'false');
+    assert.equal(await projectTwo.getAttribute('aria-expanded'), 'true');
+    await student.getByRole('button', { name: 'Viva Session', exact: true }).click();
+    await student.getByLabel('Viva Slide Link').waitFor();
+    await student.getByRole('button', { name: 'Final Report Submission', exact: true }).click();
+    await student.getByLabel('Final Report Link').waitFor();
+    await student.getByRole('button', { name: 'Monitoring Session', exact: true }).click();
+    assert.equal(await link.inputValue(), '');
+    await link.fill('https://example.com/project-two');
+    await student.getByRole('button', { name: 'Save', exact: true }).click();
+    await student.getByRole('dialog', { name: 'Link saved successfully.', exact: true }).waitFor();
+    await student.getByRole('button', { name: 'OK', exact: true }).click();
+    assert.equal(studentSubmissions[1].submissions.monitoring.link_url, 'https://example.com/project-two');
+    await projectOne.click();
+    assert.equal(await link.inputValue(), 'https://example.com/submission');
+    await projectTwo.click();
+    assert.equal(await link.inputValue(), 'https://example.com/project-two');
+    await screenshot(student, 'academic-project-two.png');
+    await student.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await student.evaluate(() => document.documentElement.scrollWidth), 390);
+    await screenshot(student, 'academic-project-two-mobile.png');
+    checks.push('both Academic Project groups expose three sessions and keep their submission links separate');
 
     assert.deepEqual(nativeDialogs, [], 'No browser-native dialogs should appear.');
     assert.deepEqual(runtimeErrors, [], 'Checked forms should not emit runtime errors.');

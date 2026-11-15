@@ -54,7 +54,10 @@ class PanelWorkflowTest(unittest.TestCase):
                 ))
             projects = []
             for index, student in enumerate(students):
-                db.add(StudentProfile(user_id=student.id, matric_number=f"FLOW{index}"))
+                db.add(StudentProfile(
+                    user_id=student.id, matric_number=f"FLOW{index}",
+                    programme="Multimedia" if index == 0 else None,
+                ))
                 title = FypTitle(
                     lecturer_user_id=lecturers[0].id,
                     title=f"Workflow project {index}",
@@ -148,6 +151,13 @@ class PanelWorkflowTest(unittest.TestCase):
             {self.lecturer_ids[first], self.lecturer_ids[second]},
         )
 
+    def test_assignment_rows_use_student_programme_independently_of_project_area(self):
+        with self.Session() as db:
+            state = get_panel_allocation_state(db)
+            self.assertEqual(self.state_row(state, 0)["student_programme"], "Multimedia")
+            self.assertEqual(self.state_row(state, 0)["project_area"], "Software Engineering")
+            self.assertIsNone(self.state_row(state, 1)["student_programme"])
+
     def test_generate_missing_preserves_published_revision_and_reserves_both_loads(self):
         with self.Session() as db:
             self.deactivate(db, 2)
@@ -209,6 +219,43 @@ class PanelWorkflowTest(unittest.TestCase):
                              self.lecturer_ids[3])
             self.assert_pair(self.state_row(state, 1), 4, 5)
             self.assertEqual(self.state_row(state, 1)["status"], "ready")
+
+    def test_rebalance_ready_replaces_saved_pairs_and_preserves_live_panels(self):
+        with self.Session() as db:
+            published = self.assignment(db, 0, 1, 2, status="published")
+            ready = self.assignment(db, 1, 4, 5)
+            pending = self.assignment(db, 2, 3, 4, status="needs_review")
+            published_id, ready_id, pending_id = published.id, ready.id, pending.id
+            self.set_capacity(db, 1, capacity=1)
+            db.commit()
+            validate_panel_assignments(db, self.coordinator_id,
+                                       updates=[self.edit(0, 3, 2, published_id)])
+            pending = db.get(PanelAssignment, pending_id)
+            pending.status = "needs_review"
+            pending.validated_at = None
+            published_at = db.get(PanelAssignment, published_id).published_at
+            self.conflict(db, 0, 3, 4)
+            self.conflict(db, 1, 2, 3, 5)
+            db.commit()
+
+            state = generate_panel_assignments(db, self.coordinator_id,
+                                               random_seed=52, mode="rebalance_ready")
+
+            self.assertEqual(state["generated_count"], 2)
+            self.assert_pair(self.state_row(state, 0), 2, 5)
+            self.assertTrue(self.state_row(state, 0)["has_pending_revision"])
+            self.assert_pair(self.state_row(state, 1), 1, 4)
+            self.assert_pair(self.state_row(state, 2), 3, 4)
+            self.assertEqual(self.state_row(state, 2)["status"], "needs_review")
+            live = get_panel_allocation_state(db, include_revisions=False)
+            self.assert_pair(self.state_row(live, 0), 1, 2)
+            self.assertEqual(self.state_row(live, 0)["status"], "published")
+            self.assertEqual(db.get(PanelAssignment, published_id).published_at, published_at)
+
+            state = publish_panel_assignments(db, self.coordinator_id,
+                                              assignment_ids=[published_id, ready_id])
+            self.assertEqual(state["published_count"], 2)
+            self.assert_pair(self.state_row(state, 0), 2, 5)
 
     def test_manual_creation_and_scoped_publication_allow_other_unassigned_students(self):
         with self.Session() as db:

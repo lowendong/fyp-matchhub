@@ -73,7 +73,16 @@ function DashboardContent({ setCurrentPage, currentUser }) {
   const queue = [
     ...rankedReviewTitles.map((row) => ({ key: `ranking-${row.id}`, title: row.title, student: `${row.pending_applicant_count} ranked application${Number(row.pending_applicant_count) === 1 ? '' : 's'} awaiting a decision`, type: 'Pathway 1', date: row.updated_at, icon: 'projects', page: 'lecturerProjects' })),
     ...proposals.map((row) => ({ key: `proposal-${row.id}`, title: row.title, student: row.student_name, type: 'Pathway 2', date: row.submitted_at, icon: 'proposal', page: 'lecturerApplicants' })),
-    ...evaluations.map((row) => ({ key: `evaluation-${row.id}`, title: row.project_title, student: row.student_name, type: row.submission_type === 'viva' ? 'Viva evaluation' : 'Monitoring evaluation', date: row.updated_at, icon: 'evaluation', page: 'lecturerEvaluation', params: { submissionId: row.id } })),
+    ...evaluations.map((row) => ({
+      key: `evaluation-${row.id}`,
+      title: row.project_title,
+      student: `${row.student_name || 'Student'} · Academic Project ${row.project_phase ?? 1}`,
+      type: row.submission_type === 'viva' ? 'Viva evaluation' : 'Monitoring evaluation',
+      date: row.updated_at,
+      icon: 'evaluation',
+      page: 'lecturerEvaluation',
+      params: { submissionId: row.id },
+    })),
   ].sort((a, b) => dateValue(a.date) - dateValue(b.date));
 
   const metrics = [

@@ -26,7 +26,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
   id: 101 + index, name: `Lecturer ${index + 1}`, initials: `L${index + 1}`,
   profile_picture_url: index === 0 && lecturerHasPhoto ? `/auth/users/101/profile-picture?v=${lecturerPhotoVersion}` : null,
   field: 'Software Engineering', department: 'Department of Software Engineering',
-  email: `lecturer${index + 1}@test.local`, proposal_quota: 2,
+  email: `lecturer${index + 1}@test.local`, proposal_quota: index === 0 ? 0 : 2,
   accepted_scope: 'Academic software systems.', expected_level: 'An evaluated prototype.',
   submissions: [
     ...proposals.filter(item => item.lecturer_user_id === 101 + index && item.status !== 'Withdrawn'),
@@ -118,7 +118,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
       assert(await submitButton.isEnabled(), `Submit disabled at ${page.url()}: ${JSON.stringify({ alerts: await page.locator('.form-alert').allTextContents(), fields: await page.locator('.proposal-form-card input, .proposal-form-card textarea').evaluateAll(elements => elements.map(element => ({ name: element.getAttribute('placeholder'), value: element.value }))), badge: await page.locator('.proposal-form-card .badge').allTextContents() })}`);
       await submitButton.click();
       await page.waitForURL(`${base}${proposalPath}/${lecturerId}`);
-      await page.getByRole('button', { name: 'Withdraw application', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Withdraw', exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Submitted', exact: true }).count(), 0);
       assert.equal(await page.locator('.lecturer-proposal-submit-buttons button').count(), 1,
         'A submitted proposal should only show the withdrawal action.');
@@ -214,8 +214,14 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     await open(`${proposalPath}/101`);
-    const withdraw = page.getByRole('button', { name: 'Withdraw application', exact: true });
+    const withdraw = page.getByRole('button', { name: 'Withdraw', exact: true });
     await withdraw.waitFor();
+    const approvalUsage = page.locator('.lecturer-approval-usage');
+    await approvalUsage.getByText('0/0', { exact: true }).waitFor();
+    assert.equal(await page.locator('.lecturer-submission-list-card .simple-section-heading .badge').count(), 0);
+    const pendingTag = page.locator('.proposal-own-submission-row .badge');
+    assert.equal(await pendingTag.innerText(), 'Pending');
+    assert.equal(await pendingTag.evaluate(element => getComputedStyle(element).borderRadius), '6px');
     assert(await withdraw.isEnabled());
     await page.screenshot({ path: `${output}/withdraw-application.png`, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -251,6 +257,8 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     proposals[0].status = 'Approved';
     await open(`${proposalPath}/101`);
     assert.equal(await withdraw.count(), 0, 'An approved application cannot be withdrawn');
+    assert.equal(await approvalUsage.innerText(), '1/0');
+    assert.equal(await approvalUsage.locator('strong').innerText(), '0');
 
     proposals = initialProposals();
     writes.length = 0;
@@ -326,7 +334,7 @@ const lecturerData = () => Array.from({ length: 7 }, (_, index) => ({
     const mobileTable = await page.locator('.proposal-submission-table-wrap').evaluate(element => ({ scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, tableWidth: element.querySelector('table').getBoundingClientRect().width, pageWidth: document.documentElement.scrollWidth, overflow: getComputedStyle(element).overflowX }));
     assert(mobileTable.scrollWidth > mobileTable.clientWidth, `Mobile submission history should scroll horizontally: ${JSON.stringify(mobileTable)}`);
     const mobileArrow = await page.getByRole('button', { name: '←', exact: true }).boundingBox();
-    const mobileHeadingLines = await page.getByRole('heading', { name: 'Lecturer Proposal Details', exact: true }).evaluate(element => {
+    const mobileHeadingLines = await page.getByRole('heading', { name: 'Application', exact: true }).evaluate(element => {
       const range = document.createRange();
       range.selectNodeContents(element);
       return Array.from(range.getClientRects(), rectangle => ({ x: rectangle.x, y: rectangle.y, width: rectangle.width, height: rectangle.height }));

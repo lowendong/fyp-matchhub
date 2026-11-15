@@ -11,7 +11,7 @@ def utc_now():
 
 
 class AcademicProjectSubmission(Base):
-    """One current link per project and Academic Project submission stage."""
+    """One current link per allocation, Academic Project phase, and session."""
 
     __tablename__ = "academic_project_submissions"
 
@@ -21,6 +21,7 @@ class AcademicProjectSubmission(Base):
         nullable=False,
         index=True,
     )
+    project_phase: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     submission_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     link_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     submitted_by_user_id: Mapped[int] = mapped_column(
@@ -37,9 +38,11 @@ class AcademicProjectSubmission(Base):
     __table_args__ = (
         UniqueConstraint(
             "project_allocation_id",
+            "project_phase",
             "submission_type",
-            name="uq_academic_submission_project_type",
+            name="uq_academic_submission_phase_type",
         ),
+        CheckConstraint("project_phase IN (1, 2)", name="ck_academic_submission_phase"),
         CheckConstraint(
             "submission_type IN ('monitoring', 'viva', 'final_report')",
             name="ck_academic_submission_type",

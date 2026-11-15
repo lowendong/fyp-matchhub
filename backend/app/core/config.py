@@ -3,6 +3,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 
 
+FREE_TIER_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
 class Settings(BaseSettings):
     app_name: str = "FYP Allocation Backend"
     environment: str = "development"
@@ -23,15 +26,19 @@ class Settings(BaseSettings):
     smtp_from_email: str = ""
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
-    # Separate opt-in: an API key alone cannot prove its Google project is free.
+    gemini_model: str = FREE_TIER_GEMINI_MODEL
+    # Applies to both AI features. A key alone cannot prove its project is free.
     chatbot_gemini_api_key: str = ""
     chatbot_free_tier_confirmed: bool = False
-    chatbot_model: str = "gemini-3.5-flash-lite"
+    chatbot_model: str = FREE_TIER_GEMINI_MODEL
     chatbot_timeout_seconds: int = Field(default=40, ge=5, le=60)
     tesseract_cmd: str = "C:/Program Files/Tesseract-OCR/tesseract.exe"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+
+def gemini_project_key(settings: Settings) -> str:
+    return settings.chatbot_gemini_api_key.strip() or settings.gemini_api_key.strip()
 
 
 @lru_cache

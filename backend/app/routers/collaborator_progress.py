@@ -4,14 +4,13 @@ from app.models.collaborator_request import CollaboratorRequest
 
 from app.db import get_db
 from app.models.academic_submission import AcademicProjectSubmission
-from app.models.application import StudentOwnProposal
 from app.models.collaborator_tracking import ProjectCollaboratorAssignment
-from app.models.fyp_title import FypTitle
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User
 from app.routers.auth import get_current_user
+from app.services.collaborator_tracking import collaborator_project_content
 from app.services.panel_allocation_engine import role_value, user_display_name
 
 
@@ -59,7 +58,8 @@ def project_progress_dict(db: Session, allocation, student, student_profile):
     ).first()
     submissions = db.query(AcademicProjectSubmission).filter(
         AcademicProjectSubmission.project_allocation_id == allocation.id
-    ).all()
+    ).order_by(AcademicProjectSubmission.updated_at, AcademicProjectSubmission.id).all()
+    # The three project-wide milestones show the latest submission for each session type.
     submission_map = {submission.submission_type: submission for submission in submissions}
 
     milestones = []
@@ -137,14 +137,5 @@ def get_collaborator_project_details(
         raise HTTPException(status_code=404, detail="Project not found or collaboration is no longer approved.")
     _, allocation, student, profile = row
     project = project_progress_dict(db, allocation, student, profile)
-    title = db.get(FypTitle, allocation.fyp_title_id) if allocation.source_type == "ranked_title" else db.get(StudentOwnProposal, allocation.own_proposal_id)
-    project.update({
-        "source_type": allocation.source_type,
-        "description": title.description if title else None,
-        "expected_outcome": title.expected_outcome if title else None,
-        "tools": title.tools if title else None,
-        "required_skills": getattr(title, "required_skills", None),
-        "preferred_skills": getattr(title, "preferred_skills", None),
-        "prerequisite_courses": getattr(title, "prerequisite_courses", None),
-    })
+    project.update(collaborator_project_content(db, allocation))
     return project

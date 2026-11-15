@@ -166,7 +166,7 @@ class PublishedPanelRevisionTest(unittest.TestCase):
             self.assert_live_panels(db, 1)
             self.assertEqual(self.visible_submission_types(db, 1), {"monitoring", "viva"})
             self.assertEqual(self.visible_submission_types(db, 3), set())
-            self.assertEqual(self.visible_submission_types(db, 0), {"final_report"})
+            self.assertEqual(self.visible_submission_types(db, 0), {"monitoring", "viva", "final_report"})
             lecturer_view = get_my_published_panels(db=db, current_user=db.get(User, self.lecturer_ids[3]))
             self.assertEqual(lecturer_view["assignments"], [])
 
@@ -176,7 +176,7 @@ class PublishedPanelRevisionTest(unittest.TestCase):
             self.assert_live_panels(db, 3)
             self.assertEqual(self.visible_submission_types(db, 1), set())
             self.assertEqual(self.visible_submission_types(db, 3), {"monitoring", "viva"})
-            self.assertEqual(self.visible_submission_types(db, 0), {"final_report"})
+            self.assertEqual(self.visible_submission_types(db, 0), {"monitoring", "viva", "final_report"})
             lecturer_view = get_my_published_panels(db=db, current_user=db.get(User, self.lecturer_ids[3]))
             self.assertEqual({row["project_allocation_id"] for row in lecturer_view["assignments"]},
                              {self.project_ids[0]})

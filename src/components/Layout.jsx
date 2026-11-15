@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { roles } from '../data/mockData.js';
+import { FloatingChatbot } from '../pages/ChatbotPage.jsx';
 import { messageApi } from '../services/api.js';
 import { Avatar } from './UI.jsx';
 
@@ -31,7 +32,6 @@ const navItems = {
     ['coordinatorAnnouncements', 'Announcements'],
     ['panelAssignment', 'Panels'],
     ['coordinatorCollaborators', 'Collaborators'],
-    ['users', 'Users'],
     ['messages', 'Messages'],
   ],
   collaborator: [
@@ -239,15 +239,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
         <div className="content-area portal-content-area">{children}</div>
       </main>
 
-      {activeRole === 'student' && currentPage !== 'chatbot' && <button
-        type="button"
-        className="floating-chat-button"
-        onClick={() => setCurrentPage('chatbot')}
-        aria-label="Open Q&A Chatbot Agent"
-        title="Q&A Chatbot Agent"
-      >
-        💬
-      </button>}
+      {currentUser?.role === 'student' && currentPage !== 'chatbot' && <FloatingChatbot key={currentUser.id} />}
     </div>
   );
 }

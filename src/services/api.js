@@ -310,6 +310,17 @@ export const applicationApi = {
     return request('/applications/lecturer/own-proposals');
   },
 
+  getOwnProposalQuota() {
+    return request('/applications/lecturer/own-proposals/quota');
+  },
+
+  updateOwnProposalQuota(proposalQuota) {
+    return request('/applications/lecturer/own-proposals/quota', {
+      method: 'PUT',
+      body: JSON.stringify({ proposal_quota: proposalQuota }),
+    });
+  },
+
   removeOwnProposalApproval(proposalId, allocationId) {
     return request(`/applications/lecturer/own-proposals/${proposalId}/allocation?allocation_id=${allocationId ?? 0}`, {
       method: 'DELETE',
@@ -335,6 +346,17 @@ export const applicationApi = {
     });
   },
 };
+
+const STUDENT_TITLE_CACHE_MS = 30_000;
+let recentStudentTitle;
+
+function getRecentStudentTitle(titleId) {
+  const entry = recentStudentTitle;
+  if (entry?.titleId === String(titleId) && entry.token === authStorage.getToken() && Date.now() < entry.expiresAt) {
+    return entry;
+  }
+  return null;
+}
 
 export const fypTitleApi = {
   createLecturerTitle(payload) {
@@ -388,7 +410,25 @@ export const fypTitleApi = {
   },
 
   getStudentTitleDetails(titleId) {
-    return request(`/fyp-titles/student/titles/${encodeURIComponent(titleId)}`);
+    const cached = getRecentStudentTitle(titleId);
+    if (cached) return cached.promise;
+
+    const entry = { titleId: String(titleId), token: authStorage.getToken(), expiresAt: Date.now() + STUDENT_TITLE_CACHE_MS };
+    entry.promise = request(`/fyp-titles/student/titles/${encodeURIComponent(titleId)}`)
+      .then((title) => {
+        entry.title = title;
+        return title;
+      })
+      .catch((error) => {
+        if (recentStudentTitle === entry) recentStudentTitle = undefined;
+        throw error;
+      });
+    recentStudentTitle = entry;
+    return entry.promise;
+  },
+
+  getCachedStudentTitleDetails(titleId) {
+    return getRecentStudentTitle(titleId)?.title;
   },
 
   viewApplicantDocument(titleId, studentId, documentId) {
@@ -464,12 +504,14 @@ export const panelApi = {
 };
 
 export const academicProjectApi = {
-  getStudentSubmissions() {
-    return request('/academic-project/student/submissions');
+  getStudentSubmissions(projectPhase = 1) {
+    const query = projectPhase === 1 ? '' : `?project_phase=${projectPhase}`;
+    return request(`/academic-project/student/submissions${query}`);
   },
 
-  saveStudentSubmission(submissionType, linkUrl) {
-    return request(`/academic-project/student/submissions/${submissionType}`, {
+  saveStudentSubmission(submissionType, linkUrl, projectPhase = 1) {
+    const query = projectPhase === 1 ? '' : `?project_phase=${projectPhase}`;
+    return request(`/academic-project/student/submissions/${submissionType}${query}`, {
       method: 'PUT',
       body: JSON.stringify({ link_url: linkUrl }),
     });
@@ -508,8 +550,14 @@ export const collaboratorRequestApi = {
   getSupervisedCollaborators() { return request('/collaborator-requests/lecturer'); },
   submit(payload) { return request('/collaborator-requests/student', { method: 'PUT', body: JSON.stringify(payload) }); },
   list() { return request('/collaborator-requests/coordinator'); },
-  review(id, decision, note) {
-    return request('/collaborator-requests/coordinator/' + id, { method: 'PATCH', body: JSON.stringify({ decision, note }) });
+  getRequestProject(id) { return request(`/collaborator-requests/coordinator/${encodeURIComponent(id)}/project`); },
+  review(requestRow, decision) {
+    return request(`/collaborator-requests/coordinator/${encodeURIComponent(requestRow.id)}`, {
+      method: 'PATCH', body: JSON.stringify({ decision, expected_status: requestRow.status, expected_submitted_at: requestRow.submitted_at }),
+    });
+  },
+  approveAll(requests) {
+    return request('/collaborator-requests/coordinator/approve-all', { method: 'POST', body: JSON.stringify({ requests }) });
   },
 };
 

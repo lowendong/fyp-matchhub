@@ -29,6 +29,15 @@ const submissions = ['monitoring', 'viva', 'final_report'].map((submission_type,
   overall_result_options: ['Satisfactory', 'Unsatisfactory', 'Not Applicable'],
   evaluation: null,
 }));
+for (const [index, submission_type] of ['monitoring', 'viva'].entries()) {
+  for (const project_phase of [1, 2]) {
+    submissions.push({
+      id: 310 + index * 2 + project_phase, submission_type, project_phase,
+      student_name: 'Supervised Student', matric_number: '23052866', project_title: 'Approved own proposal',
+      relationship: 'Supervisor', can_evaluate: false, link_url: `https://example.test/${project_phase}/${submission_type}`,
+    });
+  }
+}
 
 (async () => {
   fs.mkdirSync(output, { recursive: true });
@@ -60,14 +69,26 @@ const submissions = ['monitoring', 'viva', 'final_report'].map((submission_type,
 
     await page.goto(`${base}/lecturer/academic-project/submissions`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Student evaluations', exact: true }).waitFor();
+    async function checkSupervisorRows(submissionType) {
+      const rows = page.getByRole('row', { name: /Supervised Student/ });
+      assert.equal(await rows.count(), 2);
+      for (const phase of [1, 2]) {
+        const row = rows.filter({ hasText: `Academic Project ${phase}` });
+        await row.getByText('Supervisor · View only', { exact: true }).waitFor();
+        assert.equal(await row.getByRole('link').getAttribute('href'), `https://example.test/${phase}/${submissionType}`);
+        assert.equal(await row.getByRole('button').count(), 0);
+      }
+    }
+    await checkSupervisorRows('monitoring');
     assert.equal(await page.getByText('Links available to you based on your assignment for each project.', { exact: true }).count(), 0);
-    assert.deepEqual(await page.locator('.lecturer-submission-card th').allTextContents(), ['Student', 'Project', 'Updated', 'Link', 'Evaluation']);
+    assert.deepEqual(await page.locator('.lecturer-submission-card th').allTextContents(), ['Student', 'Project', 'Last updated', 'Link', 'Evaluation']);
     assert.equal(await page.getByText('Software Engineering', { exact: true }).count(), 0);
     const listHeading = await page.getByRole('heading', { name: 'Evaluation', exact: true }).boundingBox();
     const listBreadcrumb = await page.locator('.project-browser-hero-inner > span').boundingBox();
     await page.screenshot({ path: `${output}/submissions.png`, fullPage: true });
 
     await page.getByRole('button', { name: 'Viva', exact: true }).click();
+    await checkSupervisorRows('viva');
     await page.getByRole('button', { name: 'Evaluate', exact: true }).click();
     await page.getByRole('heading', { name: 'Viva evaluation', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/lecturer/academic-project/evaluations/302');

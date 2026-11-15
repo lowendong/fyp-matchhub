@@ -3,7 +3,26 @@ const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'C:/Users/LOW EN 
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const base = 'http://127.0.0.1:5181';
+const screenshots = process.env.CHATBOT_SCREENSHOT_DIR || 'output/chatbot';
+
+async function assertSingleConversationScrollbar(popup) {
+  const layout = await popup.evaluate(dialog => {
+    const scrollableElements = [...dialog.querySelectorAll('*'), dialog].filter(element =>
+      /^(auto|scroll)$/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight
+    );
+    const conversation = dialog.querySelector('[role="log"]');
+    const composer = dialog.querySelector('form').getBoundingClientRect();
+    conversation.scrollTop = conversation.scrollHeight;
+    return {
+      onlyConversationScrolls: scrollableElements.length === 1 && scrollableElements[0] === conversation,
+      conversationCanScroll: conversation.scrollTop > 0,
+      composerFits: composer.bottom <= dialog.getBoundingClientRect().bottom,
+    };
+  });
+  assert.deepEqual(layout, { onlyConversationScrolls: true, conversationCanScroll: true, composerFits: true });
+}
 
 (async () => {
   const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', '5181', '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -17,7 +36,7 @@ const base = 'http://127.0.0.1:5181';
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
     const errors = [], requests = [], history = [];
-    let ready = true, fail = false;
+    let ready = true, fail = false, historyRequests = 0;
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       sessionStorage.setItem('fypAuthToken', 'ui-test-token');
@@ -28,13 +47,18 @@ const base = 'http://127.0.0.1:5181';
       const endpoint = new URL(request.url()).pathname;
       let data = [];
       if (endpoint.endsWith('/chatbot/status')) data = { ready, message: 'AI chat is awaiting setup. Confirm the Free plan first.' };
-      if (endpoint.endsWith('/chatbot/history')) data = history;
+      if (endpoint.endsWith('/chatbot/history')) {
+        historyRequests += 1;
+        data = history;
+      }
       if (endpoint.endsWith('/chatbot/ask')) {
         assert.equal(request.headers().authorization, 'Bearer ui-test-token');
-        requests.push(request.postDataJSON());
+        const body = request.postDataJSON();
+        requests.push(body);
         await new Promise(resolve => setTimeout(resolve, 200));
         if (fail) return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ detail: 'Gemini quota reached. Try again later.' }) });
-        data = { id: history.length + 1, question: request.postDataJSON().question, answer: 'Choose exactly five distinct approved titles from your department.\nRank 1 is your first preference.', sources: [{ label: 'FYP application guide', path: '/student/application' }], model: 'gemini-3.5-flash-lite', created_at: new Date().toISOString() };
+        const nameQuestion = body.question === 'What is my name?';
+        data = { id: history.length + 1, question: body.question, answer: nameQuestion ? 'Your saved name is Test Student.' : 'Choose exactly five distinct approved titles from your department.\nRank 1 is your first preference.', sources: [{ label: 'FYP application guide', path: '/student/application' }], model: nameQuestion ? 'account-record' : 'gemini-3.5-flash-lite', created_at: new Date().toISOString() };
         history.push(data);
       }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
@@ -44,9 +68,13 @@ const base = 'http://127.0.0.1:5181';
     await page.getByRole('button', { name: 'How do I rank my FYP titles?', exact: true }).click();
     assert.equal(await input.inputValue(), 'How do I rank my FYP titles?');
     await input.press('Enter');
-    await page.getByText('Thinking about your question…').waitFor();
+    const thinkingDots = page.locator('.qa-thinking-dots');
+    await thinkingDots.waitFor();
     assert(await input.isDisabled());
+    const dotAnimations = await thinkingDots.locator('span').evaluateAll(dots => dots.map(dot => getComputedStyle(dot).animationName));
+    assert.deepEqual(dotAnimations, Array(6).fill('qa-dot-bounce'));
     await page.getByText('Choose exactly five distinct approved titles', { exact: false }).waitFor();
+    await thinkingDots.waitFor({ state: 'hidden' });
     assert.deepEqual(requests[0], { question: 'How do I rank my FYP titles?' });
     await page.getByText('Records and guidance provided to AI').click();
     assert.equal(await page.getByRole('link', { name: 'FYP application guide' }).getAttribute('href'), '/student/application');
@@ -63,21 +91,83 @@ const base = 'http://127.0.0.1:5181';
     await page.getByRole('button', { name: 'Ask', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Your FYP question"]').disabled);
     assert.equal(await page.locator('.chat-bubble.bot').count(), 2);
-    fs.mkdirSync('output/chatbot', { recursive: true });
-    await page.screenshot({ path: 'output/chatbot/desktop.png', fullPage: true });
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, 'desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     assert.equal(await page.getByRole('button', { name: 'Open Q&A Chatbot Agent' }).count(), 0);
-    await page.screenshot({ path: 'output/chatbot/mobile.png', fullPage: true });
+    await page.screenshot({ path: path.join(screenshots, 'mobile.png'), fullPage: true });
     ready = false;
     await page.reload();
     await page.getByRole('button', { name: 'Check again' }).waitFor();
-    assert(await input.isDisabled());
+    await input.fill('What is my name?');
+    await input.press('Enter');
+    await page.getByText('Your saved name is Test Student.', { exact: true }).waitFor();
     ready = true;
     await page.getByRole('button', { name: 'Check again' }).click();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Your FYP question"]').disabled);
+
+    const dashboardUrl = base + '/student/dashboard';
+    await page.setViewportSize({ width: 1440, height: 1050 });
+    const historyRequestsBeforeDashboard = historyRequests;
+    await page.goto(dashboardUrl);
+    const openChat = page.getByRole('button', { name: 'Open Q&A Chatbot Agent' });
+    const closeChat = page.getByRole('button', { name: 'Close Q&A Chatbot Agent' });
+    const popup = page.getByRole('dialog', { name: 'Q&A Chatbot Agent' });
+    assert.equal(historyRequests, historyRequestsBeforeDashboard);
+    assert.equal(await popup.count(), 0);
+
+    await openChat.click();
+    await popup.getByText('What happens next?', { exact: true }).waitFor();
+    assert.equal(await closeChat.getAttribute('aria-expanded'), 'true');
+    assert.equal(page.url(), dashboardUrl);
+    assert.equal(await popup.getByText('Suggested questions', { exact: true }).count(), 0);
+    assert.equal(await popup.getByText('Answers are AI-generated', { exact: false }).count(), 0);
+    assert.equal(await popup.getByText('Records and guidance provided to AI', { exact: true }).count(), 0);
+    assert.equal(await popup.getByText('Gemini', { exact: true }).count(), 0);
+    const sendQuestion = popup.getByRole('button', { name: 'Send question' });
+    assert(await sendQuestion.isDisabled());
+    await input.fill('Can I propose my own title?');
+    await popup.getByRole('button', { name: 'Close conversation' }).click();
+    await popup.waitFor({ state: 'hidden' });
+    assert.equal(await openChat.getAttribute('aria-expanded'), 'false');
+    assert(await openChat.evaluate(button => button === document.activeElement));
+    assert.equal(page.url(), dashboardUrl);
+    const historyRequestsAfterOpening = historyRequests;
+
+    await openChat.click();
+    assert.equal(await input.inputValue(), 'Can I propose my own title?');
+    await sendQuestion.click();
+    await popup.locator('.chat-bubble.user').getByText('Can I propose my own title?', { exact: true }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Your FYP question"]').disabled);
+    assert.equal(await popup.locator('.chat-bubble.bot').count(), 4);
+    assert.equal(await popup.locator('.qa-sources').count(), 0);
+    assert.equal(historyRequests, historyRequestsAfterOpening);
+    await page.screenshot({ path: path.join(screenshots, 'popup-desktop.png') });
+
+    await page.setViewportSize({ width: 390, height: 640 });
+    const bounds = await popup.boundingBox();
+    const buttonBounds = await closeChat.boundingBox();
+    assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 390);
+    assert(bounds.y + bounds.height < buttonBounds.y && buttonBounds.y + buttonBounds.height <= 640);
+    await page.screenshot({ path: path.join(screenshots, 'popup-mobile.png') });
+
+    await page.setViewportSize({ width: 640, height: 390 });
+    await assertSingleConversationScrollbar(popup);
+    fail = true;
+    await input.fill('Does the popup still scroll while waiting?');
+    await sendQuestion.click();
+    await thinkingDots.waitFor();
+    await assertSingleConversationScrollbar(popup);
+    await popup.getByRole('alert').filter({ hasText: 'Gemini quota reached' }).waitFor();
+    await assertSingleConversationScrollbar(popup);
+
+    await input.press('Escape');
+    await popup.waitFor({ state: 'hidden' });
+    assert(await openChat.evaluate(button => button === document.activeElement));
+    assert.equal(page.url(), dashboardUrl);
     assert.deepEqual(errors, []);
-    console.log('PASS: suggested questions, Enter/Ask, loading, history, source links, quota error/retry, setup recovery, mobile layout; no browser errors.');
+    console.log('PASS: chat history, suggestions, error recovery, dashboard popup, draft retention, keyboard close, and single conversation scrollbar.');
   } finally {
     if (browser) await browser.close();
     server.kill();
