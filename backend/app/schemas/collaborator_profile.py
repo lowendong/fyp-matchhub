@@ -24,6 +24,13 @@ class CollaboratorProfileUpdate(BaseModel):
             raise ValueError("Full name is required.")
         return value
 
+    @field_validator("organization")
+    @classmethod
+    def require_organization(cls, value):
+        if not value:
+            raise ValueError("Organization is required.")
+        return value
+
 
 class CollaboratorProfileOut(BaseModel):
     id: int

@@ -191,6 +191,43 @@ class ApplicationRoundPolicyTest(unittest.TestCase):
         self.db.commit()
         self.assertTrue(activity_state(self.db, "student_own_title_submission", self.student.id, NOW)["can_submit"])
 
+    def test_student_calendar_matches_saved_windows_with_a_pending_ranking(self):
+        first_ranking = self.policy("student_ranking", opens=NOW - timedelta(days=3), closes=NOW - timedelta(days=2))
+        first_review = self.policy("lecturer_ranking_review", opens=first_ranking.closes_at, closes=NOW - timedelta(days=1))
+        second_ranking = self.policy("student_ranking", application_round=2, closes=NOW + timedelta(days=1))
+        second_review = self.policy("lecturer_ranking_review", application_round=2,
+                                    opens=NOW + timedelta(days=1), closes=NOW + timedelta(days=2))
+        own_title = self.policy("student_own_title_submission", closes=NOW + timedelta(days=15))
+        self.ranking(application_round=2)
+        self.lecturer.role = UserRole.coordinator
+        self.db.commit()
+
+        def calendar_windows(events):
+            return {event["id"]: (event["status"], event["closes_at"]) for event in events}
+
+        with patch("app.services.deadline_policy.utc_now", return_value=NOW):
+            coordinator = calendar_windows(list_coordinator_deadlines(current_user=self.lecturer, db=self.db))
+            student = calendar_windows(list_student_deadlines(current_user=self.student, db=self.db))
+            own_policy = activity_state(self.db, own_title.activity_id, self.student.id)
+
+            self.assertEqual(student, coordinator)
+            self.assertEqual(student, {
+                first_ranking.id: ("Closed", first_ranking.closes_at),
+                first_review.id: ("Closed", first_review.closes_at),
+                second_ranking.id: ("Open", second_ranking.closes_at),
+                second_review.id: ("Not open yet", second_review.closes_at),
+                own_title.id: ("Open", own_title.closes_at),
+            })
+            self.assertFalse(own_policy["can_submit"])
+            self.assertEqual(own_policy["reason"], "You have an active pathway 1 application.")
+
+            saved = save_policy(self.db, own_title, DeadlineEventUpdate(
+                title=own_title.title, activity_id=own_title.activity_id,
+                opens_at=NOW - timedelta(days=1), closes_at=NOW,
+            ))
+            student = calendar_windows(list_student_deadlines(current_user=self.student, db=self.db))
+            self.assertEqual(student[own_title.id], ("Closed", saved["closes_at"]))
+
     def test_pathway_two_deadlines_cannot_create_a_second_round(self):
         from pydantic import ValidationError
         for activity in ("student_own_title_submission", "lecturer_proposal_review"):

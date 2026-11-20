@@ -142,11 +142,13 @@ export default function App() {
       case 'login':
         return <AuthPages {...pageProps} />;
       case 'dashboard':
-        return <StudentDashboard {...pageProps} />;
+        return <StudentDashboard key={currentUser?.id} {...pageProps} />;
       case 'browse':
         return <BrowseProjects {...pageProps} />;
-      case 'rankedTitleStatusDetail':
+      case 'browseProjectDetail':
         return <BrowseProjects key={`${currentUser?.id}:${routeParams.titleId}`} {...pageProps} />;
+      case 'rankedTitleStatusDetail':
+        return <BrowseProjects key={`${currentUser?.id}:${routeParams.titleId}`} {...pageProps} detailBackPage="status" />;
       case 'applicationPath':
         return <ApplicationPathwayPage {...pageProps} />;
       case 'ranking':

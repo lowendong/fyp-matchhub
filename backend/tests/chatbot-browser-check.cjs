@@ -167,7 +167,56 @@ async function assertSingleConversationScrollbar(popup) {
     assert(await openChat.evaluate(button => button === document.activeElement));
     assert.equal(page.url(), dashboardUrl);
     assert.deepEqual(errors, []);
-    console.log('PASS: chat history, suggestions, error recovery, dashboard popup, draft retention, keyboard close, and single conversation scrollbar.');
+
+    const collaborator = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    collaborator.on('pageerror', error => errors.push(error.message));
+    const partner = { id: 2, role: 'collaborator', first_name: 'Test', last_name: 'Collaborator' };
+    const collaboratorHistory = [];
+    await collaborator.addInitScript(user => {
+      sessionStorage.setItem('fypAuthToken', 'collaborator-test-token');
+      sessionStorage.setItem('fypAuthUser', JSON.stringify(user));
+      sessionStorage.setItem('fypAuthRole', user.role);
+    }, partner);
+    await collaborator.route('**/api/**', async route => {
+      const request = route.request();
+      const endpoint = new URL(request.url()).pathname;
+      let json = [];
+      if (endpoint.endsWith('/auth/me')) json = partner;
+      if (endpoint.endsWith('/collaborator/progress')) json = { summary: { total_projects: 0, in_progress: 0, completed: 0, not_started: 0 }, projects: [] };
+      if (endpoint.endsWith('/chatbot/status')) json = { ready: true };
+      if (endpoint.endsWith('/chatbot/history')) json = collaboratorHistory;
+      if (endpoint.endsWith('/chatbot/ask')) {
+        assert.equal(request.headers().authorization, 'Bearer collaborator-test-token');
+        json = {
+          id: 10, question: request.postDataJSON().question,
+          answer: 'Open Progress Tracking to see your related projects.',
+          sources: [{ label: 'Progress Tracking', path: '/collaborator/progress' }],
+          created_at: new Date().toISOString(),
+        };
+        collaboratorHistory.push(json);
+      }
+      await route.fulfill({ status: 200, json });
+    });
+    await collaborator.goto(base + '/collaborator/progress');
+    const collaboratorLauncher = collaborator.getByRole('button', { name: 'Open Q&A Chatbot Agent' });
+    await collaboratorLauncher.click();
+    const collaboratorPopup = collaborator.getByRole('dialog', { name: 'Q&A Chatbot Agent' });
+    await collaboratorPopup.getByText('Hi! Ask me how to find your related projects', { exact: false }).waitFor();
+    await collaboratorPopup.getByRole('textbox', { name: 'Your FYP question' }).fill('How do I check project progress?');
+    await collaboratorPopup.getByRole('button', { name: 'Send question' }).click();
+    await collaboratorPopup.getByText('Open Progress Tracking to see your related projects.', { exact: true }).waitFor();
+    assert.equal(collaborator.url(), base + '/collaborator/progress');
+    assert.equal(collaboratorHistory[0].question, 'How do I check project progress?');
+    await collaboratorPopup.getByRole('button', { name: 'Close conversation' }).click();
+    assert(await collaboratorLauncher.evaluate(button => button === document.activeElement));
+
+    await collaborator.goto(base + '/collaborator/chatbot');
+    await collaborator.getByRole('button', { name: 'How do I check project progress?', exact: true }).waitFor();
+    await collaborator.getByText('Records and guidance provided to AI').click();
+    assert.equal(await collaborator.locator('.qa-sources').getByRole('link', { name: 'Progress Tracking' }).getAttribute('href'), '/collaborator/progress');
+    assert.equal(await collaboratorLauncher.count(), 0);
+    assert.deepEqual(errors, []);
+    console.log('PASS: student and collaborator Q&A, role-specific guidance, saved history, popup controls, and mobile layout.');
   } finally {
     if (browser) await browser.close();
     server.kill();

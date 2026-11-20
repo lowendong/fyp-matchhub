@@ -165,15 +165,17 @@ class ApplicationRoundAPITest(unittest.TestCase):
         self.assertEqual(self.client.get('/api/applications/student/rankings').json(), [])
         self.assertEqual(len(self.client.get('/api/applications/student/rankings?application_round=1').json()), 1)
 
-    def test_rejected_own_proposal_can_switch_to_rankings_and_history_survives_replacement_and_withdrawal(self):
+    def test_rejected_own_proposal_history_survives_ranking_withdrawal_and_resubmission(self):
         old = self.proposal(status='Rejected')
         self.open_round_two()
         self.assertEqual(self.submit_ranking().status_code, 200)
-        self.assertEqual(self.submit_ranking(title=self.titles[1]).status_code, 200)
+        self.assertEqual(self.submit_ranking(title=self.titles[1]).status_code, 409)
         self.assertEqual(self.db.get(StudentOwnProposal, old.id).title, 'Own round 1')
-        self.assertEqual(self.submit_proposal().status_code, 409)
         self.assertEqual(self.client.delete('/api/applications/student/rankings?application_round=1').status_code, 409)
-        self.assertEqual(self.client.delete('/api/applications/student/rankings?application_round=2').status_code, 200)
+        withdrawn = self.client.delete('/api/applications/student/rankings?application_round=2')
+        self.assertEqual(withdrawn.status_code, 200, withdrawn.text)
+        self.assertEqual([row['fyp_title_id'] for row in withdrawn.json()['rankings']], [self.titles[0].id])
+        self.assertEqual(self.submit_ranking(title=self.titles[1]).status_code, 200)
         self.assertIsNotNone(self.db.get(StudentOwnProposal, old.id))
 
     def test_own_title_resubmission_uses_single_application_and_keeps_ranking_history(self):

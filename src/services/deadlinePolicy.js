@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { deadlineApi } from './api';
 
+export const ACADEMIC_SUBMISSION_OPTIONS = [
+  ['monitoring', 'Monitoring Submission'],
+  ['viva', 'Viva Submission'],
+  ['final_report', 'Final Report Submission'],
+];
+
 export const ACTIVITY_OPTIONS = [
   ['lecturer_title_submission', 'Supervisor Title Submission'],
   ['student_ranking', 'Pathway 1 - Student Ranking'],
   ['student_own_title_submission', 'Pathway 2 - Student Own Title Submission'],
   ['lecturer_ranking_review', 'Review - Pathway 1'],
-  ['monitoring', 'Monitoring Submission'],
-  ['viva', 'Viva Submission'],
-  ['final_report', 'Final Report Submission'],
   ['general', 'General Calendar Event'],
 ];
 
@@ -47,6 +50,12 @@ export function deadlineWindowStatus(policy, now = Date.now()) {
   if (ROUND_ACTIVITIES.includes(policy.activity_id) && policy.application_round === 2
     && !policy.deadline_id && !policy.opens_at && !policy.closes_at) return 'Not configured';
   return 'Open';
+}
+
+export function calendarDeadlineStatus(event, now) {
+  if (event.superseded) return 'Previous window';
+  if (event.allocation_locked || event.activity_id === 'general') return event.status;
+  return deadlineWindowStatus(event, now);
 }
 
 export function livePolicyState(policy, now = Date.now()) {
@@ -97,8 +106,11 @@ export function useActivityPolicies() {
   }, []);
   return {
     refresh,
-    getPolicy: activity => error
-      ? { ...(policies?.[activity] || {}), status: 'Policy unavailable', can_submit: false, reason: error }
-      : livePolicyState(policies?.[activity], now),
+    getPolicy: (activity, projectPhase = 1) => {
+      const policy = projectPhase === 1 ? policies?.[activity] : policies?.academic_projects?.[projectPhase]?.[activity];
+      return error
+        ? { ...(policy || {}), status: 'Policy unavailable', can_submit: false, reason: error }
+        : livePolicyState(policy, now);
+    },
   };
 }

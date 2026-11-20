@@ -212,8 +212,9 @@ export const authApi = {
 };
 
 export const suitabilityApi = {
-  getMyProjectSuitability() {
-    return request('/suitability/student/projects');
+  getMyProjectSuitability({ summaryLimit } = {}) {
+    const query = summaryLimit ? `?summary_limit=${summaryLimit}` : '';
+    return request(`/suitability/student/projects${query}`, { cache: 'no-store' });
   },
 
   getMySingleProjectSuitability(projectId) {
@@ -230,7 +231,7 @@ export const topicReviewApi = {
 
 export const applicationApi = {
   getApplicationState() {
-    return request('/applications/student/application-state');
+    return request('/applications/student/application-state', { cache: 'no-store' });
   },
 
   getMyRankings(applicationRound) {
@@ -380,6 +381,10 @@ export const fypTitleApi = {
     });
   },
 
+  returnLecturerTitleToDraft(titleId) {
+    return request(`/fyp-titles/lecturer/${titleId}/return-to-draft`, { method: 'PATCH' });
+  },
+
   deleteLecturerTitle(titleId) {
   return request(`/fyp-titles/lecturer/${titleId}`, {
     method: 'DELETE',
@@ -406,7 +411,7 @@ export const fypTitleApi = {
   },
 
   getApprovedTitlesForStudent() {
-    return request('/fyp-titles/student/approved');
+    return request('/fyp-titles/student/approved', { cache: 'no-store' });
   },
 
   getStudentTitleDetails(titleId) {
@@ -446,10 +451,14 @@ export const panelApi = {
     return request('/panels/coordinator/assignments');
   },
 
-  generateAll(randomSeed = null, mode = 'missing') {
+  generateAll(randomSeed = null, mode = 'missing', assignmentIds = null) {
     return request('/panels/coordinator/generate', {
       method: 'POST',
-      body: JSON.stringify({ mode, ...(randomSeed == null ? {} : { random_seed: randomSeed }) }),
+      body: JSON.stringify({
+        mode,
+        ...(randomSeed == null ? {} : { random_seed: randomSeed }),
+        ...(assignmentIds == null ? {} : { assignment_ids: assignmentIds }),
+      }),
     });
   },
 
@@ -602,6 +611,7 @@ export const collaboratorProfileApi = createStaffProfileApi('collaborator');
 export const studentProfileApi = {
   getMyProfile() {
     return request('/student/me/profile', {
+      cache: 'no-store',
       method: 'GET',
     });
   },
@@ -744,7 +754,7 @@ export const deadlineApi = {
   },
 
   listForStudent() {
-    return request('/deadlines/student');
+    return request('/deadlines/student', { cache: 'no-store' });
   },
 };
 

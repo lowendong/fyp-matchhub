@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db import get_db
 from app.models.chatbot import ChatbotTurn
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.routers.auth import get_current_user, get_saved_profile_full_name
 from app.schemas.chatbot import ChatbotQuestion, ChatbotTurnOut
 from app.services.chatbot import asks_for_account_name, build_context, configuration_status, generate_answer
@@ -19,25 +19,25 @@ _active_users = set()
 _capacity = BoundedSemaphore(3)
 
 
-def student_user(user: User = Depends(get_current_user)):
-    if getattr(user.role, "value", user.role) != "student":
-        raise HTTPException(403, "The Q&A chatbot currently supports student accounts.")
+def chatbot_user(user: User = Depends(get_current_user)):
+    if user.role not in {UserRole.student, UserRole.collaborator}:
+        raise HTTPException(403, "The Q&A chatbot is available to students and collaborators.")
     return user
 
 
 @router.get("/status")
-def chatbot_status(user: User = Depends(student_user)):
+def chatbot_status(user: User = Depends(chatbot_user)):
     return configuration_status(get_settings())
 
 
 @router.get("/history", response_model=list[ChatbotTurnOut])
-def chatbot_history(db: Session = Depends(get_db), user: User = Depends(student_user)):
+def chatbot_history(db: Session = Depends(get_db), user: User = Depends(chatbot_user)):
     rows = db.query(ChatbotTurn).filter_by(user_id=user.id).order_by(ChatbotTurn.id.desc()).limit(50).all()
     return list(reversed(rows))
 
 
 @router.post("/ask", response_model=ChatbotTurnOut)
-def ask_chatbot(payload: ChatbotQuestion, db: Session = Depends(get_db), user: User = Depends(student_user)):
+def ask_chatbot(payload: ChatbotQuestion, db: Session = Depends(get_db), user: User = Depends(chatbot_user)):
     settings = get_settings()
     account_name_question = asks_for_account_name(payload.question)
     if not account_name_question:
@@ -57,7 +57,8 @@ def ask_chatbot(payload: ChatbotQuestion, db: Session = Depends(get_db), user: U
             account_name = f"{user.first_name or ''} {user.last_name or ''}".strip()
             name = profile_name or account_name
             answer = f"Your saved name is {name}." if name else "I couldn't find a saved name for your account."
-            sources = [{"label": "My profile", "path": "/student/profile"}]
+            profile_path = "/collaborator/profile" if user.role == UserRole.collaborator else "/student/profile"
+            sources = [{"label": "My profile", "path": profile_path}]
             model = ACCOUNT_RECORD_MODEL
         else:
             history = (

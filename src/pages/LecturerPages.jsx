@@ -460,6 +460,8 @@ export function LecturerProjects() {
   const [decisionError, setDecisionError] = useState('');
   const [applicantNotice, setApplicantNotice] = useState(null);
   const [backendProjects, setBackendProjects] = useState([]);
+  const [isReturningTitle, setIsReturningTitle] = useState(false);
+  const draftHeadingRef = useRef(null);
 const [backendDrafts, setBackendDrafts] = useState([]);
 const [applicants, setApplicants] = useState([]);
 const [isLoadingApplicants, setIsLoadingApplicants] = useState(false);
@@ -1083,15 +1085,13 @@ function splitDocuments(value) {
 
     if (mode === 'editDraft' && selectedDraft?.id) {
       await fypTitleApi.updateLecturerTitle(selectedDraft.id, payload);
-      await showAlert('Draft submitted for coordinator review.', { tone: 'success' });
     } else if (mode === 'projectDetail' && selectedProject?.id) {
       await fypTitleApi.updateLecturerTitle(selectedProject.id, payload);
-      await showAlert('Revised title submitted for coordinator review.', { tone: 'success' });
     } else {
       await fypTitleApi.createLecturerTitle(payload);
-      await showAlert('FYP title submitted for coordinator review.', { tone: 'success' });
     }
 
+    await showAlert('Submitted successfully', { tone: 'success' });
     await loadMyLecturerTitles();
     setMode('list');
   } catch (error) {
@@ -1134,6 +1134,27 @@ function splitDocuments(value) {
   }
 }
 
+
+async function handleReturnTitleToDraft(project) {
+  if (isReturningTitle || !titlePolicy.can_submit) return;
+  const confirmed = await confirmAction('Withdraw this submitted FYP title?', { details: project.title, confirmLabel: 'Yes' });
+  if (!confirmed) return;
+
+  setIsReturningTitle(true);
+  try {
+    const draft = convertBackendTitle(await fypTitleApi.returnLecturerTitleToDraft(project.id));
+    setBackendProjects(current => current.filter(title => title.id !== draft.id));
+    setBackendDrafts(current => [draft, ...current.filter(title => title.id !== draft.id)]);
+    await showAlert('Withdrawn successfully', { tone: 'success' });
+    draftHeadingRef.current?.focus();
+  } catch (error) {
+    await showAlert(error.message || 'Failed to withdraw title.', { tone: 'error' });
+    await loadMyLecturerTitles();
+    await refreshPolicies();
+  } finally {
+    setIsReturningTitle(false);
+  }
+}
 
 async function handleDeleteTitle(project) {
   if (project.status !== 'Draft' && !titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
@@ -1573,6 +1594,8 @@ async function handleViewApplicantDocument(doc) {
           emptyMessage="No title."
           renderRow={(project, index) => {
             const isApproved = project.status === 'Approved';
+            const isPending = project.status === 'Pending Coordinator Review';
+            const actionLabel = isPending ? 'Withdraw submitted title' : 'Delete title';
             return (
               <tr key={project.id}>
                 <td>{index + 1}</td>
@@ -1603,12 +1626,14 @@ async function handleViewApplicantDocument(doc) {
       <button
         type="button"
         className="delete-title-icon-btn"
-        onClick={() => handleDeleteTitle(project)}
-        title="Delete title"
-        aria-label="Delete title"
-        disabled={!titlePolicy.can_submit}
+        onClick={() => isPending ? handleReturnTitleToDraft(project) : handleDeleteTitle(project)}
+        title={actionLabel}
+        aria-label={actionLabel}
+        disabled={!titlePolicy.can_submit || isReturningTitle}
       >
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" /></svg>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" />
+        </svg>
       </button>
     )}
 
@@ -1631,7 +1656,7 @@ async function handleViewApplicantDocument(doc) {
       <Card className="lecturer-created-project-card draft-project-list-card">
         <div className="lecturer-card-heading-row">
           <div>
-            <h2>Draft</h2>
+            <h2 ref={draftHeadingRef} tabIndex={-1}>Draft</h2>
 
           </div>
         </div>
@@ -2136,7 +2161,7 @@ export function LecturerApplicants({ routeParams = {} }) {
             </button>
           </form>
         </div>
-        {quotaBlockReason && <p className="own-proposal-quota-note" role="status">{quotaBlockReason} {quotaReached ? 'Increase the limit or remove an approval before approving another title.' : 'Reload the page to try again.'}</p>}
+        {quotaUnavailable && <p className="own-proposal-quota-note" role="status">{quotaBlockReason} Reload the page to try again.</p>}
           <Table
             columns={['Student', 'Approved title', 'Approved on', 'Action']}
             rows={approvedSubmissions}
@@ -2321,7 +2346,6 @@ async function handleSaveLecturerProfile() {
     const updatedProfile = await profileApi.updateMyProfile({
       full_name: profileForm.full_name,
       staff_id: profileForm.staff_id,
-      email: profileForm.email,
       phone_number: profileForm.phone_number,
       department: profileForm.department,
       office_location: profileForm.office_location,
@@ -2349,7 +2373,6 @@ if (storedUser) {
     last_name: nameParts.slice(1).join(' ') || '',
     full_name: fullName,
     name: fullName,
-    email: updatedProfile.email || profileForm.email || storedUser.email,
   };
 
   sessionStorage.setItem('fypAuthUser', JSON.stringify(updatedUser));
@@ -2407,7 +2430,7 @@ async function handleUploadProfilePicture() {
     setProfilePicturePreview('');
     setIsProfilePictureViewerOpen(false);
     if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
-    setProfileMessage('Profile picture updated everywhere successfully.');
+    setProfileMessage('Profile picture updated successfully.');
   } catch (error) {
     setProfileError(error.message || 'Failed to upload profile picture.');
   } finally {
@@ -2460,11 +2483,11 @@ async function handleRemoveProfilePicture() {
                   onChange={(event) => updateProfileField('staff_id', event.target.value)}
                 />
               </Field>
-              <Field label="Email address" error={profileFieldErrors.email}>
+              <Field label="Email address">
                 <input
                   type="email"
-                  value={profileForm.email}
-                  onChange={(event) => updateProfileField('email', event.target.value)}
+                  value={profileForm.email || currentUser?.email || ''}
+                  readOnly
                 />
               </Field>
               <Field label="Phone number" error={profileFieldErrors.phone_number}>
@@ -2725,7 +2748,7 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
                   <span className="table-subtext">Academic Project {submission.project_phase ?? 1}</span>
                 </td>
                 <td>{submission.updated_at ? new Date(submission.updated_at).toLocaleString('en-MY') : '-'}</td>
-                <td className="submission-link-cell">
+                <td>
                   <a className="submission-visible-link" href={submission.link_url} target="_blank" rel="noreferrer">
                     {submission.link_url}
                   </a>
@@ -2738,9 +2761,7 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
                         className="secondary-btn small"
                         onClick={() => setCurrentPage('lecturerEvaluation', { submissionId: submission.id })}
                       >
-                        {submission.evaluation?.status === 'published'
-                          ? 'View result'
-                          : submission.evaluation ? 'Continue evaluation' : 'Evaluate'}
+                        {submission.evaluation?.status === 'published' ? 'View' : 'Evaluate'}
                       </button>
                     ) : (
                       <span className="table-subtext">Supervisor · View only</span>
@@ -2770,6 +2791,13 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
   const [evaluationAction, setEvaluationAction] = useState('');
   const [evaluationNotice, setEvaluationNotice] = useState('');
   const [evaluationNoticeTone, setEvaluationNoticeTone] = useState('success');
+  const evaluationNoticeRef = useRef(null);
+
+  useEffect(() => {
+    if (evaluationNotice && evaluationNoticeTone === 'success') {
+      evaluationNoticeRef.current?.scrollIntoView({ block: 'center' });
+    }
+  }, [evaluationNotice, evaluationNoticeTone]);
 
   function populateEvaluation(item) {
     const allowedRatings = new Set(item.rating_options || []);
@@ -2864,6 +2892,9 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
             <div className="form-alert error">{error}</div>
           </Card>
         )}
+        {!isLoading && submission && evaluationNotice && evaluationNoticeTone === 'success' && (
+          <div className="form-alert success lecturer-evaluation-notice" role="status" ref={evaluationNoticeRef}>{evaluationNotice}</div>
+        )}
         {!isLoading && submission && (
           <Card className="lecturer-evaluation-card">
             <div className="lecturer-evaluation-heading">
@@ -2955,7 +2986,7 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
                 </div>
               </div>
 
-              {evaluationNotice && <div className={`form-alert ${evaluationNoticeTone}`}>{evaluationNotice}</div>}
+              {evaluationNotice && evaluationNoticeTone === 'error' && <div className="form-alert error" role="alert">{evaluationNotice}</div>}
               {submission.evaluation?.status !== 'published' && (
                 <div className="lecturer-evaluation-actions">
                   <button
@@ -2972,7 +3003,7 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
                     disabled={Boolean(evaluationAction)}
                     onClick={() => submitEvaluation(true)}
                   >
-                    {evaluationAction === 'publish' ? 'Publishing...' : 'Publish result'}
+                    {evaluationAction === 'publish' ? 'Publishing...' : 'Publish'}
                   </button>
                 </div>
               )}

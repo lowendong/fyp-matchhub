@@ -183,6 +183,8 @@ def review_token(candidate, references):
     value = {"candidate": [candidate["key"], candidate["content_hash"]],
              "references": sorted((t["key"], t["content_hash"]) for t in references),
              "model": model_version(), "threshold": get_settings().topic_similarity_threshold}
+    if candidate["source"] == "lecturer" and candidate["submitted_at"]:
+        value["submitted_at"] = candidate["submitted_at"].isoformat()
     return content_hash(json.dumps(value, sort_keys=True))
 
 

@@ -55,6 +55,7 @@ from app.models.topic_review import TopicReviewGuard
 from app.routers.topic_review import router as topic_review_router
 from app.services.topic_review_schema import ensure_topic_status_schema
 from app.services.student_profile_schema import ensure_student_experience_schema, ensure_user_profile_picture_schema
+from app.services.suitability_engine import warm_local_suitability_model
 from app.services.application_schema import ensure_ranking_review_schema
 from app.services.academic_submission_schema import ensure_academic_submission_phase_schema
 from app.services.project_allocation_schema import ensure_project_allocation_history_schema
@@ -100,13 +101,18 @@ async def lifespan(_app):
                 logging.getLogger(__name__).exception("Application decision deadline sweep failed")
 
     await asyncio.to_thread(sweep_application_deadlines)
-    task = asyncio.create_task(sweep_periodically())
+    tasks = [
+        asyncio.create_task(sweep_periodically()),
+        asyncio.create_task(asyncio.to_thread(warm_local_suitability_model)),
+    ]
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)

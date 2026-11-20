@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const port = Number(process.env.DEADLINE_CHECK_PORT || 5197);
 const base = `http://127.0.0.1:${port}`;
 const output = process.env.DEADLINE_CHECK_OUTPUT || 'tmp/deadline-browser';
+const academicTypes = { monitoring: 'Monitoring Session', viva: 'Viva Session', final_report: 'Final Report Submission' };
 const at = hours => new Date(Date.now() + hours * 3600000).toISOString();
 const myInput = iso => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 19).replace(/:00$/, '');
 const users = {
@@ -45,13 +46,17 @@ function state(event) {
     reason: event.allocation_locked ? 'Allocation has started; rankings are locked.' : status === 'Closed' ? 'The closing time has been reached.' : 'Saved policy applies.' };
 }
 function policies() {
-  const result = Object.fromEntries(events.map(event => [event.activity_id, state(event)]));
+  const result = Object.fromEntries(events.filter(event => !event.project_phase).map(event => [event.activity_id, state(event)]));
   for (const activity_id of ['student_ranking', 'student_own_title_submission', 'monitoring', 'viva', 'final_report', 'lecturer_title_submission']) {
     if (!result[activity_id]) result[activity_id] = {
       activity_id, application_round: 1, status: 'Open', can_submit: true, reason: 'No activity deadline configured.', allocation_locked: false,
     };
   }
-  return result;
+  const academicProjects = Object.fromEntries([1, 2].map(phase => [phase, Object.fromEntries(Object.keys(academicTypes).map(kind => {
+    const saved = events.find(event => event.activity_id === kind && event.project_phase === phase);
+    return [kind, saved ? state(saved) : result[kind]];
+  }))]));
+  return { ...result, ...academicProjects[1], academic_projects: academicProjects };
 }
 function submissionState() {
   return { project: { id: 10, project_title: 'Testing project' }, submissions,
@@ -152,6 +157,63 @@ function submissionState() {
       if (await edit.count()) await edit.click();
       return details;
     }
+    if (process.argv.includes('--academic-project-only')) {
+      const form = coordinator.locator('.deadline-policy-page form').first();
+      const linked = form.getByLabel('Linked activity');
+      const type = form.getByLabel('Submission type');
+      assert.equal(await type.count(), 0);
+      const rows = new Map();
+      for (const phase of [1, 2]) {
+        for (const [kind, sessionLabel] of Object.entries(academicTypes)) {
+          const title = `AP${phase} ${sessionLabel}`;
+          await form.getByLabel('Event title').fill(title);
+          await linked.selectOption({ label: `Academic Project ${phase}` });
+          assert.deepEqual(await type.getByRole('option').allTextContents(), [
+            'Select a submission type', 'Monitoring Submission', 'Viva Submission', 'Final Report Submission',
+          ]);
+          assert.equal(await form.getByLabel('Application round').count(), 0);
+          await type.selectOption(kind);
+          await form.getByLabel('Opening time').fill(myInput(at(-2)));
+          await form.getByLabel('Closing time').fill(myInput(at(phase === 1 ? 2 : -1)));
+          const id = nextEventId;
+          await form.getByRole('button', { name: 'Add Event' }).click();
+          await waitForCreated(id);
+          assert.equal(writes.at(-1).payload.project_phase, phase);
+          assert.equal(writes.at(-1).payload.activity_id, kind);
+          assert.equal(writes.at(-1).payload.application_round, 1);
+          await eventRow(id).getByText(`Academic Project ${phase}`, { exact: true }).waitFor();
+          rows.set(`${phase}:${kind}`, id);
+        }
+      }
+      const student = await pageFor('student');
+      await student.goto(`${base}/student/academic-project`, { waitUntil: 'networkidle' });
+      const status = student.getByRole('status', { name: 'Submission status' });
+      for (const phase of [1, 2]) {
+        if (phase === 2) await student.getByRole('button', { name: 'Academic Project 2', exact: true }).click();
+        for (const label of Object.values(academicTypes)) {
+          await student.getByRole('button', { name: label, exact: true }).click();
+          await status.getByText(phase === 1 ? 'Open' : 'Closed', { exact: true }).waitFor();
+          const action = student.locator('.academic-form-card').getByRole('button', { name: /^(Edit|Save)$/ });
+          assert.equal(await action.isEnabled(), phase === 1);
+        }
+      }
+      const finalReport = rows.get('2:final_report');
+      const details = await editEvent(finalReport);
+      assert.equal(await details.getByLabel('Linked activity').inputValue(), 'academic_project_2');
+      assert.equal(await details.getByLabel('Submission type').inputValue(), 'final_report');
+      await details.getByLabel('Closing time').fill(myInput(at(2)));
+      await details.getByRole('button', { name: 'Save', exact: true }).click();
+      await waitForSaved(finalReport);
+      await student.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await status.getByText('Open', { exact: true }).waitFor();
+      await student.getByRole('button', { name: 'Viva Session', exact: true }).click();
+      await status.getByText('Closed', { exact: true }).waitFor();
+      await coordinator.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await coordinator.evaluate(() => document.documentElement.scrollWidth), 390);
+      assert.deepEqual(errors, []);
+      console.log('PASS: saved all six Academic Project deadlines, switched student phases, and verified edits affect only the selected window.');
+      return;
+    }
     assert.equal(await coordinator.locator('.deadline-events-table tbody').count(), 3);
     assert.equal(await coordinator.locator('.deadline-event-details').count(), 0, 'Saved events must initially be collapsed.');
     assert.equal(await coordinator.getByRole('button', { name: /^Delete / }).count(), 3);
@@ -203,7 +265,9 @@ function submissionState() {
     const student = await pageFor('student');
     await student.goto(`${base}/student/academic-project`, { waitUntil: 'networkidle' });
     await student.getByRole('button', { name: 'Final Report Submission', exact: true }).click();
-    assert.equal(await student.getByRole('button', { name: 'Update', exact: true }).isEnabled(), true);
+    const editSubmission = student.getByRole('button', { name: 'Edit', exact: true });
+    const submissionStatus = student.getByRole('status', { name: 'Submission status' });
+    assert.equal(await editSubmission.isEnabled(), true);
     const reportCard = await expandEvent(2);
     assert.equal(await coordinator.locator('.deadline-event-details').count(), 1, 'Opening another event must collapse the previous form.');
     assert.equal(await eventRow(1).locator('.deadline-toggle').getAttribute('aria-expanded'), 'false');
@@ -215,8 +279,8 @@ function submissionState() {
     const savedReport = writes.find(write => write.url.endsWith('/deadlines/coordinator/2'));
     assert.equal(savedReport.payload.academic_period_id, 1, 'Editing a deadline must retain its existing scope.');
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await student.locator('.activity-deadline-notice .badge').filter({ hasText: 'Closed' }).waitFor();
-    assert.equal(await student.getByRole('button', { name: 'Update', exact: true }).isDisabled(), true);
+    await submissionStatus.getByText('Closed', { exact: true }).waitFor();
+    assert.equal(await editSubmission.isDisabled(), true);
     assert.equal(await student.locator('.deadline-submission-status').count(), 0);
     await student.screenshot({ path: `${output}/student-closed-report.png`, fullPage: true });
     await editEvent(2);
@@ -224,18 +288,18 @@ function submissionState() {
     await reportCard.getByRole('button', { name: 'Save', exact: true }).click();
     await waitForSaved(2);
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await student.locator('.activity-deadline-notice .badge').filter({ hasText: /^Open$/ }).waitFor();
+    await submissionStatus.getByText('Open', { exact: true }).waitFor();
     assert.match(await student.locator('.activity-deadline-hint .deadline-hint-time').innerText(), /^Deadline\s/);
     assert.equal(await student.locator('.activity-deadline-hint .deadline-hint-time time').getAttribute('datetime'), events[1].closes_at);
     assert.doesNotMatch(await student.locator('.activity-deadline-hint .deadline-hint-time time').innerText(), /MYT/);
     assert.match(await student.locator('.activity-deadline-hint .deadline-hint-time time').getAttribute('title'), /MYT \(UTC\+08:00\)$/);
-    assert.equal(await student.getByRole('button', { name: 'Update', exact: true }).isEnabled(), true);
+    assert.equal(await editSubmission.isEnabled(), true);
 
     await student.goto(`${base}/student/application/ranking`, { waitUntil: 'networkidle' });
-    await student.getByRole('button', { name: 'Withdraw ranking', exact: true }).waitFor();
-    assert.equal(await student.getByRole('button', { name: 'Withdraw ranking', exact: true }).isDisabled(), true);
-    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), true);
-    assert.equal(await student.getByRole('button', { name: 'Save Draft', exact: true }).isEnabled(), true);
+    await student.getByRole('button', { name: 'Withdraw', exact: true }).waitFor();
+    assert.equal(await student.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).count(), 0);
+    assert.equal(await student.getByRole('button', { name: 'Save Draft', exact: true }).count(), 0);
     await student.screenshot({ path: `${output}/student-closed-ranking.png`, fullPage: true });
 
     const renamedRankingCard = await editEvent(1);
@@ -243,9 +307,9 @@ function submissionState() {
     await renamedRankingCard.getByRole('button', { name: 'Save', exact: true }).click();
     await waitForSaved(1);
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await student.getByRole('button', { name: 'Withdraw ranking', exact: true }).waitFor({ state: 'visible' });
-    await student.waitForFunction(() => ![...document.querySelectorAll('button')].find(button => button.textContent === 'Withdraw ranking').disabled);
-    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isEnabled(), true);
+    await student.getByRole('button', { name: 'Withdraw', exact: true }).waitFor({ state: 'visible' });
+    await student.waitForFunction(() => ![...document.querySelectorAll('button')].find(button => button.textContent === 'Withdraw').disabled);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).count(), 0);
     assert.equal(await coordinator.getByRole('button', { name: /Start allocation|Reopen rankings/ }).count(), 0);
     assert.equal(await renamedRankingCard.getByRole('button').count(), 1);
     assert.equal(await renamedRankingCard.getByRole('button', { name: 'Edit', exact: true }).isEnabled(), true);
@@ -257,9 +321,9 @@ function submissionState() {
     await renamedRankingCard.locator('.badge').filter({ hasText: 'Closed' }).waitFor();
     assert.equal(await coordinator.getByRole('button', { name: /Start allocation|Reopen rankings/ }).count(), 0);
     await student.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await student.locator('.activity-deadline-notice .badge').filter({ hasText: 'Closed' }).waitFor();
-    assert.equal(await student.getByRole('button', { name: 'Withdraw ranking', exact: true }).isDisabled(), true);
-    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), true);
+    await student.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent === 'Withdraw' && button.disabled));
+    assert.equal(await student.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
+    assert.equal(await student.getByRole('button', { name: 'Submit', exact: true }).count(), 0);
     await renamedRankingCard.screenshot({ path: `${output}/ranking-deadline-expanded.png` });
 
     const lecturer = await pageFor('lecturer');

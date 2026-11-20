@@ -229,7 +229,7 @@ function CollaboratorProjectDetails({ projectId }) {
 
 const collaboratorProfileFields = {
   full_name: ['Full name', 160], organization: ['Organization', 255],
-  job_title: ['Job title / Position', 160], phone_number: ['Phone number', 50],
+  job_title: ['Position / Role', 160], phone_number: ['Phone number', 50],
   organization_address: ['Organization address', 500], availability: ['Availability', 500],
   expertise: ['Expertise / Areas of interest', 5000],
 };
@@ -270,7 +270,12 @@ export function CollaboratorProfile({ setCurrentPage, currentUser }) {
   async function saveProfile(event) {
     event.preventDefault();
     setError(''); setMessage('');
-    if (!validateNativeFields(formRef) || loading || loadError || saving) return;
+    if (loading || loadError || saving || !validateNativeFields(formRef)) return;
+    if (!profile.organization.trim()) {
+      setFieldErrors({ organization: 'Organization is required.' });
+      focusFirstInvalid(formRef);
+      return;
+    }
     setSaving(true); setFieldErrors({});
     try {
       const saved = await collaboratorProfileApi.updateMyProfile(profile);
@@ -287,8 +292,9 @@ export function CollaboratorProfile({ setCurrentPage, currentUser }) {
 
   function inputField(key) {
     const [label, maxLength] = collaboratorProfileFields[key];
-    return <Field label={label} required={key === 'full_name'} error={fieldErrors[key]}>
-      <input value={profile[key]} type={key === 'phone_number' ? 'tel' : 'text'} maxLength={maxLength} required={key === 'full_name'} onChange={event => updateField(key, event.target.value)} />
+    const required = key === 'full_name' || key === 'organization';
+    return <Field label={label} required={required} error={fieldErrors[key]}>
+      <input value={profile[key]} type={key === 'phone_number' ? 'tel' : 'text'} maxLength={maxLength} required={required} onChange={event => updateField(key, event.target.value)} />
     </Field>;
   }
 

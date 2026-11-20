@@ -8,8 +8,14 @@ import './PanelAssignmentPage.css';
 const statusLabels = { ready: 'Ready', published: 'Published' };
 const assignmentStatuses = ['All assignments', 'Pending', 'Ready', 'Published'];
 const statusTones = { Pending: 'gray', Ready: 'blue', Published: 'green' };
-const issueText = (issue) => typeof issue === 'string' ? issue : issue.message || issue.reason || issue.detail || 'Review this assignment.';
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+function getIssueMessages(issues) {
+  return (issues ?? [])
+    .map((issue) => [issue, issue?.message, issue?.reason, issue?.detail]
+      .find((value) => typeof value === 'string' && value.trim()))
+    .filter(Boolean);
+}
 
 function ReviewDialog({ title, children, onClose, busy, onConfirm, confirmLabel, disabled = false, compact = false }) {
   const dialogRef = useRef(null);
@@ -51,7 +57,7 @@ export default function PanelAssignmentPage() {
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [workingAction, setWorkingAction] = useState('');
-  const [publishSelection, setPublishSelection] = useState([]);
+  const [selectedAssignmentIds, setSelectedAssignmentIds] = useState([]);
   const [review, setReview] = useState(null);
   const [panelFieldErrors, setPanelFieldErrors] = useState([]);
   const memberEditorRef = useRef(null);
@@ -104,7 +110,7 @@ export default function PanelAssignmentPage() {
         ? [assignment.published_panel_one_user_id, assignment.published_panel_two_user_id]
         : assignment.status === 'published' ? [assignment.panel_one_user_id, assignment.panel_two_user_id] : [],
       publishedPanelNames: [assignment.published_panel_one_name, assignment.published_panel_two_name],
-      issues: assignment.issues || [],
+      issues: getIssueMessages(assignment.issues),
       needsValidation: ['needs_review', 'draft'].includes(assignment.status),
       status: statusLabels[assignment.status] || 'Pending',
     }));
@@ -119,25 +125,28 @@ export default function PanelAssignmentPage() {
       isAvailable: lecturer.is_available,
     })));
     setConflicts(data.conflicts || []);
-    setIssues(data.issues || []);
+    setIssues(getIssueMessages(data.issues));
     setPanelDraft(null);
     setPanelFieldErrors([]);
     setSelectedId((current) => nextRows.some((row) => row.projectAllocationId === current) ? current : nextRows[0]?.projectAllocationId || null);
-    setPublishSelection((current) => current.filter((id) => nextRows.some((row) => row.assignmentId === id && row.status === 'Ready')));
+    setSelectedAssignmentIds((current) => current.filter((id) => nextRows.some((row) => row.assignmentId === id && row.status === 'Ready')));
   }
 
-  function showError(error, fallback) {
+  function showError(error) {
+    const panelMessage = [400, 403, 404, 409].includes(error.status) && typeof error.detail === 'string'
+      ? error.detail.trim()
+      : '';
     setNoticeTone('warning');
-    setNotice(error.message || fallback);
+    setNotice(error.status === 401 ? 'Please sign in again.' : panelMessage || 'Something went wrong. Try again.');
     const returnedIssues = error.issues || error.detail?.issues;
-    if (Array.isArray(returnedIssues)) setIssues(returnedIssues);
+    if (Array.isArray(returnedIssues) && returnedIssues.length) setIssues(getIssueMessages(returnedIssues));
   }
 
   useEffect(() => {
     let active = true;
     panelApi.getCoordinatorAssignments()
       .then((data) => { if (active) applyPanelState(data); })
-      .catch((error) => { if (active) showError(error, 'Failed to load panel assignments.'); })
+      .catch((error) => { if (active) showError(error); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
@@ -152,16 +161,16 @@ export default function PanelAssignmentPage() {
     return '';
   }
 
-  async function generateAssignments(mode) {
+  async function generateAssignments(mode, assignmentIds = null) {
     if (busy) return;
     setWorkingAction('generate');
     try {
-      const data = await panelApi.generateAll(null, mode);
+      const data = await panelApi.generateAll(null, mode, assignmentIds);
       applyPanelState(data);
       setNoticeTone('success');
-      setNotice(`${plural(data.generated_count ?? 0, 'assignment')} ${mode === 'missing' ? 'generated' : 'rebalanced'} and validated. Review the panel members, then publish the ready assignments.`);
+      setNotice(`${plural(data.generated_count ?? 0, 'assignment')} ${mode === 'missing' ? 'generated' : 'rebalanced'}. Review and publish the ready assignments.`);
       setReview(null);
-    } catch (error) { showError(error, 'Failed to generate panel assignments.'); }
+    } catch (error) { showError(error); }
     finally { setWorkingAction(''); }
   }
 
@@ -194,16 +203,17 @@ export default function PanelAssignmentPage() {
       const data = await panelApi.validateAll(edits);
       applyPanelState(data);
       setNoticeTone('success');
-      setNotice('Changes saved and validated. Review and publish ready assignments to make them visible to students and lecturers.');
-    } catch (error) { showError(error, 'Panel assignment validation failed. Your changes have not been saved.'); }
+      setNotice('Changes saved');
+    } catch (error) { showError(error); }
     finally { setWorkingAction(''); }
   }
 
-  function openPublishReview() {
-    const targets = publishSelection.length ? readyRows.filter((row) => publishSelection.includes(row.assignmentId)) : readyRows;
+  function openAssignmentReview(type) {
+    const selectedOnly = selectedAssignmentIds.length > 0;
+    const targets = selectedOnly ? readyRows.filter((row) => selectedAssignmentIds.includes(row.assignmentId)) : readyRows;
     if (!targets.length || busy) return;
     setNotice('');
-    setReview({ type: 'publish', rows: targets });
+    setReview({ type, rows: targets, selectedOnly });
   }
 
   async function publishAssignments() {
@@ -212,11 +222,11 @@ export default function PanelAssignmentPage() {
     try {
       const data = await panelApi.publishAll(review.rows.map((row) => row.assignmentId), review.rows.map((row) => ({ assignment_id: row.assignmentId, panel_one_user_id: row.panelIds[0], panel_two_user_id: row.panelIds[1] })));
       applyPanelState(data);
-      setPublishSelection([]);
+      setSelectedAssignmentIds([]);
       setReview(null);
       setNoticeTone('success');
-      setNotice(`${plural(data.published_count ?? review.rows.length, 'assignment')} published. Students and lecturers can now see these panel members.`);
-    } catch (error) { showError(error, 'Failed to publish panel assignments.'); }
+      setNotice(`${plural(data.published_count ?? review.rows.length, 'assignment')} published.`);
+    } catch (error) { showError(error); }
     finally { setWorkingAction(''); }
   }
 
@@ -226,18 +236,18 @@ export default function PanelAssignmentPage() {
     try {
       applyPanelState(await panelApi.updateLecturerSetting(userId, setting));
       setNoticeTone('success');
-      setNotice('Lecturer settings saved. Review any affected assignments before publishing.');
-    } catch (error) { showError(error, 'Failed to save lecturer settings.'); }
+      setNotice('Supervisor workload save successfully.');
+    } catch (error) { showError(error); }
     finally { setWorkingAction(''); }
   }
 
-  function togglePublishSelection(id, checked) {
-    setPublishSelection((current) => checked ? [...new Set([...current, id])] : current.filter((item) => item !== id));
+  function toggleAssignmentSelection(id, checked) {
+    setSelectedAssignmentIds((current) => checked ? [...new Set([...current, id])] : current.filter((item) => item !== id));
   }
 
   const matchingReadyIds = filteredRows.filter((row) => row.status === 'Ready').map((row) => row.assignmentId);
-  const allMatchingSelected = matchingReadyIds.length > 0 && matchingReadyIds.every((id) => publishSelection.includes(id));
-  const someMatchingSelected = !allMatchingSelected && matchingReadyIds.some((id) => publishSelection.includes(id));
+  const allMatchingSelected = matchingReadyIds.length > 0 && matchingReadyIds.every((id) => selectedAssignmentIds.includes(id));
+  const someMatchingSelected = !allMatchingSelected && matchingReadyIds.some((id) => selectedAssignmentIds.includes(id));
   const publishRows = review?.type === 'publish' ? review.rows : [];
   const publishedAfterReview = new Map(lecturers.map((lecturer) => [lecturer.id, lecturer.published]));
   publishRows.forEach((row) => {
@@ -245,19 +255,19 @@ export default function PanelAssignmentPage() {
     row.panelIds.filter(Boolean).forEach((id) => publishedAfterReview.set(id, (publishedAfterReview.get(id) || 0) + 1));
   });
   const overCapacityAfterPublish = lecturers.filter((lecturer) => (publishedAfterReview.get(lecturer.id) || 0) > lecturer.capacity);
-  const reviewError = noticeTone === 'warning' && notice;
+  const reviewError = review && noticeTone === 'warning' && notice;
 
   return (
     <div className="project-browser-page coordinator-module-page panel-allocation-page panel-workflow-page">
       <section className="project-browser-hero compact-project-hero coordinator-module-hero"><div className="project-browser-hero-inner coordinator-hero-inner"><div><h1>Panel Allocation</h1><span><Breadcrumb>Panel Allocation</Breadcrumb></span></div></div></section>
       <section className="project-browser-content coordinator-module-content">
-        {notice && <div className={`panel-allocation-notice ${noticeTone}`} role={noticeTone === 'warning' ? 'alert' : 'status'}><span aria-hidden="true">{noticeTone === 'warning' ? '!' : '✓'}</span><p>{notice}</p><button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
+        {notice && !reviewError && <div className={`panel-allocation-notice ${noticeTone}`} role={noticeTone === 'warning' ? 'alert' : 'status'}><span aria-hidden="true">{noticeTone === 'warning' ? '!' : '✓'}</span><p>{notice}</p><button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
         <div className="panel-workflow-counts" role="group" aria-label="Panel assignment counts">
           <span><b>{pendingCount}</b> pending</span>
           <span><b>{readyRows.length}</b> ready</span>
           <span><b>{publishedCount}</b> published</span>
         </div>
-        {issues.length > 0 && <details className="panel-issues" open><summary>{plural(issues.length, 'allocation issue')} to review</summary><ul>{issues.map((issue, index) => <li key={index}>{issueText(issue)}</li>)}</ul></details>}
+        {issues.length > 0 && <details className="panel-issues" open><summary>{plural(issues.length, 'allocation issue')} to review</summary><ul>{issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul></details>}
         <div className="panel-allocation-workspace">
           <Card className="panel-assignment-list-card">
             <div className="panel-table-toolbar">
@@ -272,7 +282,7 @@ export default function PanelAssignmentPage() {
                 </select>
               </label>
             </div>
-            {publishSelection.length > 0 && <div className="panel-batch-help"><span>{plural(publishSelection.length, 'assignment')} selected to publish</span><button type="button" className="panel-text-button" onClick={() => setPublishSelection([])} disabled={busy}>Clear selection</button></div>}
+            {selectedAssignmentIds.length > 0 && <div className="panel-batch-help"><span>{plural(selectedAssignmentIds.length, 'assignment')} selected</span><button type="button" className="panel-text-button" onClick={() => setSelectedAssignmentIds([])} disabled={busy}>Clear selection</button></div>}
             <div ref={assignmentListRef} className="panel-assignment-table-shell" role="region" aria-label="Assignment list" tabIndex={0}>
               <table className="panel-assignment-table" role="table">
                 <thead role="rowgroup"><tr role="row">
@@ -281,7 +291,7 @@ export default function PanelAssignmentPage() {
                       <input type="checkbox" aria-label="Select all matching ready assignments" title="Select all matching ready assignments"
                         checked={allMatchingSelected} ref={(input) => { if (input) input.indeterminate = someMatchingSelected; }}
                         disabled={!matchingReadyIds.length || busy}
-                        onChange={(event) => setPublishSelection((current) => event.target.checked ? [...new Set([...current, ...matchingReadyIds])] : current.filter((id) => !matchingReadyIds.includes(id)))} />
+                        onChange={(event) => setSelectedAssignmentIds((current) => event.target.checked ? [...new Set([...current, ...matchingReadyIds])] : current.filter((id) => !matchingReadyIds.includes(id)))} />
                       <span>Select ready</span>
                     </label>
                   </th>
@@ -293,7 +303,7 @@ export default function PanelAssignmentPage() {
                 </tr></thead>
                 <tbody role="rowgroup">{filteredRows.map((row) => (
                   <tr role="row" key={row.projectAllocationId} className={row.projectAllocationId === selected?.projectAllocationId ? 'is-selected' : ''} onClick={() => setSelectedId(row.projectAllocationId)}>
-                    <td role="cell" className="panel-selection-cell" onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${row.student} for publication`} checked={publishSelection.includes(row.assignmentId)} disabled={row.status !== 'Ready' || busy} onChange={(event) => togglePublishSelection(row.assignmentId, event.target.checked)} /></td>
+                    <td role="cell" className="panel-selection-cell" onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${row.student}`} checked={selectedAssignmentIds.includes(row.assignmentId)} disabled={row.status !== 'Ready' || busy} onChange={(event) => toggleAssignmentSelection(row.assignmentId, event.target.checked)} /></td>
                     <td role="cell" className="panel-student-cell">
                       <div className="panel-student-name">
                         <button type="button" className="panel-student-button" aria-label={`Review ${row.student}'s panel assignment`} aria-pressed={row.projectAllocationId === selected?.projectAllocationId} onClick={(event) => { event.stopPropagation(); setSelectedId(row.projectAllocationId); }}>{row.student}</button>
@@ -310,8 +320,8 @@ export default function PanelAssignmentPage() {
                   </tr>
                 ))}</tbody>
               </table>
-              {loading && <div className="panel-empty-state">Loading panel assignments…</div>}
-              {!loading && !filteredRows.length && <div className="panel-empty-state">{rows.length ? 'No assignments match your search and filters.' : 'No confirmed student project allocations yet.'}</div>}
+              {loading && <div className="panel-empty-state">Loading…</div>}
+              {!loading && !filteredRows.length && <div className="panel-empty-state">{rows.length ? 'No assignments match.' : 'No confirmed student project allocations yet.'}</div>}
             </div>
           </Card>
 
@@ -322,8 +332,7 @@ export default function PanelAssignmentPage() {
                   const reason = optionReason(lecturer, slot);
                   return <option key={lecturer.id} value={lecturer.id} disabled={Boolean(reason)}>{lecturer.name} · {lecturer.assigned}/{lecturer.capacity}{reason ? ` · ${reason}` : lecturer.assigned >= lecturer.capacity && !selected.panelIds.includes(lecturer.id) ? ' · at capacity' : ''}</option>;
                 })}</select></Field>)}
-                {selected.issues.length > 0 && <ul className="panel-inline-issues">{selected.issues.map((issue, index) => <li key={index}>{issueText(issue)}</li>)}</ul>}
-                {selected.needsValidation && !selected.issues.length && <p className="panel-muted-note">Validate these panel members before publishing.</p>}
+                {selected.issues.length > 0 && <ul className="panel-inline-issues">{selected.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
                 <div className="panel-editor-validation-action"><button type="button" className="secondary-btn full" disabled={busy || (!currentDraft && !needsValidation)} onClick={validateAssignments}>Save changes</button></div>
               </div>
             ) : <div className="panel-empty-state">{rows.length ? 'Find an assignment to review its panel members.' : 'Select a confirmed student project to assign panels.'}</div>}
@@ -341,11 +350,11 @@ export default function PanelAssignmentPage() {
             <button type="button" className="secondary-btn" disabled={busy || !missingCount} onClick={() => generateAssignments('missing')}>
               {workingAction === 'generate' && !review ? 'Generating…' : 'Fill missing panels'}
             </button>
-            <button type="button" className="panel-text-button" disabled={busy || !readyRows.length} onClick={() => { setNotice(''); setReview({ type: 'rebalance' }); }}>
-              Rebalance
+            <button type="button" className="panel-text-button" disabled={busy || !readyRows.length} onClick={() => openAssignmentReview('rebalance')}>
+              {selectedAssignmentIds.length ? `Rebalance selected (${selectedAssignmentIds.length})` : 'Rebalance'}
             </button>
-            <button type="button" className="primary-btn" disabled={busy || !readyRows.length} onClick={openPublishReview}>
-              {publishSelection.length ? `Publish selected (${publishSelection.length})` : 'Publish'}
+            <button type="button" className="primary-btn" disabled={busy || !readyRows.length} onClick={() => openAssignmentReview('publish')}>
+              {selectedAssignmentIds.length ? `Publish selected (${selectedAssignmentIds.length})` : 'Publish'}
             </button>
           </div>
         </div>
@@ -367,9 +376,9 @@ export default function PanelAssignmentPage() {
       )}
       {review?.type === 'rebalance' && (
         <ReviewDialog title="Rebalance Ready assignments" onClose={() => setReview(null)} busy={Boolean(workingAction)}
-          onConfirm={() => generateAssignments('rebalance_ready')} confirmLabel="Rebalance">
+          onConfirm={() => generateAssignments('rebalance_ready', review.rows.map((row) => row.assignmentId))} confirmLabel="Rebalance">
           {reviewError && <div className="panel-dialog-warning" role="alert">{reviewError}</div>}
-          <p>Rebalance panels for all <strong>{plural(readyRows.length, 'Ready assignment')}</strong>, including saved replacements for published panels.</p>
+          <p>Rebalance panels for {review.selectedOnly ? '' : 'all '}<strong>{plural(review.rows.length, review.selectedOnly ? 'selected Ready assignment' : 'Ready assignment')}</strong>.</p>
         </ReviewDialog>
       )}
     </div>

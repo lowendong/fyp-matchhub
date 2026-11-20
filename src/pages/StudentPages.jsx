@@ -3,8 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { authStorage, studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
 import ActivityDeadlineNotice, { ActivityDeadlineReason, InformationNotice } from '../components/ActivityDeadlineNotice.jsx';
-import { formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
-import { projects } from '../data/mockData.js';
+import { ACADEMIC_SUBMISSION_OPTIONS, calendarDeadlineStatus, formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import ApplicationRoundStatus from '../components/ApplicationRoundStatus.jsx';
 import { getOwnProposals, useApplicationState } from '../services/applicationState.js';
 import { showAlert, confirmAction } from '../services/appDialogs.js';
@@ -13,6 +12,8 @@ import { ProjectCategoryIcon } from '../components/DepartmentTabs.jsx';
 import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
 
 const NO_PROJECT_EXPERIENCE = 'No prior project, internship, or research experience';
+const DASHBOARD_MATCHES_CACHE_KEY = 'studentDashboardMatches';
+const DASHBOARD_MATCHES_CACHE_MS = 5 * 60_000;
 
 function getCurrentUserDisplayName(currentUser, fallback = 'Student') {
   const fullName = currentUser?.full_name || currentUser?.name;
@@ -21,19 +22,130 @@ function getCurrentUserDisplayName(currentUser, fallback = 'Student') {
   return (fullName || splitName || fallback).trim();
 }
 
+function useStudentDashboardProjects(studentId) {
+  const cacheKey = `${DASHBOARD_MATCHES_CACHE_KEY}:${studentId}`;
+  const [profile, setProfile] = useState(null);
+  const [approvedTitles, setApprovedTitles] = useState(null);
+  const [matches, setMatches] = useState(() => readSessionCache(cacheKey, null)?.matches ?? null);
+  const [matchesRefreshing, setMatchesRefreshing] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [matchesError, setMatchesError] = useState('');
+
+  useEffect(() => {
+    if (studentId == null) return;
+    let active = true;
+    let fetching = false;
+    let snapshot = readSessionCache(cacheKey, null);
+
+    async function refresh() {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const [profileResult, titlesResult] = await Promise.allSettled([
+          studentProfileApi.getMyProfile(), fypTitleApi.getApprovedTitlesForStudent(),
+        ]);
+        if (!active) return;
+
+        const nextProfile = profileResult.value;
+        const nextTitles = Array.isArray(titlesResult.value) ? titlesResult.value : null;
+        setProfile(nextProfile ?? null);
+        setProfileError(Number.isFinite(nextProfile?.submission_completion_percent) ? '' : 'Unable to load profile completion.');
+        setApprovedTitles(nextTitles ?? null);
+        if (!nextProfile || !nextTitles) {
+          setMatchesError('Unable to load project matches.');
+          return;
+        }
+
+        const revision = JSON.stringify([nextProfile.updated_at, nextTitles.map(title => [title.id, title.updated_at])]);
+        setMatchesError('');
+        if (snapshot?.revision === revision && Date.now() - snapshot.savedAt < DASHBOARD_MATCHES_CACHE_MS) return;
+
+        setMatchesRefreshing(true);
+        const results = nextTitles.length ? await suitabilityApi.getMyProjectSuitability({ summaryLimit: 2 }) : [];
+        if (!active) return;
+        const titlesById = new Map(nextTitles.map(title => [String(title.id), title]));
+        const topMatches = results
+          .filter(item => Number.isFinite(item.suitability_score) && titlesById.has(String(item.project_id)))
+          .sort((left, right) => right.suitability_score - left.suitability_score || left.project_id - right.project_id)
+          .slice(0, 2)
+          .map(item => {
+            const { id, title, lecturer_name } = titlesById.get(String(item.project_id));
+            return { id, title, lecturer_name, score: item.suitability_score };
+          });
+        snapshot = { revision, matches: topMatches, savedAt: Date.now() };
+        writeSessionCache(cacheKey, snapshot);
+        setMatches(topMatches);
+      } catch {
+        if (active) setMatchesError('Unable to load project matches.');
+      } finally {
+        fetching = false;
+        if (active) setMatchesRefreshing(false);
+      }
+    }
+
+    function refreshWhenVisible() {
+      if (document.visibilityState === 'visible') refresh();
+    }
+
+    refresh();
+    const poll = setInterval(refreshWhenVisible, 15000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      active = false;
+      clearInterval(poll);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [cacheKey, studentId]);
+
+  const visibleMatches = (matches ?? []).filter(match => !approvedTitles || approvedTitles.some(title => isSameTitleId(title.id, match.id)));
+  return { profile, profileError, approvedTitles, matches: visibleMatches, matchesError,
+    matchesLoading: !visibleMatches.length && (matchesRefreshing || (matches === null && !matchesError)),
+    matchesRefreshing: visibleMatches.length > 0 && (!approvedTitles || matchesRefreshing) && !matchesError,
+  };
+}
+
 export function StudentDashboard({ setCurrentPage, currentUser }) {
-  const { getPolicy } = useActivityPolicies();
-  const simpleMatches = projects.slice(0, 2);
   const welcomeName = getCurrentUserDisplayName(currentUser);
+  const { state: application, error: rankingError, loading: rankingLoading } = useApplicationState();
+  const { profile, profileError, approvedTitles, matches, matchesError, matchesLoading, matchesRefreshing } = useStudentDashboardProjects(currentUser?.id);
+  const currentRound = application?.application_round;
+  const [draft, setDraft] = useState(null);
   const [latestAnnouncements, setLatestAnnouncements] = useState([]);
   const [announcementsLoading, setAnnouncementsLoading] = useState(true);
   const [announcementsError, setAnnouncementsError] = useState('');
   const [deadlineEvents, setDeadlineEvents] = useState([]);
   const [deadlinesLoading, setDeadlinesLoading] = useState(true);
   const [deadlinesError, setDeadlinesError] = useState('');
+  const [deadlineNow, setDeadlineNow] = useState(Date.now);
+  const openDeadlines = deadlineEvents.filter(deadline => calendarDeadlineStatus(deadline, deadlineNow) === 'Open');
   const [projectInformation, setProjectInformation] = useState(null);
   const [projectLoading, setProjectLoading] = useState(true);
   const [projectError, setProjectError] = useState('');
+
+  useEffect(() => {
+    if (!currentRound) return;
+    function refreshDraft() {
+      setDraft({ round: currentRound, choices: readRankingDraftChoices(currentUser, currentRound) || [] });
+    }
+    refreshDraft();
+    window.addEventListener('storage', refreshDraft);
+    return () => window.removeEventListener('storage', refreshDraft);
+  }, [currentRound, currentUser]);
+
+  const draftChoices = draft?.round === currentRound && !application?.has_title && application?.selected_pathway !== 'pathway2'
+    ? draft?.choices || [] : [];
+  const validDraftChoices = draftChoices.length && approvedTitles && profile?.programme
+    ? filterChoicesByAvailableTitles(draftChoices, filterAvailableTitlesByProgramme(approvedTitles, profile.programme)) : draftChoices;
+  const draftCount = new Set(validDraftChoices.filter(Boolean).map(choice => choice.id ?? choice.title)).size;
+  const submittedCount = application?.rounds?.find(round => round.application_round === currentRound)?.rankings?.length ?? 0;
+  const rankingCount = submittedCount || draftCount;
+  const profilePercent = profile?.submission_completion_percent;
+  const profileMessage = profileError || (!profile ? 'Loading profile...' : profilePercent < 100 ? 'Required profile fields' : '');
+  const rankingMessage = rankingError ? 'Unable to load rankings.'
+    : rankingLoading ? 'Loading ranking...'
+    : !submittedCount && draftCount ? 'Draft saved on this device' : '';
 
   useEffect(() => {
     async function loadProjectInformation() {
@@ -55,20 +167,21 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
 
   useEffect(() => {
     let cancelled = false;
-    let requestId = 0;
+    let fetching = false;
     async function loadAnnouncements() {
-      const currentRequest = ++requestId;
+      if (fetching) return;
+      fetching = true;
       try {
-        setAnnouncementsLoading(true);
-        setAnnouncementsError('');
         const data = await announcementApi.listForStudent();
-        if (cancelled || currentRequest !== requestId) return;
+        if (cancelled) return;
         setLatestAnnouncements(Array.isArray(data) ? data : []);
+        setAnnouncementsError('');
       } catch (loadError) {
-        if (cancelled || currentRequest !== requestId) return;
+        if (cancelled) return;
         setAnnouncementsError(loadError.message || 'Failed to load announcements.');
       } finally {
-        if (!cancelled && currentRequest === requestId) setAnnouncementsLoading(false);
+        fetching = false;
+        if (!cancelled) setAnnouncementsLoading(false);
       }
     }
 
@@ -86,20 +199,45 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
   }, [currentUser?.id]);
 
   useEffect(() => {
+    let active = true;
+    let latestRequest = 0;
+
     async function loadDeadlines() {
+      const requestId = ++latestRequest;
       try {
-        setDeadlinesLoading(true);
-        setDeadlinesError('');
         const data = await deadlineApi.listForStudent();
+        if (!active || requestId !== latestRequest) return;
         setDeadlineEvents(Array.isArray(data) ? data : []);
+        setDeadlinesError('');
       } catch (loadError) {
-        setDeadlinesError(loadError.message || 'Failed to load deadlines.');
+        if (active && requestId === latestRequest) setDeadlinesError(loadError.message || 'Failed to load deadlines.');
       } finally {
-        setDeadlinesLoading(false);
+        if (active && requestId === latestRequest) setDeadlinesLoading(false);
       }
     }
 
+    function refreshWhenVisible() {
+      if (document.visibilityState === 'visible') {
+        setDeadlineNow(Date.now());
+        loadDeadlines();
+      }
+    }
+
+    setDeadlineEvents([]);
+    setDeadlinesLoading(true);
+    setDeadlinesError('');
     loadDeadlines();
+    const poll = setInterval(refreshWhenVisible, 15000);
+    const tick = setInterval(() => setDeadlineNow(Date.now()), 1000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      active = false;
+      clearInterval(poll);
+      clearInterval(tick);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, [currentUser?.id]);
 
   function formatAnnouncementDate(value, timeOnly = false) {
@@ -113,32 +251,6 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
             : { day: 'numeric', month: 'short', year: 'numeric' }),
           timeZone: 'Asia/Kuala_Lumpur',
         }).format(date);
-  }
-
-  function formatDeadlineDate(value) {
-    if (!value) return 'Not set';
-    const date = new Date(`${value}T00:00:00+08:00`);
-    return Number.isNaN(date.getTime())
-      ? 'Not set'
-      : date.toLocaleDateString('en-MY', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          timeZone: 'Asia/Kuala_Lumpur',
-        });
-  }
-
-  function getDeadlineStatus(value) {
-    if (!value) return 'Not set';
-    const malaysiaToday = new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      timeZone: 'Asia/Kuala_Lumpur',
-    }).format(new Date());
-    if (value < malaysiaToday) return 'Closed';
-    if (value === malaysiaToday) return 'Due today';
-    return 'Upcoming';
   }
 
   return (
@@ -201,9 +313,7 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
              
             </div>
             <div className="dashboard-deadline-list">
-              {deadlineEvents.map((deadline) => {
-                const status = livePolicyState(deadline).status;
-                const tone = status === 'Open' ? 'green' : status === 'Closed' ? 'red' : status === 'Not open yet' ? 'amber' : 'gray';
+              {openDeadlines.map((deadline) => {
                 const deadlineValue = deadline.closes_at || deadline.deadline_date;
                 const [dateLabel, timeLabel] = formatMalaysiaTime(deadlineValue, { compact: true, includeTimezone: false }).split(', ');
                 return (
@@ -211,9 +321,12 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
                     <div className="dashboard-deadline-heading">
                       <strong>{deadline.title}</strong>
                       {['student_ranking', 'lecturer_ranking_review'].includes(deadline.activity_id) && <small>Round {deadline.application_round || 1}</small>}
+                      {ACADEMIC_SUBMISSION_OPTIONS.some(([activity]) => activity === deadline.activity_id) && <small>
+                        {deadline.project_phase ? `Academic Project ${deadline.project_phase}` : 'Academic Projects 1 & 2'}
+                      </small>}
                     </div>
                     <div className="dashboard-deadline-meta">
-                      <Badge tone={tone}>{status === 'Not open yet' ? 'Upcoming' : status}</Badge>
+                      <Badge tone="green">Open</Badge>
                       <time className="dashboard-deadline-datetime" dateTime={deadlineValue || undefined}>
                         <span>{dateLabel}</span>
                         {timeLabel && <span>{timeLabel}</span>}
@@ -224,8 +337,8 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
               })}
               {deadlinesLoading && <p className="empty-note">Loading deadlines...</p>}
               {deadlinesError && <p className="empty-note">{deadlinesError}</p>}
-              {!deadlinesLoading && !deadlinesError && deadlineEvents.length === 0 && (
-                <p className="empty-note">No deadline has been scheduled yet.</p>
+              {!deadlinesLoading && !deadlinesError && openDeadlines.length === 0 && (
+                <p className="empty-note">No deadlines are open right now.</p>
               )}
             </div>
           </Card>
@@ -233,14 +346,18 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
           <div className="dashboard-mini-grid dashboard-mini-grid-two">
             <Card className="dashboard-mini-card">
               <span>Profile Completion</span>
-              <strong>86%</strong>
-              <p>Documents verified</p>
+              <div className="dashboard-mini-value">
+                <strong>{Number.isFinite(profilePercent) ? `${profilePercent}%` : '—'}</strong>
+                {profileMessage && <p>{profileMessage}</p>}
+              </div>
               <button className="ghost-btn small" onClick={() => setCurrentPage('profile')}>View profile</button>
             </Card>
             <Card className="dashboard-mini-card">
               <span>Ranked Projects</span>
-              <strong>3 / 5</strong>
-              <p>Draft saved</p>
+              <div className="dashboard-mini-value">
+                <strong>{!rankingLoading && !rankingError && currentRound ? `${rankingCount} / ${RANKING_CHOICE_LIMIT}` : '—'}</strong>
+                {rankingMessage && <p>{rankingMessage}</p>}
+              </div>
               <button className="ghost-btn small" onClick={() => setCurrentPage('applicationPath')}>Open application</button>
             </Card>
           </div>
@@ -301,14 +418,18 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
             </div>
 
             <div className="simple-match-list compact-match-list one-column-match-list">
-              {simpleMatches.map((project) => (
-                <button key={project.id} className="simple-match-row" onClick={() => setCurrentPage('browse')}>
+              {matchesLoading && <p className="empty-note">Loading project matches...</p>}
+              {matchesRefreshing && <p className="empty-note" role="status">Updating project matches...</p>}
+              {matchesError && <p className="empty-note" role="status">{matches.length ? 'Unable to refresh project matches. Showing your last results.' : matchesError}</p>}
+              {!matchesLoading && !matchesError && !matches.length && <p className="empty-note">No scored projects are available yet.</p>}
+              {matches.map(project => (
+                <button key={project.id} type="button" className="simple-match-row" onClick={() => setCurrentPage('browseProjectDetail', { titleId: project.id })}>
                   <div>
                     <strong>{project.title}</strong>
-                    <span>{project.supervisor}</span>
+                    <span>{project.lecturer_name}</span>
                   </div>
                   <div className="simple-match-score">
-                    <strong>{project.suitability}%</strong>
+                    <strong>{project.score}%</strong>
                     <span>Suitability</span>
                   </div>
                 </button>
@@ -354,9 +475,9 @@ const projectCategories = [
 
 const APPROVED_TITLES_CACHE_KEY = 'studentApprovedTitlesCache';
 const SUITABILITY_CACHE_KEY = 'studentSuitabilityCacheExperienceV1';
-const RANKINGS_CACHE_KEY = 'studentRankingsCache';
 const RANKING_DRAFT_CACHE_KEY = 'studentRankingDraftCache';
 const PENDING_RANKING_CHOICE_CACHE_KEY = 'studentPendingRankingChoice';
+const RANKING_CHOICE_LIMIT = 5;
 
 function readSessionCache(key, fallback) {
   try {
@@ -387,8 +508,9 @@ function readLocalCache(key, fallback) {
 function writeLocalCache(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // ignore cache error
+    return false;
   }
 }
 
@@ -403,6 +525,43 @@ function removeLocalCache(key) {
 function getStudentScopedCacheKey(key, currentUser) {
   const userKey = currentUser?.id || currentUser?.email || 'anonymous';
   return `${key}:${userKey}`;
+}
+
+function getRankingDraftCacheKey(currentUser, round) {
+  return `${getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser)}:round-${round || 1}`;
+}
+
+function normalizeRankingChoices(value) {
+  const choices = Array.isArray(value) ? value : [];
+  return Array.from({ length: RANKING_CHOICE_LIMIT }, (_, index) => {
+    const choice = choices[index];
+    if (typeof choice === 'string' && choice) return { title: choice };
+    if (typeof choice?.title === 'string' && choice.title) return { id: choice.id, title: choice.title, supervisor: choice.supervisor };
+    return null;
+  });
+}
+
+function readRankingDraftChoices(currentUser, round, { migrateLegacy = false } = {}) {
+  const key = getRankingDraftCacheKey(currentUser, round);
+  let draft = readLocalCache(key, null);
+  if (draft === null && round === 1) {
+    const legacyKey = getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser);
+    draft = readLocalCache(legacyKey, null);
+    if (migrateLegacy && draft !== null && writeLocalCache(key, draft)) {
+      removeLocalCache(legacyKey);
+    }
+  }
+  const choices = Array.isArray(draft) ? draft : draft?.choices;
+  return Array.isArray(choices) ? normalizeRankingChoices(choices) : null;
+}
+
+function filterChoicesByAvailableTitles(choices, titles) {
+  return choices.filter(choice => findRankingChoice(choice, titles));
+}
+
+function findRankingChoice(choice, titles) {
+  if (!choice) return undefined;
+  return titles.find(title => choice.id == null ? title.title === choice.title : isSameTitleId(title.id, choice.id));
 }
 
 function isSameTitleId(left, right) {
@@ -422,34 +581,13 @@ function isValidPendingRankingChoice(choice) {
   return Number.isInteger(rank) && rank >= 1 && rank <= 5 && titleId !== undefined && titleId !== null && titleId !== '';
 }
 
-function mergeRankingsWithChoice(rankings, choice) {
-  const baseRankings = Array.isArray(rankings) ? rankings : [];
-
-  if (!isValidPendingRankingChoice(choice)) {
-    return baseRankings;
-  }
-
-  const rank = Number(choice.choice);
-  const titleId = choice.fyp_title_id;
-  const nextRankings = baseRankings.filter(
-    (ranking) => Number(ranking.rank_position) !== rank && !isSameTitleId(ranking.fyp_title_id, titleId)
-  );
-
-  return [
-    ...nextRankings,
-    { rank_position: rank, fyp_title_id: titleId, application_round: choice.application_round || 1 },
-  ].sort((left, right) => Number(left.rank_position) - Number(right.rank_position));
-}
-
-function buildChoicesFromRankings(rankings, titles) {
-  const savedChoices = ['', '', '', '', ''];
+function buildChoicesFromRankings(rankings) {
+  const savedChoices = normalizeRankingChoices([]);
 
   rankings.forEach((ranking) => {
     const index = Number(ranking.rank_position) - 1;
-    const matchedProject = titles.find((project) => isSameTitleId(project.id, ranking.fyp_title_id));
-
-    if (index >= 0 && index < 5 && matchedProject) {
-      savedChoices[index] = matchedProject.title;
+    if (index >= 0 && index < RANKING_CHOICE_LIMIT) {
+      savedChoices[index] = { id: ranking.fyp_title_id, title: ranking.project_title, supervisor: ranking.supervisor_name };
     }
   });
 
@@ -532,7 +670,7 @@ function getProjectRankingMessage(policy) {
   return messages[policy.reason] || policy.reason;
 }
 
-export function BrowseProjects({ currentUser, setCurrentPage, routeParams = {} }) {
+export function BrowseProjects({ currentUser, setCurrentPage, routeParams = {}, detailBackPage = 'browse' }) {
   const linkedTitleId = routeParams.titleId;
   const location = useLocation();
   const titlePreview = location.state?.rankedTitlePreview;
@@ -733,7 +871,7 @@ useEffect(() => {
 }, [linkedTitleId]);
 
   function isProjectInRankingDepartment(project) {
-    if (!project || !studentProgramme || !rankingPolicy.can_submit) return false;
+    if (!project || !studentProgramme || !rankingPolicy.can_submit || rankingPolicy.has_submission) return false;
 
     return normalizeDepartment(project.area) === normalizeDepartment(studentProgramme);
   }
@@ -757,13 +895,9 @@ useEffect(() => {
     const pendingChoice = {
       choice,
       fyp_title_id: rankingDialogProject.id,
-      title: rankingDialogProject.title,
+      student_id: currentUser?.id,
       application_round: rankingPolicy.application_round,
     };
-    const currentRankings = readSessionCache(RANKINGS_CACHE_KEY, []);
-    const nextRankings = mergeRankingsWithChoice(currentRankings, pendingChoice);
-
-    writeSessionCache(RANKINGS_CACHE_KEY, nextRankings);
     writeSessionCache(PENDING_RANKING_CHOICE_CACHE_KEY, pendingChoice);
     setRankingDialogProject(null);
     setCurrentPage('ranking');
@@ -787,7 +921,7 @@ useEffect(() => {
             </div>
             <span><Breadcrumb>Project • Project Details</Breadcrumb></span>
             <div className="hero-back-row">
-              <button type="button" className="secondary-btn back-inline-btn back-only-btn" aria-label={linkedTitleId ? 'Back to application results' : undefined} onClick={() => linkedTitleId ? setCurrentPage('status') : setDetailProject(null)}>←</button>
+              <button type="button" className="secondary-btn back-inline-btn back-only-btn" aria-label={detailBackPage === 'status' ? 'Back to application results' : 'Back to projects'} onClick={() => linkedTitleId ? setCurrentPage(detailBackPage) : setDetailProject(null)}>←</button>
             </div>
           </div>
         </section>
@@ -818,10 +952,10 @@ useEffect(() => {
             </div>
 
             <div className="detail-grid clean-detail-grid student-project-detail-grid">
-              <div className="supervisor-detail-row"><span>Supervisor</span><strong>{detailProject.supervisor}</strong></div>
-              <div><span>No of Student</span><strong>{detailProject.allocated}/{detailProject.quota}</strong></div>
-              <div><span>Student Name</span><strong>{detailProject.studentNames.length ? detailProject.studentNames.join(', ') : 'Not assigned'}</strong></div>
-              <div><span>Potential Collaborators</span><strong>{collaborators.join(', ')}</strong></div>
+              <div className="supervisor-detail-row"><strong>Supervisor</strong><span>{detailProject.supervisor}</span></div>
+              <div><strong>No of Student</strong><span>{detailProject.allocated}/{detailProject.quota}</span></div>
+              <div><strong>Student Name</strong><span>{detailProject.studentNames.length ? detailProject.studentNames.join(', ') : 'Not assigned'}</span></div>
+              <div><strong>Potential Collaborators</strong><span>{collaborators.join(', ')}</span></div>
             </div>
 
             <SectionTitle title="Requirements" />
@@ -889,7 +1023,9 @@ useEffect(() => {
               <div className="form-alert info">
                 {!rankingPolicy.can_submit
                   ? getProjectRankingMessage(rankingPolicy)
-                  : 'You can only rank titles from your department.'}
+                  : rankingPolicy.has_submission
+                    ? 'Withdraw your submitted preference list before editing it.'
+                    : 'You can only rank titles from your department.'}
               </div>
             )}
           </Card>}
@@ -1007,7 +1143,7 @@ useEffect(() => {
                 ))}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan="6" className="empty-table-message">No project title found for this category.</td>
+                    <td colSpan="6" className="empty-table-message">No project title found.</td>
                   </tr>
                 )}
               </tbody>
@@ -1018,9 +1154,17 @@ useEffect(() => {
               <span>Showing {projectPageStart + 1}–{projectPageStart + visibleProjects.length} of {filtered.length} projects</span>
               {projectPageCount > 1 && (
                 <nav aria-label="Project list pages">
-                  <button type="button" className="secondary-btn small" disabled={activeProjectPage === 1} onClick={() => setProjectPage(activeProjectPage - 1)}>Previous</button>
-                  <span>Page {activeProjectPage} of {projectPageCount}</span>
-                  <button type="button" className="secondary-btn small" disabled={activeProjectPage === projectPageCount} onClick={() => setProjectPage(activeProjectPage + 1)}>Next</button>
+                  <button type="button" className="secondary-btn small project-pagination-arrow" aria-label="Previous page" title="Previous page" disabled={activeProjectPage === 1} onClick={() => setProjectPage(activeProjectPage - 1)}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m14 6-6 6 6 6" />
+                    </svg>
+                  </button>
+                  <span aria-live="polite">Page {activeProjectPage} of {projectPageCount}</span>
+                  <button type="button" className="secondary-btn small project-pagination-arrow" aria-label="Next page" title="Next page" disabled={activeProjectPage === projectPageCount} onClick={() => setProjectPage(activeProjectPage + 1)}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m10 6 6 6-6 6" />
+                    </svg>
+                  </button>
                 </nav>
               )}
             </div>
@@ -1219,106 +1363,29 @@ function convertProposalLecturer(lecturer) {
 export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
   const rankingPolicy = getPolicy('student_ranking');
-  const [savedSubmission, setSavedSubmission] = useState(false);
-  const [choices, setChoices] = useState(['', '', '', '', '']);
+  const rankingRound = rankingPolicy.application_round;
+  const [rankingSubmission, setRankingSubmission] = useState(null);
+  const [choices, setChoices] = useState(() => normalizeRankingChoices([]));
+  const [draftSaved, setDraftSaved] = useState(false);
   const [rankingTitles, setRankingTitles] = useState([]);
-  const [submitted, setSubmitted] = useState(false);
   const [rankingPopupMessage, setRankingPopupMessage] = useState('');
   const [rankingError, setRankingError] = useState('');
   const [rankingFieldErrors, setRankingFieldErrors] = useState({});
   const rankingChoicesRef = useRef(null);
   const [rankingLoading, setRankingLoading] = useState(false);
-  const [loadedRankingRound, setLoadedRankingRound] = useState(null);
   const [rankingBlockedByProposal, setRankingBlockedByProposal] = useState(false);
   const [profileMissingFields, setProfileMissingFields] = useState(null);
-  const rankingDraftCacheKey = `${getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser)}:round-${rankingPolicy.application_round || 1}`;
-
-  function getBlankRankingChoices() {
-    return ['', '', '', '', ''];
-  }
-
-  function normalizeRankingChoices(value) {
-    const source = Array.isArray(value) ? value : [];
-    const normalized = source.slice(0, 5).map((choice) => (typeof choice === 'string' ? choice : ''));
-
-    while (normalized.length < 5) {
-      normalized.push('');
-    }
-
-    return normalized;
-  }
-
-  function hasRankingChoices(value) {
-    return normalizeRankingChoices(value).some(Boolean);
-  }
-
-  function readRankingDraftChoices() {
-    let cachedDraft = readLocalCache(rankingDraftCacheKey, null);
-    if (cachedDraft === null && rankingPolicy.application_round === 1) {
-      const legacyKey = getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser);
-      cachedDraft = readLocalCache(legacyKey, null);
-      if (cachedDraft !== null) {
-        writeLocalCache(rankingDraftCacheKey, cachedDraft);
-        removeLocalCache(legacyKey);
-      }
-    }
-    return normalizeRankingChoices(Array.isArray(cachedDraft) ? cachedDraft : cachedDraft?.choices);
-  }
+  const rankingDraftCacheKey = getRankingDraftCacheKey(currentUser, rankingRound);
+  const rankingReady = rankingSubmission?.round === rankingRound && Boolean(rankingRound);
+  const submittedRankings = rankingReady ? rankingSubmission.rows : [];
+  const savedSubmission = submittedRankings.length > 0;
+  const choicesLocked = savedSubmission || !rankingReady || rankingLoading;
 
   function saveRankingDraftChoices(nextChoices) {
-    writeLocalCache(rankingDraftCacheKey, {
+    return writeLocalCache(rankingDraftCacheKey, {
       choices: normalizeRankingChoices(nextChoices),
       savedAt: new Date().toISOString(),
     });
-  }
-
-  function filterChoicesByAvailableTitles(nextChoices, titles) {
-    const availableTitles = new Set(titles.map((title) => title.title));
-
-    return normalizeRankingChoices(nextChoices).map((choice) => (
-      choice && availableTitles.has(choice) ? choice : ''
-    ));
-  }
-
-  function applyPendingChoiceToChoices(baseChoices, pendingChoice, titles) {
-    const nextChoices = normalizeRankingChoices(baseChoices);
-
-    if (!isValidPendingRankingChoice(pendingChoice)) {
-      return nextChoices;
-    }
-
-    const matchedTitle = titles.find((title) => isSameTitleId(title.id, pendingChoice.fyp_title_id));
-    const choiceIndex = Number(pendingChoice.choice) - 1;
-
-    if (!matchedTitle || choiceIndex < 0 || choiceIndex >= 5) {
-      return nextChoices;
-    }
-
-    return nextChoices.map((choice, index) => {
-      if (index === choiceIndex) {
-        return matchedTitle.title;
-      }
-
-      return choice === matchedTitle.title ? '' : choice;
-    });
-  }
-
-  function getDisplayChoices({ serverRankings, titles, pendingChoice }) {
-    const draftChoices = filterChoicesByAvailableTitles(readRankingDraftChoices(), titles);
-    const shouldUseDraft = hasRankingChoices(draftChoices);
-    const serverChoices = serverRankings.length > 0
-      ? buildChoicesFromRankings(serverRankings, titles)
-      : getBlankRankingChoices();
-    const nextChoices = applyPendingChoiceToChoices(
-      shouldUseDraft ? draftChoices : serverChoices,
-      pendingChoice,
-      titles
-    );
-
-    return {
-      choices: nextChoices,
-      usesDraft: shouldUseDraft || isValidPendingRankingChoice(pendingChoice),
-    };
   }
 
   function convertRankingTitle(title, suitabilityMap) {
@@ -1349,146 +1416,110 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
     };
   }
 
-  async function loadRankingPageData() {
-    const cachedPendingChoice = readSessionCache(PENDING_RANKING_CHOICE_CACHE_KEY, null);
-    const pendingRankingChoice = cachedPendingChoice && (cachedPendingChoice.application_round || 1) === rankingPolicy.application_round ? cachedPendingChoice : null;
-    const hasPendingChoice = isValidPendingRankingChoice(pendingRankingChoice);
+  useEffect(() => {
+    if (!rankingRound || currentUser?.id == null) return;
+    let active = true;
 
-    try {
+    async function loadRankingPageData() {
+      setRankingSubmission(null);
       setRankingError('');
+      setRankingFieldErrors({});
       setRankingBlockedByProposal(false);
-      setLoadedRankingRound(null);
+      try {
+        const [profile, existingOwnProposals, approvedTitles, rows] = await Promise.all([
+          studentProfileApi.getMyProfile(), applicationApi.getMyOwnProposals(),
+          fypTitleApi.getApprovedTitlesForStudent(), applicationApi.getMyRankings(rankingRound),
+        ]);
+        if (!active) return;
+        if (!Array.isArray(rows)) throw new Error('Unable to verify submitted rankings.');
 
-      const profile = await studentProfileApi.getMyProfile();
-      setProfileMissingFields(profile.submission_missing_fields || []);
-      const studentProgramme = profile.programme || '';
+        setProfileMissingFields(profile.submission_missing_fields || []);
+        if (Array.isArray(existingOwnProposals) && existingOwnProposals.some(proposal => !['Rejected', 'Withdrawn'].includes(proposal.status))) {
+          setRankingBlockedByProposal(true);
+          setRankingError('You already submitted the Submit Own FYP Title pathway. Lecturer-posted title ranking is locked.');
+          return;
+        }
 
-      if (!studentProgramme) {
-        setRankingTitles([]);
-        setChoices(readRankingDraftChoices());
-        setSubmitted(false);
-        return;
-      }
+        writeSessionCache(APPROVED_TITLES_CACHE_KEY, approvedTitles);
+        const cachedScores = readSessionCache(SUITABILITY_CACHE_KEY, {});
+        const availableTitles = filterAvailableTitlesByProgramme(approvedTitles, profile.programme);
+        const titles = availableTitles.map(title => convertRankingTitle(title, cachedScores));
+        const savedDraft = readRankingDraftChoices(currentUser, rankingRound, { migrateLegacy: true });
+        const draft = savedDraft || normalizeRankingChoices([]);
+        let draftPersisted = savedDraft !== null;
+        const pending = readSessionCache(PENDING_RANKING_CHOICE_CACHE_KEY, null);
+        if (pending?.student_id === currentUser.id && pending.application_round === rankingRound) {
+          const project = !rows.length && isValidPendingRankingChoice(pending)
+            && titles.find(title => isSameTitleId(title.id, pending.fyp_title_id));
+          if (project) {
+            for (let index = 0; index < draft.length; index += 1) {
+              if (isSameTitleId(findRankingChoice(draft[index], titles)?.id, project.id)) draft[index] = null;
+            }
+            draft[Number(pending.choice) - 1] = project;
+            draftPersisted = saveRankingDraftChoices(draft);
+            setRankingPopupMessage(getPendingRankingMessage(pending));
+          }
+          sessionStorage.removeItem(PENDING_RANKING_CHOICE_CACHE_KEY);
+        }
+        setRankingTitles(titles);
+        setChoices(draft);
+        setDraftSaved(draftPersisted);
+        setRankingSubmission({ round: rankingRound, rows });
 
-      const cachedTitles = readSessionCache(APPROVED_TITLES_CACHE_KEY, []);
-      const cachedSuitabilityMap = readSessionCache(SUITABILITY_CACHE_KEY, {});
-      const cachedRankings = mergeRankingsWithChoice(
-        readSessionCache(RANKINGS_CACHE_KEY, []).filter(row => (row.application_round || 1) === rankingPolicy.application_round),
-        pendingRankingChoice
-      );
-
-      if (cachedTitles.length > 0) {
-        const filteredCachedTitles = filterAvailableTitlesByProgramme(cachedTitles, studentProgramme);
-        const convertedCachedTitles = filteredCachedTitles.map((title) =>
-          convertRankingTitle(title, cachedSuitabilityMap)
-        );
-        const cachedDisplay = getDisplayChoices({
-          serverRankings: cachedRankings,
-          titles: convertedCachedTitles,
-          pendingChoice: pendingRankingChoice,
-        });
-
-        setRankingTitles(convertedCachedTitles);
-        setChoices(cachedDisplay.choices);
-        setSubmitted(!cachedDisplay.usesDraft && cachedRankings.length > 0);
-      } else if (hasRankingChoices(readRankingDraftChoices())) {
-        setChoices(readRankingDraftChoices());
-        setSubmitted(false);
-      }
-
-      const existingOwnProposals = await applicationApi.getMyOwnProposals();
-      if (Array.isArray(existingOwnProposals) && existingOwnProposals.some(proposal => !['Rejected', 'Withdrawn'].includes(proposal.status))) {
-        setRankingBlockedByProposal(true);
-        setRankingError('You already submitted the Submit Own FYP Title pathway. Lecturer-posted title ranking is locked.');
-        setRankingTitles([]);
-        setChoices(Array(5).fill(''));
-        setSubmitted(false);
-        return;
-      }
-
-      const approvedTitles = await fypTitleApi.getApprovedTitlesForStudent();
-      writeSessionCache(APPROVED_TITLES_CACHE_KEY, approvedTitles);
-
-      const filteredApprovedTitles = filterAvailableTitlesByProgramme(approvedTitles, studentProgramme);
-      const convertedTitles = filteredApprovedTitles.map((title) =>
-        convertRankingTitle(title, cachedSuitabilityMap)
-      );
-
-      setRankingTitles(convertedTitles);
-
-      const serverRankings = await applicationApi.getMyRankings();
-      const safeServerRankings = Array.isArray(serverRankings) ? serverRankings : [];
-      setSavedSubmission(safeServerRankings.length > 0);
-      const savedRankings = mergeRankingsWithChoice(safeServerRankings, pendingRankingChoice);
-      const display = getDisplayChoices({
-        serverRankings: savedRankings,
-        titles: convertedTitles,
-        pendingChoice: pendingRankingChoice,
-      });
-
-      writeSessionCache(RANKINGS_CACHE_KEY, savedRankings);
-      setChoices(display.choices);
-      setSubmitted(!display.usesDraft && safeServerRankings.length > 0);
-      setLoadedRankingRound(rankingPolicy.application_round);
-
-      if (hasPendingChoice) {
-        saveRankingDraftChoices(display.choices);
-        setRankingPopupMessage(getPendingRankingMessage(pendingRankingChoice));
-      }
-
-      suitabilityApi.getMyProjectSuitability()
-        .then((suitabilityResults) => {
-          const suitabilityMap = buildSuitabilityMap(suitabilityResults);
-
-          writeSessionCache(SUITABILITY_CACHE_KEY, suitabilityMap);
-
-          const updatedTitles = filteredApprovedTitles.map((title) =>
-            convertRankingTitle(title, suitabilityMap)
-          );
-
-          setRankingTitles(updatedTitles);
-        })
-        .catch((error) => {
-          console.error('Failed to load suitability scores:', error);
-        });
-    } catch (error) {
-      setProfileMissingFields(null);
-      setRankingError(error.message || 'Failed to load ranking page data.');
-    } finally {
-      if (hasPendingChoice) {
-        sessionStorage.removeItem(PENDING_RANKING_CHOICE_CACHE_KEY);
+        suitabilityApi.getMyProjectSuitability().then(results => {
+          if (!active) return;
+          const scores = buildSuitabilityMap(results);
+          writeSessionCache(SUITABILITY_CACHE_KEY, scores);
+          setRankingTitles(availableTitles.map(title => convertRankingTitle(title, scores)));
+        }).catch(error => console.error('Failed to load suitability scores:', error));
+      } catch (error) {
+        if (active) setRankingError(error.message || 'Failed to load ranking page data.');
       }
     }
-  }
+
+    loadRankingPageData();
+    return () => { active = false; };
+  }, [rankingDraftCacheKey, rankingRound, currentUser?.id]);
 
   useEffect(() => {
-    if (rankingPolicy.application_round) loadRankingPageData();
-  }, [rankingDraftCacheKey, rankingPolicy.application_round]);
+    if (!rankingReady || rankingLoading || typeof rankingPolicy.has_submission !== 'boolean' || rankingPolicy.has_submission === savedSubmission) return;
+    let active = true;
+    applicationApi.getMyRankings(rankingRound).then(rows => {
+      if (active && Array.isArray(rows)) setRankingSubmission({ round: rankingRound, rows });
+    }).catch(error => { if (active) setRankingError(error.message || 'Unable to verify submitted rankings.'); });
+    return () => { active = false; };
+  }, [rankingReady, rankingRound, rankingLoading, rankingPolicy.has_submission, savedSubmission]);
 
+  const displayedChoices = savedSubmission ? buildChoicesFromRankings(submittedRankings) : choices;
   const selectedTitles = choices.filter(Boolean);
-  const hasDuplicate = new Set(selectedTitles).size !== selectedTitles.length;
-  const canSubmit = loadedRankingRound === rankingPolicy.application_round && selectedTitles.length >= 1 && !hasDuplicate && profileMissingFields?.length === 0 && rankingPolicy.can_submit;
+  const selectedProjects = selectedTitles.map(choice => findRankingChoice(choice, rankingTitles));
+  const canSubmit = !choicesLocked && selectedTitles.length > 0 && selectedProjects.every(Boolean)
+    && new Set(selectedProjects.map(project => project.id)).size === selectedProjects.length
+    && profileMissingFields?.length === 0 && rankingPolicy.can_submit;
+  const rankingBadge = savedSubmission ? 'Submitted' : draftSaved ? 'Draft saved' : canSubmit ? 'Ready to submit' : null;
 
-  function updateChoice(index, title) {
+  function updateChoice(index, project) {
+    if (choicesLocked) return;
     setRankingPopupMessage('');
     setRankingError('');
-    setSubmitted(false);
 
-    if (title && choices.some((item, itemIndex) => itemIndex !== index && item === title)) {
+    if (project && choices.some((choice, choiceIndex) => choiceIndex !== index && isSameTitleId(findRankingChoice(choice, rankingTitles)?.id, project.id))) {
       setRankingFieldErrors((current) => ({ ...current, [index]: 'Duplicate FYP titles are not allowed.' }));
       rankingChoicesRef.current?.querySelector(`[data-ranking-choice="${index}"]`)?.focus();
       return;
     }
-    setChoices((current) => current.map((item, itemIndex) => itemIndex === index ? title : item));
+    if (project !== findRankingChoice(choices[index], rankingTitles)) setDraftSaved(false);
+    setChoices((current) => current.map((choice, choiceIndex) => choiceIndex === index ? project : choice));
     setRankingFieldErrors((current) => {
       const next = { ...current };
       delete next[index];
-      if (title && next[0] === 'Please select at least 1 FYP title.') delete next[0];
+      if (project && next[0] === 'Please select at least 1 FYP title.') delete next[0];
       return next;
     });
   }
 
   function handleSaveDraft() {
+    if (choicesLocked) return;
     setRankingPopupMessage('');
     setRankingError('');
 
@@ -1496,12 +1527,16 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       setRankingError('You already submitted the Submit Own FYP Title pathway. Lecturer-posted title ranking is locked.');
       return;
     }
-    saveRankingDraftChoices(choices);
-    setSubmitted(false);
+    if (!saveRankingDraftChoices(choices)) {
+      setRankingError('Unable to save your draft in this browser.');
+      return;
+    }
+    setDraftSaved(true);
     setRankingPopupMessage('Draft saved successfully.');
   }
 
   async function handleSubmitFinalRanking() {
+    if (choicesLocked) return;
     try {
       setRankingPopupMessage('');
       setRankingError('');
@@ -1515,18 +1550,15 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         setRankingError(rankingPolicy.reason);
         return;
       }
-      if (loadedRankingRound !== rankingPolicy.application_round || profileMissingFields === null) return;
-      if (profileMissingFields.length) {
-        return;
-      }
+      if (profileMissingFields?.length !== 0) return;
 
       const nextFieldErrors = {};
       const seenTitleIds = new Set();
       if (!selectedTitles.length) nextFieldErrors[0] = 'Please select at least 1 FYP title.';
-      choices.forEach((title, index) => {
-        if (!title) return;
-        const titleId = Number(rankingTitles.find((item) => item.title === title)?.id);
-        if (!titleId) nextFieldErrors[index] = 'Please select a valid FYP title.';
+      choices.forEach((choice, index) => {
+        if (!choice) return;
+        const titleId = Number(findRankingChoice(choice, rankingTitles)?.id);
+        if (!titleId) nextFieldErrors[index] = 'This title is unavailable. Select another title or clear this choice.';
         else if (seenTitleIds.has(titleId)) nextFieldErrors[index] = 'Duplicate FYP titles are not allowed.';
         seenTitleIds.add(titleId);
       });
@@ -1536,10 +1568,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         return;
       }
 
-      const rankedTitleIds = choices.filter(Boolean).map((title) => {
-        const project = rankingTitles.find((item) => item.title === title);
-        return project ? Number(project.id) : null;
-      });
+      const rankedTitleIds = selectedProjects.map(project => Number(project.id));
 
       setRankingLoading(true);
 
@@ -1550,12 +1579,13 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         return;
       }
 
-      await applicationApi.submitMyRankings(rankedTitleIds, rankingPolicy.application_round);
+      const { rankings } = await applicationApi.submitMyRankings(rankedTitleIds, rankingRound);
       removeLocalCache(rankingDraftCacheKey);
       confirmPathway?.('ranking');
 
-      setSubmitted(true);
-      await loadRankingPageData();
+      setRankingSubmission({ round: rankingRound, rows: rankings });
+      setChoices(normalizeRankingChoices([]));
+      setDraftSaved(false);
       setRankingPopupMessage('Submitted successfully.');
     } catch (error) {
       setRankingError(error.message || 'Failed to submit ranking.');
@@ -1566,13 +1596,22 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   }
 
   async function withdrawRanking() {
-    if (!rankingPolicy.can_submit || !(await confirmAction('Withdraw your submitted preference list?', { confirmLabel: 'Withdraw', tone: 'danger' }))) return;
+    if (!savedSubmission || rankingLoading || !rankingPolicy.can_submit) return;
+    if (!(await confirmAction('Withdraw your submitted preference list?', { confirmLabel: 'Withdraw', tone: 'danger' }))) return;
+    const previousChoices = buildChoicesFromRankings(submittedRankings);
+    setDraftSaved(saveRankingDraftChoices(previousChoices));
+    setChoices(previousChoices);
     setRankingLoading(true);
     try {
-      await applicationApi.deleteMyRankings(rankingPolicy.application_round);
-      setSavedSubmission(false);
-      setSubmitted(false);
-      writeSessionCache(RANKINGS_CACHE_KEY, []);
+      const { rankings } = await applicationApi.deleteMyRankings(rankingRound);
+      if (rankings?.length) {
+        const restoredChoices = buildChoicesFromRankings(rankings);
+        setDraftSaved(saveRankingDraftChoices(restoredChoices));
+        setChoices(restoredChoices);
+      }
+      setRankingSubmission({ round: rankingRound, rows: [] });
+      setRankingError('');
+      setRankingFieldErrors({});
       setRankingPopupMessage('Ranking withdrawn successfully.');
     } catch (withdrawError) {
       setRankingError(withdrawError.message || 'Failed to withdraw ranking.');
@@ -1620,45 +1659,48 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
           <div className="preference-heading">
             <h2>Preference list</h2>
 
-            <Badge tone={canSubmit ? 'green' : 'amber'}>
-              {canSubmit ? 'Ready to submit' : 'Incomplete'}
-            </Badge>
+            {rankingReady && rankingBadge && <Badge tone={rankingBadge === 'Ready to submit' ? 'blue' : 'green'}>
+              {rankingBadge}
+            </Badge>}
           </div>
 
           <div ref={rankingChoicesRef}>
             <div className="preference-choice-heading"><span>Choice</span><span>Title</span></div>
-            {[0, 1, 2, 3, 4].map((index) => (
+            {displayedChoices.map((choice, index) => (
               <PreferenceSelect
                 key={index}
                 label={`Choice ${index + 1}`}
-                value={choices[index]}
+                value={choice}
                 options={rankingTitles}
-                selectedTitles={selectedTitles}
+                selectedProjects={selectedProjects}
                 error={rankingFieldErrors[index]}
                 choiceIndex={index}
-                onChange={(title) => updateChoice(index, title)}
+                disabled={choicesLocked}
+                onChange={(project) => updateChoice(index, project)}
               />
             ))}
           </div>
 
           <div className="sticky-actions align-right">
-            {savedSubmission && <button type="button" className="secondary-btn" disabled={!rankingPolicy.can_submit || rankingLoading} onClick={withdrawRanking}>Withdraw ranking</button>}
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={handleSaveDraft}
-            >
-              Save Draft
-            </button>
-
-            <button
-              type="button"
-              className="primary-btn"
-              disabled={rankingLoading || rankingBlockedByProposal || !rankingPolicy.can_submit || loadedRankingRound !== rankingPolicy.application_round || profileMissingFields?.length !== 0}
-              onClick={handleSubmitFinalRanking}
-            >
-              {rankingLoading ? 'Submitting...' : 'Submit'}
-            </button>
+            {savedSubmission ? (
+              <button type="button" className="secondary-btn" disabled={!rankingPolicy.can_submit || rankingLoading} onClick={withdrawRanking}>
+                Withdraw
+              </button>
+            ) : (
+              <>
+                <button type="button" className="secondary-btn" disabled={choicesLocked} onClick={handleSaveDraft}>
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={choicesLocked || !rankingPolicy.can_submit || profileMissingFields?.length !== 0}
+                  onClick={handleSubmitFinalRanking}
+                >
+                  {rankingLoading ? 'Submitting...' : 'Submit'}
+                </button>
+              </>
+            )}
           </div>
         </Card>}
       </section>
@@ -1685,12 +1727,13 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
     </div>
   );
 }
-function PreferenceSelect({ label, value, options, selectedTitles, onChange, error, choiceIndex }) {
+function PreferenceSelect({ label, value, options, selectedProjects, onChange, error, choiceIndex, disabled }) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const dropdownRef = useRef(null);
 
-  const selectedProject = options.find((project) => project.title === value);
+  const selectedProject = findRankingChoice(value, options) || value;
+  const placeholder = disabled ? 'No title selected' : 'Select project title';
 
   const filteredOptions = options.filter((project) => {
     const text = `${project.title} ${project.supervisor}`.toLowerCase();
@@ -1698,7 +1741,8 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange, err
   });
 
   useEffect(() => {
-    if (!isOpen) return undefined;
+    if (disabled) setIsOpen(false);
+    if (!isOpen || disabled) return undefined;
 
     function handleOutsideClick(event) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
@@ -1708,15 +1752,15 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange, err
 
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [isOpen]);
+  }, [isOpen, disabled]);
 
   function openMenu() {
     setSearch('');
     setIsOpen(true);
   }
 
-  function selectProject(title) {
-    onChange(title);
+  function selectProject(project) {
+    onChange(project);
     setSearch('');
     setIsOpen(false);
   }
@@ -1728,27 +1772,25 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange, err
       <button
         type="button"
         className={isOpen ? 'preference-control open' : 'preference-control'}
-        aria-label={`${label}: ${value || 'Select project title'}`}
+        aria-label={`${label}: ${selectedProject?.title || placeholder}`}
         data-ranking-choice={choiceIndex}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={error ? `ranking-choice-${choiceIndex}-error` : undefined}
+        disabled={disabled}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
       >
         <div className="preference-title-line">
-          <span>{value || 'Select project title'}</span>
-          {selectedProject && <span className="preference-score-tag">{selectedProject.suitability}%</span>}
+          <span>{selectedProject?.title || placeholder}</span>
+          {selectedProject?.suitability != null && <span className="preference-score-tag">{selectedProject.suitability}%</span>}
         </div>
-        <small>
-          {selectedProject
-            ? selectedProject.supervisor
-            : 'Click to search and choose a project'}
-        </small>
-        <b>▾</b>
+        {selectedProject?.supervisor ? <small>{selectedProject.supervisor}</small>
+          : !disabled && !selectedProject && <small>Click to search and choose a project</small>}
+        {!disabled && <b aria-hidden="true">▾</b>}
       </button>
 
       {error && <small id={`ranking-choice-${choiceIndex}-error`} className="field-error">{error}</small>}
 
-      {isOpen && (
+      {isOpen && !disabled && (
         <div className="preference-menu">
           <div className="preference-search-box">
             <input
@@ -1762,16 +1804,18 @@ function PreferenceSelect({ label, value, options, selectedTitles, onChange, err
           </div>
 
           <div className="preference-options-list">
+            {value && <button type="button" className="preference-option" onClick={() => selectProject(null)}>Clear choice</button>}
             {filteredOptions.length === 0 && <div className="preference-empty">No matching project title found.</div>}
             {filteredOptions.map((project) => {
-              const isUsed = selectedTitles.includes(project.title) && project.title !== value;
+              const isUsed = selectedProjects.some(choice => isSameTitleId(choice?.id, project.id))
+                && !isSameTitleId(selectedProject?.id, project.id);
               return (
                 <button
                   type="button"
                   key={project.id}
                   className={isUsed ? 'preference-option disabled' : 'preference-option'}
                   disabled={isUsed}
-                  onClick={() => selectProject(project.title)}
+                  onClick={() => selectProject(project)}
                 >
                   <div className="preference-title-line">
                     <span>{project.title}</span>
@@ -2001,7 +2045,6 @@ function autoResizeTextarea(textarea) {
     // Clear old suitability because profile has changed
     sessionStorage.removeItem(SUITABILITY_CACHE_KEY);
     sessionStorage.removeItem(APPROVED_TITLES_CACHE_KEY);
-    sessionStorage.removeItem(RANKINGS_CACHE_KEY);
 
     const storedUser = JSON.parse(sessionStorage.getItem('fypAuthUser') || 'null');
 
@@ -2077,7 +2120,7 @@ function autoResizeTextarea(textarea) {
       setProfilePicturePreview('');
       setIsProfilePictureViewerOpen(false);
       if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
-      setMessage('Profile picture updated everywhere successfully.');
+      setMessage('Profile picture updated successfully.');
     } catch (uploadError) {
       const inputErrors = getApiFieldErrors(uploadError, { file: 'profile_picture' });
       if (uploadError.status === 400 && ['Please upload a PNG, JPG, JPEG, or WEBP image.', 'Please choose an image.', 'Profile picture size cannot exceed 5 MB.', 'The selected file is not a valid profile picture.'].includes(uploadError.message)) {
@@ -2106,7 +2149,7 @@ function autoResizeTextarea(textarea) {
       setProfilePicturePreview('');
       setIsProfilePictureViewerOpen(false);
       if (profilePictureInputRef.current) profilePictureInputRef.current.value = '';
-      setMessage('Profile picture removed. Your initials are now shown as the fallback.');
+      setMessage('Profile picture removed successfully.');
     } catch (removeError) {
       setError(removeError.message || 'Failed to remove profile picture.');
     } finally {
@@ -2174,7 +2217,7 @@ function autoResizeTextarea(textarea) {
   }
 
   async function handleDeleteDocument(documentId) {
-  const confirmed = await confirmAction('Are you sure you want to delete this document?', { confirmLabel: 'Delete', tone: 'danger' });
+  const confirmed = await confirmAction('Delete this document?', { confirmLabel: 'Delete', tone: 'danger' });
 
   if (!confirmed) {
     return;
@@ -2336,7 +2379,7 @@ function autoResizeTextarea(textarea) {
     value={profileForm.project_experience === NO_PROJECT_EXPERIENCE ? '' : profileForm.project_experience}
     onChange={(event) => updateProfileField('project_experience', event.target.value)}
     disabled={profileForm.project_experience === NO_PROJECT_EXPERIENCE}
-    placeholder="Describe what you did, the tools you used, and the outcome."
+    placeholder="Describe what you did and the outcome."
   />
   <label className="profile-no-experience-choice">
     <input
@@ -3396,21 +3439,18 @@ const ACADEMIC_PROJECT_SESSIONS = {
   monitoring: {
     label: 'Monitoring Session',
     icon: '👥',
-    inputLabel: 'Google Drive Link',
     placeholder: 'Paste Google Drive link',
     resultTitle: 'Monitoring Result',
   },
   viva: {
     label: 'Viva Session',
     icon: '🛡',
-    inputLabel: 'Viva Slide Link',
     placeholder: 'Paste viva slide link',
     resultTitle: 'Viva Result',
   },
   final_report: {
     label: 'Final Report Submission',
     icon: '📄',
-    inputLabel: 'Final Report Link',
     placeholder: 'Paste final report link',
   },
 };
@@ -3421,6 +3461,9 @@ export function AcademicProjectPage() {
   const [expandedPhase, setExpandedPhase] = useState(1);
   const [activeSession, setActiveSession] = useState('monitoring');
   const [activePanel, setActivePanel] = useState('Panel 1');
+  const [phaseLoads, setPhaseLoads] = useState({});
+  const loadError = phaseLoads[activePhase]?.error;
+  const hasConfirmedProject = Object.values(phaseLoads).some(result => result.hasProject);
 
   function selectSession(session) {
     setActiveSession(session);
@@ -3436,8 +3479,9 @@ export function AcademicProjectPage() {
         </div>
       </section>
 
-      <section className="academic-project-content">
-        <Card className="academic-side-menu">
+      <section className={`academic-project-content${loadError && !hasConfirmedProject ? ' academic-project-content-unavailable' : ''}`}>
+        {loadError && <div className="form-alert error academic-project-load-error" role="alert">{loadError}</div>}
+        {hasConfirmedProject && <Card className="academic-side-menu">
           <nav className="academic-project-navigation" aria-label="Academic Project submissions">
             {ACADEMIC_PROJECT_PHASES.map((phase) => (
               <div className="academic-project-group" key={phase}>
@@ -3477,7 +3521,7 @@ export function AcademicProjectPage() {
               </div>
             ))}
           </nav>
-        </Card>
+        </Card>}
 
         {ACADEMIC_PROJECT_PHASES.map((phase) => (
           <AcademicProjectSubmissionForm
@@ -3487,8 +3531,9 @@ export function AcademicProjectPage() {
             activeSession={activeSession}
             activePanel={activePanel}
             setActivePanel={setActivePanel}
-            submissionPolicy={getPolicy(activeSession)}
+            submissionPolicy={getPolicy(activeSession, phase)}
             refreshPolicies={refresh}
+            setPhaseLoads={setPhaseLoads}
           />
         ))}
       </section>
@@ -3496,21 +3541,21 @@ export function AcademicProjectPage() {
   );
 }
 
-function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activePanel, setActivePanel, submissionPolicy, refreshPolicies }) {
+function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activePanel, setActivePanel, submissionPolicy, refreshPolicies, setPhaseLoads }) {
   const [data, setData] = useState(null);
   const [links, setLinks] = useState({ monitoring: '', viva: '', final_report: '' });
   const [linkErrors, setLinkErrors] = useState({});
+  const [editingSessions, setEditingSessions] = useState({});
   const submissionLinkRef = useRef(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [savingType, setSavingType] = useState('');
-  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState(null);
 
   const current = ACADEMIC_PROJECT_SESSIONS[activeSession];
   const project = data?.project;
   const submission = data?.submissions?.[activeSession];
+  const savedLinkLocked = Boolean(submission) && !editingSessions[activeSession];
   const inputId = `academic-submission-${phase}-${activeSession}`;
-  const error = loadError || (notice?.session === activeSession && notice.error);
+  const error = notice?.session === activeSession && notice.error;
   const message = notice?.session === activeSession && notice.message;
   const currentResult = activeSession === 'final_report'
     ? null
@@ -3522,19 +3567,29 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
       try {
         const loaded = await academicProjectApi.getStudentSubmissions(phase);
         if (cancelled) return;
+        if (!loaded?.project) {
+          setPhaseLoads((previous) => ({ ...previous, [phase]: { error: 'No project has been confirmed yet.' } }));
+          return;
+        }
         setData(loaded);
+        setPhaseLoads((previous) => ({ ...previous, [phase]: { hasProject: true } }));
         setLinks(Object.fromEntries(Object.keys(ACADEMIC_PROJECT_SESSIONS).map((session) => (
           [session, loaded?.submissions?.[session]?.link_url || '']
         ))));
       } catch (error) {
-        if (!cancelled) setLoadError(error.message || 'Failed to load Academic Project submissions.');
-      } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) {
+          setPhaseLoads((previous) => ({ ...previous, [phase]: { error: error.message || 'Failed to load Academic Project submissions.' } }));
+        }
       }
     }
     loadSubmissions();
     return () => { cancelled = true; };
-  }, [phase]);
+  }, [phase, setPhaseLoads]);
+
+  function editSubmission() {
+    setEditingSessions((previous) => ({ ...previous, [activeSession]: true }));
+    submissionLinkRef.current?.focus();
+  }
 
   async function saveSubmission() {
     if (!submissionPolicy.can_submit) {
@@ -3556,6 +3611,7 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
       const saved = await academicProjectApi.saveStudentSubmission(activeSession, linkUrl, phase);
       setData(saved);
       setLinks((previous) => ({ ...previous, [activeSession]: saved.submissions[activeSession].link_url }));
+      setEditingSessions((previous) => ({ ...previous, [activeSession]: false }));
       setNotice({ session: activeSession, message: submission ? 'Link updated successfully.' : 'Link saved successfully.' });
     } catch (saveError) {
       const inputErrors = getApiFieldErrors(saveError, { link_url: activeSession });
@@ -3569,7 +3625,7 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
     }
   }
 
-  if (!isActive) return null;
+  if (!isActive || !project) return null;
 
   return (
     <>
@@ -3578,27 +3634,29 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
           <div className="card-title-row">
             <div className="academic-form-heading">
               <h2>{current.label}</h2>
-              <span role="status" aria-live="polite" aria-label="Submission status">
-                <Badge tone={submissionPolicy.status === 'Open' ? 'green' : submissionPolicy.status === 'Closed' ? 'red' : 'amber'}>{submissionPolicy.status}</Badge>
-              </span>
+              <div className="academic-form-status">
+                <span role="status" aria-live="polite" aria-label="Submission status">
+                  <Badge tone={submissionPolicy.status === 'Open' ? 'green' : submissionPolicy.status === 'Closed' ? 'red' : 'amber'}>{submissionPolicy.status}</Badge>
+                </span>
+                <ActivityDeadlineNotice policy={submissionPolicy} showStatus={false} />
+              </div>
             </div>
             <button
               type="button"
               className="primary-btn small"
-              onClick={saveSubmission}
-              disabled={isLoading || Boolean(savingType) || !project || !submissionPolicy.can_submit}
+              onClick={savedLinkLocked ? editSubmission : saveSubmission}
+              disabled={Boolean(savingType) || !submissionPolicy.can_submit}
             >
               {savingType === activeSession
                 ? 'Saving...'
-                : submission
-                  ? 'Update'
+                : savedLinkLocked
+                  ? 'Edit'
                   : 'Save'}
             </button>
           </div>
 
-          <ActivityDeadlineNotice policy={submissionPolicy} showStatus={false} />
           <div className="drive-input-row">
-            <label htmlFor={inputId}>{current.inputLabel}</label>
+            <label htmlFor={inputId}>Google Drive Link</label>
             <div className={`drive-input-box${linkErrors[activeSession] ? ' field-invalid' : ''}`}>
               <span className="drive-google-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" focusable="false">
@@ -3613,9 +3671,9 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
                 id={inputId}
                 type="url"
                 value={links[activeSession]}
-                placeholder={isLoading ? 'Loading submission...' : current.placeholder}
-                disabled={isLoading || !project || !submissionPolicy.can_submit}
-                readOnly={savingType === activeSession}
+                placeholder={current.placeholder}
+                disabled={!submissionPolicy.can_submit}
+                readOnly={savedLinkLocked || savingType === activeSession}
                 aria-invalid={linkErrors[activeSession] ? 'true' : undefined}
                 aria-describedby={linkErrors[activeSession] ? `${inputId}-error` : undefined}
                 onInvalid={(event) => event.preventDefault()}
@@ -3643,7 +3701,7 @@ function AcademicProjectSubmissionForm({ phase, isActive, activeSession, activeP
             {linkErrors[activeSession] && <small id={`${inputId}-error`} className="field-error">{linkErrors[activeSession]}</small>}
             {submission?.updated_at && (
               <small className="academic-submission-meta">
-                Last updated {formatMalaysiaTime(submission.updated_at)}
+                Last updated {formatMalaysiaTime(submission.updated_at, { includeTimezone: false })}
               </small>
             )}
             {error && <div className="form-alert error">{error}</div>}
@@ -3868,15 +3926,15 @@ export function TemplatePage() {
                     <tr key={template.id}>
                       <td>{index + 1}</td>
                       <td>
+                        <span className="template-file-title">{template.title}</span>
                         <button
                           type="button"
-                          className="template-link"
+                          className="template-link table-subtext"
                           disabled={viewingId === template.id}
                           onClick={() => viewTemplate(template)}
                         >
-                          {viewingId === template.id ? 'Opening...' : template.title}
+                          {viewingId === template.id ? 'Opening...' : template.original_filename}
                         </button>
-                        <span className="table-subtext">{template.original_filename}</span>
                       </td>
                       <td><span>{uploaded.date}</span><span className="table-subtext">{uploaded.time}</span></td>
                       <td>

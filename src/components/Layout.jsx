@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { roles } from '../data/mockData.js';
-import { FloatingChatbot } from '../pages/ChatbotPage.jsx';
+import { canUseChatbot, FloatingChatbot } from '../pages/ChatbotPage.jsx';
 import { messageApi } from '../services/api.js';
 import { Avatar } from './UI.jsx';
 
@@ -188,6 +188,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
           >
             {menu.map(([key, label]) => {
               const isActive = currentPage === key
+                || (key === 'browse' && currentPage === 'browseProjectDetail')
                 || (key === 'applicationPath' && ['applicationPath', 'ranking', 'proposal'].includes(currentPage))
                 || (key === 'status' && ['ownProposalStatusDetail', 'rankedTitleStatusDetail'].includes(currentPage))
                 || (key === 'lecturerAcademicProject' && currentPage === 'lecturerEvaluation');
@@ -239,7 +240,9 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
         <div className="content-area portal-content-area">{children}</div>
       </main>
 
-      {currentUser?.role === 'student' && currentPage !== 'chatbot' && <FloatingChatbot key={currentUser.id} />}
+      {canUseChatbot(currentUser?.role) && currentPage !== 'chatbot' && (
+        <FloatingChatbot key={`${currentUser.role}:${currentUser.id}`} role={currentUser.role} />
+      )}
     </div>
   );
 }

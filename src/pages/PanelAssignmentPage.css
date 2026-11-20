@@ -60,7 +60,6 @@
 .panel-workflow-page .panel-publish-summary { flex: 1 1 220px; }
 .panel-workflow-page .panel-publish-bar .panel-workflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .panel-workflow-page .panel-workflow-actions > button { font-size: .76rem; }
-.panel-workflow-page .panel-muted-note { color: #64748b; font-size: .74rem; line-height: 1.5; }
 .panel-review-dialog { width: min(690px, calc(100vw - 32px)); max-height: min(85vh, 850px); padding: 0; border: 1px solid #d8e1ec; border-radius: 18px; box-shadow: 0 24px 80px #102a4c40; color: #183454; }
 .panel-review-dialog::backdrop { background: #102a4c80; backdrop-filter: blur(3px); }
 .panel-review-dialog .panel-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 20px 24px; border-bottom: 1px solid #e5ebf3; }

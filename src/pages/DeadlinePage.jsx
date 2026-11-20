@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Badge, Breadcrumb, Card, Field, SectionTitle } from '../components/UI.jsx';
 import { deadlineApi } from '../services/api';
-import { ACTIVITY_OPTIONS, ROUND_ACTIVITIES, fromMalaysiaInput, livePolicyState, toMalaysiaInput } from '../services/deadlinePolicy.js';
+import { ACADEMIC_SUBMISSION_OPTIONS, ACTIVITY_OPTIONS, ROUND_ACTIVITIES, calendarDeadlineStatus, fromMalaysiaInput, toMalaysiaInput } from '../services/deadlinePolicy.js';
 import { focusFirstInvalid, getApiFieldErrors } from '../services/formValidation.js';
 import { confirmAction, showAlert } from '../services/appDialogs.js';
 
-const emptyEvent = () => ({ title: '', activity_id: 'general', application_round: 1, opens_at: '', closes_at: '' });
+const emptyEvent = () => ({ title: '', activity_id: 'general', application_round: 1, project_phase: null, opens_at: '', closes_at: '' });
 const editable = event => ({ ...event,
   opens_at: toMalaysiaInput(event.opens_at), closes_at: toMalaysiaInput(event.closes_at), editing: false, saved: event });
-const activityLabels = Object.fromEntries(ACTIVITY_OPTIONS);
+const academicSubmissionLabels = Object.fromEntries(ACADEMIC_SUBMISSION_OPTIONS);
+const activityLabels = { ...Object.fromEntries(ACTIVITY_OPTIONS), ...academicSubmissionLabels };
+const projectChoices = { academic_project_1: 1, academic_project_2: 2, academic_projects: null };
 const REVIEW_ACTIVITIES = ['lecturer_ranking_review'];
 const tableTime = value => value ? new Date(value).toLocaleString('en-MY', {
   timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -16,11 +18,28 @@ const tableTime = value => value ? new Date(value).toLocaleString('en-MY', {
 
 function PolicyFields({ value, onChange, disabled = false, errors = {} }) {
   const linked = value.activity_id !== 'general';
+  const academic = value.project_phase != null || Boolean(academicSubmissionLabels[value.activity_id]);
+  const linkedActivity = academic ? (value.project_phase ? `academic_project_${value.project_phase}` : 'academic_projects') : value.activity_id;
+  const legacyShared = value.saved?.project_phase == null && academicSubmissionLabels[value.saved?.activity_id];
+
+  function changeLinkedActivity(event) {
+    const choice = event.target.value;
+    if (Object.hasOwn(projectChoices, choice)) {
+      onChange({ activity_id: academic ? value.activity_id : '', project_phase: projectChoices[choice], application_round: 1 });
+    } else {
+      onChange({ activity_id: choice, project_phase: null, application_round: 1 });
+    }
+  }
+
   return (
     <div className="deadline-policy-fields">
       <Field label="Event title" error={errors.title}><input name="title" value={value.title} onChange={event => onChange({ title: event.target.value })} required maxLength={255} disabled={disabled} /></Field>
-      <Field label="Linked activity"><select aria-label="Linked activity" value={value.activity_id} disabled={disabled} onChange={event => onChange({ activity_id: event.target.value, application_round: 1 })}>
-        {ACTIVITY_OPTIONS.map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+      <Field label="Linked activity"><select aria-label="Linked activity" value={linkedActivity} disabled={disabled} onChange={changeLinkedActivity}>
+        {ACTIVITY_OPTIONS.filter(([id]) => id !== 'general').map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+        <option value="academic_project_1">Academic Project 1</option>
+        <option value="academic_project_2">Academic Project 2</option>
+        {legacyShared && <option value="academic_projects">Academic Projects 1 &amp; 2</option>}
+        <option value="general">{activityLabels.general}</option>
       </select></Field>
       <Field label="Opening time" error={errors.opens_at}><input name="opens_at" type="datetime-local" step="1" required={linked} disabled={disabled || !linked} value={value.opens_at}
         onChange={event => onChange({ opens_at: event.target.value })} /></Field>
@@ -30,6 +49,11 @@ function PolicyFields({ value, onChange, disabled = false, errors = {} }) {
       {ROUND_ACTIVITIES.includes(value.activity_id) && <Field label="Application round"><select aria-label="Application round" value={value.application_round || 1} disabled={disabled} onChange={event => onChange({ application_round: Number(event.target.value) })}>
         <option value={1}>Round 1 — all eligible students</option>
         <option value={2}>Round 2 — students without a title only</option>
+      </select></Field>}
+      {academic && <Field label="Submission type" error={errors.activity_id}><select name="activity_id" value={value.activity_id} required disabled={disabled}
+        onChange={event => onChange({ activity_id: event.target.value })}>
+        <option value="" disabled>Select a submission type</option>
+        {ACADEMIC_SUBMISSION_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select></Field>}
     </div>
   );
@@ -65,6 +89,7 @@ export default function DeadlinePage() {
     if (!event.title.trim()) nextErrors.title = 'Enter an event title.';
     if (linked && !event.opens_at) nextErrors.opens_at = 'Choose an opening date and time.';
     if (linked && !event.closes_at) nextErrors.closes_at = 'Choose a closing date and time.';
+    if (!event.activity_id) nextErrors.activity_id = 'Choose a submission type.';
     const candidate = { ...event, id: event.id || Number.MAX_SAFE_INTEGER,
       application_round: ROUND_ACTIVITIES.includes(event.activity_id) ? Number(event.application_round || 1) : 1,
       opens_at: linked ? fromMalaysiaInput(event.opens_at) : null, closes_at: fromMalaysiaInput(event.closes_at) };
@@ -117,6 +142,7 @@ export default function DeadlinePage() {
     const payload = {
       title: event.title.trim(), activity_id: event.activity_id, academic_period_id: event.academic_period_id || null,
       application_round: ROUND_ACTIVITIES.includes(event.activity_id) ? Number(event.application_round || 1) : 1,
+      project_phase: event.project_phase ?? null,
       opens_at: linked ? fromMalaysiaInput(event.opens_at) : null,
       closes_at: fromMalaysiaInput(event.closes_at),
       deadline_date: event.deadline_date || (event.closes_at ? event.closes_at.slice(0, 10) : null),
@@ -125,7 +151,7 @@ export default function DeadlinePage() {
     try {
       saved = isNew ? await deadlineApi.create(payload) : await deadlineApi.update(event.id, payload);
     } catch (failure) {
-      const inputErrors = getApiFieldErrors(failure, { title: 'title', opens_at: 'opens_at', closes_at: 'closes_at' });
+      const inputErrors = getApiFieldErrors(failure, { title: 'title', opens_at: 'opens_at', closes_at: 'closes_at', activity_id: 'activity_id' });
       if (!Object.keys(inputErrors).length) throw failure;
       setFieldErrors(current => ({ ...current, [key]: inputErrors }));
       focusFirstInvalid(formElement);
@@ -144,7 +170,7 @@ export default function DeadlinePage() {
   }
   function reopenExpiredApplications(event) {
     if (busy || event.editing || !event.saved.can_reopen_expired_applications
-      || event.saved.superseded || !livePolicyState(event.saved).can_submit) return;
+      || calendarDeadlineStatus(event.saved) !== 'Open') return;
     run(`reopen-${event.id}`, async () => {
       const count = Number(event.saved.reopenable_applications_count || 0);
       const confirmed = await confirmAction(
@@ -205,18 +231,18 @@ export default function DeadlinePage() {
                   <th scope="col" className="deadline-delete-cell"><span className="sr-only">Delete deadline</span></th>
                 </tr></thead>
                 {events.map(event => {
-                  const state = event.saved.superseded ? { status: 'Previous window', can_submit: false } : livePolicyState(event.saved, now);
-                  const statusLabel = state.status === 'Not open yet' ? 'Upcoming' : state.status;
-                  const statusTone = state.status === 'Not open yet' ? 'amber' : state.can_submit ? 'green' : 'red';
+                  const status = calendarDeadlineStatus(event.saved, now);
+                  const statusLabel = status === 'Not open yet' ? 'Upcoming' : status;
+                  const statusTone = status === 'Not open yet' ? 'amber' : ['Open', 'Informational'].includes(status) ? 'green' : 'red';
                   const expanded = expandedEventId === event.id;
                   const review = REVIEW_ACTIVITIES.includes(event.saved.activity_id);
                   const expiredCount = Number(event.saved.expired_applications_count || 0);
                   const reopenableCount = Number(event.saved.reopenable_applications_count || 0);
-                  const canReopen = state.can_submit && event.saved.can_reopen_expired_applications && reopenableCount > 0;
+                  const canReopen = status === 'Open' && event.saved.can_reopen_expired_applications && reopenableCount > 0;
                   const reopenHint = event.editing ? 'Save deadline changes before reopening expired applications.'
                     : event.saved.superseded ? 'This is a previous window. Use the current decision deadline to reopen applications.'
-                    : state.status === 'Closed' ? 'Extend and save the closing time to reopen automatically rejected applications.'
-                    : state.status === 'Not open yet' ? 'Applications can be reopened when the saved decision window opens.'
+                    : status === 'Closed' ? 'Extend and save the closing time to reopen automatically rejected applications.'
+                    : status === 'Not open yet' ? 'Applications can be reopened when the saved decision window opens.'
                     : canReopen ? `${reopenableCount} automatically rejected ${reopenableCount === 1 ? 'application can' : 'applications can'} return to Pending.`
                     : event.saved.reopen_reason || (expiredCount ? 'No automatically rejected applications are eligible to reopen.' : 'No automatically rejected applications to reopen.');
                   return <tbody key={event.id} data-deadline-id={event.id}>
@@ -234,6 +260,9 @@ export default function DeadlinePage() {
                         <div className="deadline-activity-label">
                           <span>{activityLabels[event.saved.activity_id] || event.saved.activity_id}</span>
                           {ROUND_ACTIVITIES.includes(event.saved.activity_id) && <Badge tone="blue">Round {event.saved.application_round || 1}</Badge>}
+                          {academicSubmissionLabels[event.saved.activity_id] && <Badge tone="blue">
+                            {event.saved.project_phase ? `Academic Project ${event.saved.project_phase}` : 'Academic Projects 1 & 2'}
+                          </Badge>}
                         </div>
                       </td>
                       <td className="deadline-time-cell">{event.saved.closes_at ? <time dateTime={event.saved.closes_at}>{tableTime(event.saved.closes_at)}</time> : 'Not set'}</td>

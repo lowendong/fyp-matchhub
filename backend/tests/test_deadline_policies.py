@@ -88,9 +88,10 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
-    def report_write(self, kind='final_report', link='https://example.test/report'):
+    def report_write(self, kind='final_report', link='https://example.test/report', phase=1):
         self.actor_id = self.student_id
-        return self.client.put(f'/api/academic-project/student/submissions/{kind}', json={'link_url': link})
+        return self.client.put(f'/api/academic-project/student/submissions/{kind}',
+                               params={'project_phase': phase} if phase != 1 else None, json={'link_url': link})
 
     def enable_rankings(self):
         with self.Session() as db:
@@ -214,6 +215,62 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.actor_id = self.coordinator_id
         self.assertEqual(self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload()).status_code, 200)
         self.assertEqual(self.report_write(link='https://example.test/reopened').status_code, 200)
+
+    def test_six_academic_project_deadlines_are_independent(self):
+        kinds = ('monitoring', 'viva', 'final_report')
+        first_phase = {kind: self.create_policy(kind, project_phase=1) for kind in kinds}
+        second_phase = {kind: self.create_policy(kind, project_phase=2, closes_at=NOW.isoformat()) for kind in kinds}
+        duplicate = self.client.post('/api/deadlines/coordinator', json=self.policy_payload('monitoring', project_phase=2))
+        self.assertEqual(duplicate.status_code, 409)
+        invalid = self.client.post('/api/deadlines/coordinator', json=self.policy_payload('student_ranking', project_phase=2))
+        self.assertEqual(invalid.status_code, 422)
+
+        self.actor_id = self.student_id
+        policies = self.client.get('/api/deadlines/policies/me').json()
+        self.assertEqual(len(self.client.get('/api/deadlines/student').json()), 6)
+        for kind in kinds:
+            self.assertEqual(policies['academic_projects']['1'][kind]['deadline_id'], first_phase[kind]['id'])
+            self.assertEqual(policies['academic_projects']['2'][kind]['deadline_id'], second_phase[kind]['id'])
+            self.assertEqual(self.report_write(kind, phase=1).status_code, 200)
+            self.assertEqual(self.report_write(kind, phase=2).status_code, 409)
+        calendar = self.client.get('/api/deadlines/student').json()
+        self.assertEqual({(event['project_phase'], event['status'], event['submission_status']) for event in calendar},
+                         {(1, 'Open', 'Submitted'), (2, 'Closed', 'Not submitted')})
+
+        self.actor_id = self.coordinator_id
+        update = self.client.put(f"/api/deadlines/coordinator/{second_phase['monitoring']['id']}",
+                                 json=self.policy_payload('monitoring', project_phase=2))
+        self.assertEqual(update.status_code, 200, update.text)
+        self.assertEqual(self.report_write('monitoring', phase=2).status_code, 200)
+        self.assertEqual(self.report_write('viva', phase=2).status_code, 409)
+        state = self.client.get('/api/academic-project/student/submissions', params={'project_phase': 2}).json()
+        self.assertTrue(state['policies']['monitoring']['can_submit'])
+        self.assertEqual(state['policies']['monitoring']['deadline_id'], second_phase['monitoring']['id'])
+
+    def test_academic_project_deadlines_keep_shared_and_period_fallbacks(self):
+        shared = self.create_policy('viva', closes_at=NOW.isoformat())
+        phase_two = self.create_policy('viva', project_phase=2)
+        self.assertEqual(self.report_write('viva', phase=1).status_code, 409)
+        self.assertEqual(self.report_write('viva', phase=2).status_code, 200)
+        events = self.client.get('/api/deadlines/student').json()
+        self.assertEqual({(event['id'], event['project_phase']) for event in events}, {(shared['id'], 1), (phase_two['id'], 2)})
+
+        self.actor_id = self.coordinator_id
+        period = self.client.post('/api/deadlines/coordinator/periods', json={'semester': 'S1', 'cohort': 'A'}).json()
+        scoped = self.create_policy('viva', academic_period_id=period['id'], closes_at=NOW.isoformat())
+        scoped_phase_two = self.create_policy('viva', academic_period_id=period['id'], project_phase=2)
+        assigned = self.client.put('/api/deadlines/coordinator/period-memberships', json={
+            'user_ids': [self.student_id], 'academic_period_id': period['id'],
+        })
+        self.assertEqual(assigned.status_code, 200)
+        self.actor_id = self.student_id
+        events = self.client.get('/api/deadlines/student').json()
+        self.assertEqual({(event['id'], event['project_phase']) for event in events}, {(scoped['id'], 1), (scoped_phase_two['id'], 2)})
+        self.actor_id = self.coordinator_id
+        self.assertEqual(self.client.delete(f"/api/deadlines/coordinator/{scoped_phase_two['id']}").status_code, 204)
+        self.assertEqual(self.report_write('viva', phase=2).status_code, 409)
+        events = self.client.get('/api/deadlines/student').json()
+        self.assertEqual([(event['id'], event['project_phase']) for event in events], [(scoped['id'], None)])
 
     def test_academic_project_phases_keep_links_and_published_results_separate(self):
         self.actor_id = self.student_id
@@ -411,11 +468,17 @@ class DeadlinePolicyTest(unittest.TestCase):
             self.assertIsNone(db.get(DeadlineEvent, event_id).closes_at)
             self.assertIsNone(db.get(DeadlineEvent, event_id).due_at)
 
-    def test_ranking_submit_replace_withdraw_share_policy_and_ignore_title(self):
+    def test_ranking_requires_withdrawal_before_resubmission_and_respects_cutoffs(self):
         self.enable_rankings()
         saved = self.create_policy('student_ranking', title='Choices with no keyword')
-        self.assertEqual(self.ranking_write().status_code, 200)
-        self.assertEqual(self.ranking_write().status_code, 200)
+        initial = self.ranking_write()
+        self.assertEqual(initial.status_code, 200, initial.text)
+        blocked = self.ranking_write()
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertIn('Withdraw your submitted preference list', blocked.json()['detail'])
+        status = self.client.get('/api/deadlines/policies/me').json()['student_ranking']
+        self.assertTrue(status['has_submission'])
+        self.assertTrue(status['can_submit'])
         self.actor_id = self.coordinator_id
         payload = self.policy_payload('student_ranking', title='Renamed again', closes_at=NOW.isoformat())
         self.assertEqual(self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=payload).status_code, 200)
@@ -424,7 +487,12 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.assertEqual(len(self.client.get('/api/applications/student/rankings').json()), 1)
         self.actor_id = self.coordinator_id
         self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload('student_ranking'))
-        self.assertEqual(self.ranking_write(withdraw=True).status_code, 200)
+        withdrawn = self.ranking_write(withdraw=True)
+        self.assertEqual(withdrawn.status_code, 200, withdrawn.text)
+        self.assertEqual(withdrawn.json()['deleted_count'], 1)
+        self.assertEqual([row['fyp_title_id'] for row in withdrawn.json()['rankings']], [self.title_id])
+        self.assertFalse(self.client.get('/api/deadlines/policies/me').json()['student_ranking']['has_submission'])
+        self.assertEqual(self.ranking_write().status_code, 200)
 
     def test_general_ranking_named_event_never_blocks(self):
         self.enable_rankings()
@@ -590,7 +658,7 @@ class DeadlinePolicyTest(unittest.TestCase):
             response = self.client.post(f"/api/deadlines/coordinator/{saved['id']}/{action}")
             self.assertEqual(response.status_code, 404, response.text)
 
-    def test_closed_title_policy_allows_drafts_but_rejects_submission_and_submitted_delete(self):
+    def test_closed_title_policy_allows_drafts_but_rejects_submission_and_pending_withdrawal(self):
         self.create_policy('lecturer_title_submission', closes_at=NOW.isoformat())
         self.actor_id = self.lecturer_id
         draft = self.client.post('/api/fyp-titles/lecturer', json={'title': 'Editable draft', 'submit': False})
@@ -598,12 +666,18 @@ class DeadlinePolicyTest(unittest.TestCase):
         draft_id = draft.json()['id']
         self.assertEqual(self.client.put(f'/api/fyp-titles/lecturer/{draft_id}', json={'title': 'Saved after cutoff'}).status_code, 200)
         self.assertEqual(self.client.put(f'/api/fyp-titles/lecturer/{draft_id}', json={'submit': True}).status_code, 409)
-        self.assertEqual(self.client.post('/api/fyp-titles/lecturer', json={'title': 'Blocked', 'submit': True}).status_code, 409)
+        valid_title = {'title': 'Blocked', 'submit': True, 'required_skills': 'Python', 'preferred_skills': 'React',
+                       'potential_collaborator': 'Faculty', 'tools': 'Git', 'prerequisite_courses': 'Databases',
+                       'description': 'Build a scheduling system.', 'expected_outcome': 'A working prototype.'}
+        self.assertEqual(self.client.post('/api/fyp-titles/lecturer', json=valid_title).status_code, 409)
         self.assertEqual(self.client.delete(f'/api/fyp-titles/lecturer/{draft_id}').status_code, 200)
         with self.Session() as db:
             pending = FypTitle(lecturer_user_id=self.lecturer_id, title='Already submitted', status=FypTitleStatus.pending)
             db.add(pending); db.commit(); pending_id = pending.id
         self.assertEqual(self.client.delete(f'/api/fyp-titles/lecturer/{pending_id}').status_code, 409)
+        self.assertEqual(self.client.patch(f'/api/fyp-titles/lecturer/{pending_id}/return-to-draft').status_code, 409)
+        with self.Session() as db:
+            self.assertEqual(db.get(FypTitle, pending_id).status, FypTitleStatus.pending)
 
     def test_validation_duplicate_policies_and_coordinator_authorization(self):
         saved = self.create_policy()
@@ -639,6 +713,7 @@ class DeadlineMigrationTest(unittest.TestCase):
             ranking = db.get(DeadlineEvent, 1)
             self.assertEqual(ranking.deadline_date, date(2026, 5, 31))
             self.assertEqual(ranking.activity_id, 'student_ranking')
+            self.assertIsNone(ranking.project_phase)
             self.assertEqual(ranking.closes_at, datetime(2026, 5, 31, 16, 0))
             self.assertEqual(db.get(DeadlineEvent, 3).activity_id, 'general')
             self.assertIsNone(db.get(DeadlineEvent, 3).policy_key)

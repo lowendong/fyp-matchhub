@@ -44,6 +44,13 @@ class StudentProfileOut(BaseModel):
     def submission_missing_fields(self) -> list[str]:
         return missing_submission_profile_fields(self)
 
+    @computed_field
+    @property
+    def submission_completion_percent(self) -> int:
+        total_fields = len(missing_submission_profile_fields(None))
+        completed_fields = total_fields - len(self.submission_missing_fields)
+        return round(100 * completed_fields / total_fields)
+
 
 class StudentDocumentOut(BaseModel):
     id: int

@@ -1,29 +1,49 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, PageHeader, SectionTitle } from '../components/UI.jsx';
-import { authStorage, chatbotApi } from '../services/api.js';
+import { chatbotApi } from '../services/api.js';
 
-const suggestions = [
-  'How do I rank my FYP titles?',
-  'Why am I matched to this project?',
-  'Can I propose my own title?',
-  'What documents should I upload?',
-  'How is my suitability score calculated?',
-];
+const chatContent = {
+  student: {
+    description: 'Ask about applications, your progress, and the FYP process.',
+    greeting: 'Hi! Ask me about ranking titles, proposing your own project, uploading documents, or your application status.',
+    suggestions: [
+      'How do I rank my FYP titles?',
+      'Why am I matched to this project?',
+      'Can I propose my own title?',
+      'What documents should I upload?',
+      'How is my suitability score calculated?',
+    ],
+  },
+  collaborator: {
+    description: 'Ask about project progress, templates, and contacting your project team.',
+    greeting: 'Hi! Ask me how to find your related projects, check submission progress, open templates, or contact your project team.',
+    suggestions: [
+      'How do I check project progress?',
+      'Why is a project missing from my list?',
+      'Where can I find templates?',
+      'How do I contact the student or supervisor?',
+    ],
+  },
+};
 
-export default function ChatbotPage() {
-  const user = authStorage.getUser();
+export function canUseChatbot(role) {
+  return Object.hasOwn(chatContent, role);
+}
+
+export default function ChatbotPage({ currentUser }) {
+  const role = currentUser?.role;
   return (
     <div className="page-stack qa-chatbot">
       <PageHeader title="Q&A Chatbot Agent" />
-      {user?.role === 'student' ? (
-        <div className="chat-layout"><StudentChat key={user.id} /></div>
-      ) : <Card><p>The Q&A chatbot currently supports student accounts.</p></Card>}
+      {canUseChatbot(role) ? (
+        <div className="chat-layout"><ChatConversation key={`${role}:${currentUser.id}`} role={role} /></div>
+      ) : <Card><p>The Q&A chatbot is available to students and collaborators.</p></Card>}
     </div>
   );
 }
 
-export function FloatingChatbot() {
+export function FloatingChatbot({ role }) {
   const [open, setOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const panelId = useId();
@@ -78,14 +98,15 @@ export function FloatingChatbot() {
         tabIndex={-1}
         hidden={!open}
       >
-        {started && <StudentChat onClose={close} visible={open} />}
+        {started && <ChatConversation role={role} onClose={close} visible={open} />}
       </section>
     </div>
   );
 }
 
-function StudentChat({ onClose, visible = true }) {
+function ChatConversation({ role, onClose, visible = true }) {
   const popup = Boolean(onClose);
+  const { description, greeting, suggestions } = chatContent[role];
   const [question, setQuestion] = useState('');
   const [turns, setTurns] = useState([]);
   const [status, setStatus] = useState(null);
@@ -176,7 +197,7 @@ function StudentChat({ onClose, visible = true }) {
             </>
           ) : (
             <>
-              <div><strong>Your FYP assistant</strong><p>Ask about applications, your progress, and the FYP process.</p></div>
+              <div><strong>Your FYP assistant</strong><p>{description}</p></div>
               <span className="qa-status">{loading ? 'Connecting…' : status?.ready ? 'Gemini' : 'Setup needed'}</span>
             </>
           )}
@@ -184,7 +205,7 @@ function StudentChat({ onClose, visible = true }) {
         {!popup && setupNotice}
         <div className="chat-thread" ref={thread} tabIndex={popup ? 0 : undefined} role="log" aria-label="Q&A conversation" aria-live="polite" aria-busy={loading}>
           {loading ? <p>Loading your conversation…</p> : turns.length === 0 && !pendingQuestion ? (
-            <div className="chat-bubble bot">Hi! Ask me about ranking titles, proposing your own project, uploading documents, or your application status.</div>
+            <div className="chat-bubble bot">{greeting}</div>
           ) : null}
           {turns.map((turn) => (
             <Fragment key={turn.id}>
@@ -193,7 +214,7 @@ function StudentChat({ onClose, visible = true }) {
                 <div>{turn.answer}</div>
                 {!popup && turn.sources?.length > 0 && <details className="qa-sources">
                   <summary>Records and guidance provided to AI</summary>
-                  <div>{turn.sources.filter((source) => /^\/student\//.test(source.path)).map((source) => <Link key={source.path} to={source.path}>{source.label}</Link>)}</div>
+                  <div>{turn.sources.filter((source) => source.path.startsWith(`/${role}/`)).map((source) => <Link key={source.path} to={source.path}>{source.label}</Link>)}</div>
                 </details>}
               </div>
             </Fragment>
@@ -227,7 +248,7 @@ function StudentChat({ onClose, visible = true }) {
             {popup ? <span aria-hidden="true">➤</span> : sending ? 'Asking…' : 'Ask'}
           </button>
         </form>
-        {!popup && <p className="qa-disclosure">Answers are AI-generated; verify important details on the linked pages. Questions, recent chat and selected FYP records are sent to Google Gemini. Avoid sharing sensitive information.</p>}
+        {!popup && <p className="qa-disclosure">Answers are AI-generated; verify important details on the linked pages. {role === 'student' ? 'Questions, recent chat and selected FYP records' : 'Questions and recent chat'} are sent to Google Gemini. Avoid sharing sensitive information.</p>}
       </Card>
       {!popup && <Card>
         <SectionTitle title="Suggested questions" />

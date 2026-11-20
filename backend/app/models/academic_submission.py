@@ -6,6 +6,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
 
+ACADEMIC_SUBMISSION_TYPES = ("monitoring", "viva", "final_report")
+
+
 def utc_now():
     return datetime.now(timezone.utc)
 

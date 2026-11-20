@@ -87,8 +87,13 @@ class CollaboratorProfileTest(unittest.TestCase):
         self.assertEqual(self.client.get(self.path).json()["organization"], values["organization"])
 
     def test_invalid_values_are_rejected_without_overwriting_profile(self):
+        for payload in ({"full_name": "Changed name"}, {"organization": None}, {"organization": ""}, {"organization": "  "}):
+            with self.subTest(payload=payload):
+                response = self.client.put(self.path, json=payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["detail"][0]["loc"], ["body", "organization"])
         self.client.put(self.path, json={"organization": "Saved organization"})
-        for payload in ({"full_name": "  "}, {"full_name": None}, {"full_name": "x" * 161}, {"organization": "x" * 256}, {"phone_number": "x" * 51}, {"expertise": "x" * 5001}):
+        for payload in ({"full_name": "  "}, {"full_name": None}, {"full_name": "x" * 161}, {"organization": "  "}, {"organization": "x" * 256}, {"phone_number": "x" * 51}, {"expertise": "x" * 5001}):
             with self.subTest(payload=list(payload)):
                 self.assertEqual(self.client.put(self.path, json=payload).status_code, 422)
         self.assertEqual(self.client.get(self.path).json()["full_name"], "Partner Test")

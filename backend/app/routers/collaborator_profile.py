@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -43,6 +43,10 @@ def update_my_collaborator_profile(
 ):
     require_profile_role(current_user, "collaborator")
     profile = get_or_create_profile(db, current_user)
+    if payload.organization is None and not (profile.organization or "").strip():
+        raise HTTPException(422, detail=[{
+            "loc": ["body", "organization"], "msg": "Organization is required.", "type": "missing",
+        }])
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(profile, field, value)
     sync_user_name_from_saved_profile(db, current_user)

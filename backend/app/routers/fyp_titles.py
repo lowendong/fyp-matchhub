@@ -3,7 +3,7 @@ from app.models.lecturer_profile import LecturerProfile
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.db import get_db
 from app.models.application import StudentFypRanking
@@ -87,18 +87,24 @@ def to_title_out(title: FypTitle) -> FypTitleOut:
     return data
 
 
-def build_fyp_title_response(title, db: Session):
-    lecturer = db.query(User).filter(User.id == title.lecturer_user_id).first()
+def get_owned_lecturer_title(db: Session, title_id: int, lecturer_id: int) -> FypTitle:
+    title = db.query(FypTitle).filter_by(id=title_id, lecturer_user_id=lecturer_id).populate_existing().first()
+    if title is None:
+        raise HTTPException(status_code=404, detail="FYP title not found.")
+    return title
+
+
+def build_fyp_title_response(title, db: Session, *, lecturer_profiles=None):
+    lecturer = title.lecturer
 
     lecturer_name = "Unknown Lecturer"
     if lecturer:
         lecturer_name = f"{lecturer.first_name} {lecturer.last_name}".strip()
 
-    lecturer_profile = (
-        db.query(LecturerProfile)
-        .filter(LecturerProfile.user_id == title.lecturer_user_id)
-        .first()
-    )
+    if lecturer_profiles is None:
+        lecturer_profile = db.query(LecturerProfile).filter_by(user_id=title.lecturer_user_id).first()
+    else:
+        lecturer_profile = lecturer_profiles.get(title.lecturer_user_id)
 
     department = "Software Engineering"
     if lecturer_profile and lecturer_profile.department:
@@ -259,17 +265,7 @@ def update_my_lecturer_title(
         enforce_activity(db, "lecturer_title_submission", current_user.id)
     lock_topic_registry(db)
 
-    fyp_title = (
-        db.query(FypTitle)
-        .filter(
-            FypTitle.id == title_id,
-            FypTitle.lecturer_user_id == current_user.id,
-        )
-        .first()
-    )
-
-    if not fyp_title:
-        raise HTTPException(status_code=404, detail="FYP title not found.")
+    fyp_title = get_owned_lecturer_title(db, title_id, current_user.id)
 
     if fyp_title.status != FypTitleStatus.draft:
         raise HTTPException(
@@ -304,6 +300,35 @@ def update_my_lecturer_title(
 
     return to_title_out(fyp_title)
 
+
+@router.patch("/lecturer/{title_id}/return-to-draft", response_model=FypTitleOut)
+def return_my_lecturer_title_to_draft(
+    title_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_lecturer(current_user)
+    lock_policy_registry(db)
+    lock_topic_registry(db)
+
+    fyp_title = get_owned_lecturer_title(db, title_id, current_user.id)
+    if fyp_title.status == FypTitleStatus.draft:
+        return to_title_out(fyp_title)
+    if fyp_title.status != FypTitleStatus.pending:
+        raise HTTPException(status_code=409, detail="Only pending titles can be moved to draft.")
+
+    enforce_activity(db, "lecturer_title_submission", current_user.id)
+    fyp_title.status = FypTitleStatus.draft
+    fyp_title.submitted_at = None
+    fyp_title.reviewed_at = None
+    fyp_title.rejection_reason = None
+    fyp_title.similarity_score = 0
+    fyp_title.duplicate_risk = "Not screened"
+    db.commit()
+    db.refresh(fyp_title)
+    return to_title_out(fyp_title)
+
+
 @router.delete("/lecturer/{title_id}")
 def delete_my_lecturer_title(
     title_id: int,
@@ -314,17 +339,7 @@ def delete_my_lecturer_title(
     lock_policy_registry(db)
     lock_topic_registry(db)
 
-    fyp_title = (
-        db.query(FypTitle)
-        .filter(
-            FypTitle.id == title_id,
-            FypTitle.lecturer_user_id == current_user.id,
-        )
-        .first()
-    )
-
-    if not fyp_title:
-        raise HTTPException(status_code=404, detail="FYP title not found.")
+    fyp_title = get_owned_lecturer_title(db, title_id, current_user.id)
 
     if fyp_title.status == FypTitleStatus.approved:
         raise HTTPException(
@@ -332,6 +347,8 @@ def delete_my_lecturer_title(
             detail="Approved title cannot be deleted.",
         )
 
+    if fyp_title.status == FypTitleStatus.pending:
+        raise HTTPException(status_code=409, detail="Move this pending title to draft first.")
     if fyp_title.status != FypTitleStatus.draft:
         enforce_activity(db, "lecturer_title_submission", current_user.id)
     db.delete(fyp_title)
@@ -458,12 +475,18 @@ def get_approved_titles_for_students(
     titles = (
         db.query(FypTitle)
         .filter(FypTitle.status == FypTitleStatus.approved)
+        .options(joinedload(FypTitle.lecturer))
         .order_by(FypTitle.reviewed_at.desc(), FypTitle.created_at.desc())
         .all()
     )
 
     student_names = {}
+    lecturer_profiles = {}
     if titles:
+        lecturer_profiles = {
+            profile.user_id: profile for profile in db.query(LecturerProfile)
+            .filter(LecturerProfile.user_id.in_({title.lecturer_user_id for title in titles})).all()
+        }
         allocations = (
             db.query(StudentProjectAllocation.fyp_title_id, User, StudentProfile)
             .join(User, User.id == StudentProjectAllocation.student_user_id)
@@ -481,7 +504,7 @@ def get_approved_titles_for_students(
 
     responses = []
     for title in titles:
-        response = build_fyp_title_response(title, db)
+        response = build_fyp_title_response(title, db, lecturer_profiles=lecturer_profiles)
         response["student_names"] = student_names.get(title.id, [])
         response["allocated_count"] = len(response["student_names"])
         responses.append(response)

@@ -265,15 +265,15 @@ export function CoordinatorFilesPage() {
                 <tr key={file.id}>
                   <td>{index + 1}</td>
                   <td>
+                    <span className="template-file-title">{file.title}</span>
                     <button
                       type="button"
-                      className="template-link coordinator-file-name"
+                      className="template-link table-subtext"
                       disabled={viewingId === file.id || deletingId === file.id}
                       onClick={() => viewFile(file)}
                     >
-                      {viewingId === file.id ? 'Opening...' : file.title}
+                      {viewingId === file.id ? 'Opening...' : file.original_filename}
                     </button>
-                    <span className="table-subtext">{file.original_filename}</span>
                   </td>
                   <td><span>{uploaded.date}</span><span className="table-subtext">{uploaded.time}</span></td>
                   <td>

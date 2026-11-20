@@ -17,8 +17,20 @@ let state = { application_round: 2, has_title: false, can_apply: true, selected_
   rounds: [{ application_round: 1, rankings: [firstRanking], proposals: [] }, { application_round: 2, rankings: [], proposals: [] }] };
 const users = { student: { id: 2, role: 'student', first_name: 'Student', last_name: 'Test' }, coordinator: { id: 1, role: 'coordinator', first_name: 'Coordinator', last_name: 'Test' } };
 const events = [], writes = [], errors = [];
+const approvedTitles = [
+  { id: 11, title: 'Available second-round project', department: 'Software Engineering', quota: 2, allocated_count: 1 },
+  { id: 12, title: 'Network analysis', lecturer_name: 'Lecturer Example', department: 'Computer System & Network', quota: 2, allocated_count: 0 },
+  { id: 13, title: 'Allocation planner', lecturer_name: 'Supervisor Example', department: 'Software Engineering', quota: 2, allocated_count: 0 },
+];
+let profile = { programme: 'Software Engineering', submission_completion_percent: 78, submission_missing_fields: [], updated_at: at(-2) };
+let scores = [
+  { project_id: 11, suitability_score: 52 }, { project_id: 13, suitability_score: 84 },
+  { project_id: 99, suitability_score: 100 }, { project_id: 12, suitability_score: 97 },
+];
 let rankedTitleResponseGate;
 let rankedTitleRequests = 0;
+let topMatchesResponseGate;
+let topMatchesRequests = 0;
 
 (async () => {
   fs.mkdirSync('round-ui-artifacts', { recursive: true });
@@ -55,7 +67,13 @@ let rankedTitleRequests = 0;
             body = { id: events.length + 1, ...payload, can_submit: false, status: 'Not open yet', created_at: at(0), updated_at: at(0) };
             events.push(body);
           } else body = events;
-        } else if (path.endsWith('/student/me/profile')) body = { programme: 'Software Engineering', submission_missing_fields: [] };
+        } else if (/\/deadlines\/coordinator\/\d+$/.test(path) && request.method() === 'PUT') {
+          const id = Number(path.split('/').at(-1));
+          const event = events.find(candidate => candidate.id === id);
+          body = Object.assign(event, request.postDataJSON());
+        } else if (path.endsWith('/deadlines/student')) {
+          body = events;
+        } else if (path.endsWith('/student/me/profile')) body = profile;
         else if (path.endsWith('/applications/student/rankings')) body = state.rounds.find(round => round.application_round === state.application_round)?.rankings || [];
         else if (path.endsWith('/applications/student/own-proposals')) body = [];
         else if (path.endsWith('/fyp-titles/student/titles/11')) {
@@ -63,7 +81,15 @@ let rankedTitleRequests = 0;
           await rankedTitleResponseGate;
           body = { id: 11, title: firstRanking.project_title, lecturer_name: 'Lecturer Test', department: 'Software Engineering', quota: 2, allocated_count: 1, student_names: ['Student Test'], description: 'Confirmed ranked project details.', expected_outcome: 'A tested ranked project.' };
         }
-        else if (path.endsWith('/fyp-titles/student/approved')) body = [{ id: 11, title: 'Available second-round project', department: 'Software Engineering', quota: 2, allocated_count: 1 }];
+        else if (path.endsWith('/fyp-titles/student/approved')) body = request.frame().url().endsWith('/student/dashboard') ? approvedTitles : approvedTitles.slice(0, 1);
+        else if (path.endsWith('/fyp-titles/student/titles/13')) body = approvedTitles[2];
+        else if (path.endsWith('/suitability/student/projects')) {
+          if (url.searchParams.get('summary_limit') === '2') {
+            topMatchesRequests += 1;
+            await topMatchesResponseGate;
+          }
+          body = scores;
+        }
         else if (path.endsWith('/applications/student/own-proposals/lecturers')) body = [{ id: 3, name: 'Lecturer Test', initials: 'LT', field: 'Software Engineering', department: 'Department of Software Engineering', proposal_quota: 2, submissions: [], own_submission: null }];
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       });
@@ -94,6 +120,92 @@ let rankedTitleRequests = 0;
     await coordinator.getByRole('rowheader', { name: 'Own title submission', exact: true }).waitFor();
     assert.equal(writes[1].application_round, 1);
     await coordinator.screenshot({ path: 'round-ui-artifacts/coordinator.png', fullPage: true });
+
+    const dashboard = await pageFor('student');
+    await dashboard.clock.install();
+    await dashboard.goto(`${base}/student/dashboard`, { waitUntil: 'networkidle' });
+    await dashboard.bringToFront();
+    const coordinatorOwnTitle = coordinator.getByRole('row').filter({ has: coordinator.getByRole('rowheader', { name: 'Own title submission', exact: true }) });
+    const dashboardOwnTitle = dashboard.locator('.dashboard-deadline-row').filter({ hasText: 'Own title submission' });
+    await coordinatorOwnTitle.getByText('Open', { exact: true }).waitFor();
+    await dashboardOwnTitle.getByText('Open', { exact: true }).waitFor();
+    assert.equal(await dashboard.locator('.dashboard-deadline-row').filter({ hasText: 'Round 2 ranked-title decisions' }).count(), 0);
+
+    await coordinator.getByRole('button', { name: 'Show details for Own title submission' }).click();
+    const details = coordinator.locator('.deadline-event-details');
+    await details.getByRole('button', { name: 'Edit', exact: true }).click();
+    const opens = at(1), closes = at(2);
+    await details.getByLabel('Opening time', { exact: true }).fill(localInput(opens));
+    await details.getByLabel('Closing time', { exact: true }).fill(localInput(closes));
+    await details.getByRole('button', { name: 'Save', exact: true }).click();
+    await coordinatorOwnTitle.getByText('Upcoming', { exact: true }).waitFor();
+    await dashboardOwnTitle.getByText('Open', { exact: true }).waitFor();
+    await dashboard.clock.fastForward(15000);
+    await dashboardOwnTitle.waitFor({ state: 'detached' });
+    await dashboard.getByText('No deadlines are open right now.', { exact: true }).waitFor();
+    await dashboard.clock.fastForward(3600000);
+    await dashboardOwnTitle.getByText('Open', { exact: true }).waitFor();
+    assert.equal(await dashboardOwnTitle.locator('time').getAttribute('datetime'), await coordinatorOwnTitle.locator('time').getAttribute('datetime'));
+    await dashboard.clock.fastForward(3600000);
+    await dashboardOwnTitle.waitFor({ state: 'detached' });
+    await dashboard.getByText('No deadlines are open right now.', { exact: true }).waitFor();
+
+    const profileCard = dashboard.locator('.dashboard-mini-card').filter({ hasText: 'Profile Completion' });
+    const rankingCard = dashboard.locator('.dashboard-mini-card').filter({ hasText: 'Ranked Projects' });
+    const matchRows = dashboard.locator('.simple-match-row');
+    await profileCard.getByText('78%', { exact: true }).waitFor();
+    await rankingCard.getByText('0 / 5', { exact: true }).waitFor();
+    await matchRows.nth(1).waitFor();
+    assert.deepEqual(await matchRows.locator('div:first-child > strong').allTextContents(), ['Network analysis', 'Allocation planner']);
+    assert.deepEqual(await matchRows.locator('.simple-match-score strong').allTextContents(), ['97%', '84%']);
+    const existingTopMatchesRequests = topMatchesRequests;
+    await dashboard.reload({ waitUntil: 'networkidle' });
+    await matchRows.first().getByText('97%', { exact: true }).waitFor();
+    assert.equal(topMatchesRequests, existingTopMatchesRequests);
+
+    await dashboard.evaluate(title => {
+      const key = 'studentRankingDraftCache:2:round-2';
+      localStorage.setItem(key, JSON.stringify({ choices: [title] }));
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    }, approvedTitles[2].title);
+    await rankingCard.getByText('1 / 5', { exact: true }).waitFor();
+    await rankingCard.getByText('Draft saved on this device', { exact: true }).waitFor();
+    await dashboard.evaluate(() => {
+      const key = 'studentRankingDraftCache:2:round-2';
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    });
+    await rankingCard.getByText('0 / 5', { exact: true }).waitFor();
+
+    const originalState = state;
+    state = { ...state, rounds: [state.rounds[0], {
+      application_round: 2, proposals: [], rankings: [{ ...firstRanking, application_round: 2, review_status: 'Pending' }],
+    }] };
+    profile = { ...profile, submission_completion_percent: 100, updated_at: at(0) };
+    scores = scores.map(item => item.project_id === 13 ? { ...item, suitability_score: 99 } : item);
+    let releaseTopMatches;
+    topMatchesResponseGate = new Promise(resolve => { releaseTopMatches = resolve; });
+    try {
+      await dashboard.clock.fastForward(15000);
+      await profileCard.getByText('100%', { exact: true }).waitFor();
+      await dashboard.getByText('Updating project matches...', { exact: true }).waitFor();
+      await matchRows.first().getByText('97%', { exact: true }).waitFor();
+    } finally {
+      releaseTopMatches();
+      topMatchesResponseGate = undefined;
+    }
+    await rankingCard.getByText('1 / 5', { exact: true }).waitFor();
+    assert.equal(await profileCard.getByText('All required fields complete', { exact: true }).count(), 0);
+    assert.equal(await rankingCard.getByText('Submitted', { exact: true }).count(), 0);
+    await matchRows.first().getByText('99%', { exact: true }).waitFor();
+    await matchRows.first().click();
+    await dashboard.waitForURL('**/student/projects/13');
+    await dashboard.getByRole('heading', { name: 'Allocation planner', exact: false }).waitFor();
+    state = originalState;
+
+    assert.deepEqual(errors, []);
+    console.log('PASS: dashboard shows only open deadlines as windows change, with profile completion, draft and submitted rankings, and the highest current suitability scores.');
+    if (process.argv.includes('--dashboard-only')) return;
 
     const student = await pageFor('student');
     await student.goto(`${base}/student/application`, { waitUntil: 'networkidle' });

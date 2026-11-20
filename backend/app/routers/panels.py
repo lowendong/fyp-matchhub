@@ -19,6 +19,7 @@ from app.schemas.panel_assignment import (
     PanelValidateRequest,
 )
 from app.services.panel_allocation_engine import (
+    PANEL_DATA_CHANGED,
     PanelAllocationError,
     assert_panel_configuration_valid,
     generate_panel_assignments,
@@ -39,7 +40,7 @@ def require_coordinator(user: User):
     if role_value(user) != "coordinator":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the FYP coordinator can manage panel allocations.",
+            detail="Coordinator access required.",
         )
 
 
@@ -76,6 +77,7 @@ def generate_all_assignments(
             coordinator_user_id=current_user.id,
             random_seed=payload.random_seed if payload else None,
             mode=payload.mode if payload else "missing",
+            assignment_ids=payload.assignment_ids if payload else None,
         )
     except PanelAllocationError as exc:
         db.rollback()
@@ -96,7 +98,7 @@ def override_panel_assignment(
         .first()
     )
     if not assignment:
-        raise HTTPException(status_code=404, detail="Panel assignment not found.")
+        raise HTTPException(status_code=404, detail=PANEL_DATA_CHANGED)
     try:
         return update_panel_assignment(
             db,
@@ -142,9 +144,7 @@ def publish_all_assignments(
                 if actual is None or (
                     actual.panel_one_user_id, actual.panel_two_user_id
                 ) != (expected.panel_one_user_id, expected.panel_two_user_id):
-                    raise PanelAllocationError(
-                        "Panel assignments changed since this preview. Refresh the page and review the latest panels."
-                    )
+                    raise PanelAllocationError(PANEL_DATA_CHANGED)
         return publish_panel_assignments(
             db, current_user.id, assignment_ids=payload.assignment_ids if payload else None,
         )
@@ -172,7 +172,7 @@ def update_lecturer_panel_setting(
         .first()
     )
     if not lecturer:
-        raise HTTPException(status_code=404, detail="Lecturer not found.")
+        raise HTTPException(status_code=404, detail=PANEL_DATA_CHANGED)
     setting = (
         db.query(PanelLecturerSetting)
         .filter(PanelLecturerSetting.lecturer_user_id == lecturer_user_id)
@@ -220,10 +220,7 @@ def create_panel_conflict(
         .first()
     )
     if not project or not lecturer:
-        raise HTTPException(
-            status_code=404,
-            detail="Project allocation or lecturer not found.",
-        )
+        raise HTTPException(status_code=404, detail=PANEL_DATA_CHANGED)
     if project.supervisor_user_id == lecturer.id:
         raise HTTPException(
             status_code=400,

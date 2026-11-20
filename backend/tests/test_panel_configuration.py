@@ -112,7 +112,7 @@ class PanelConfigurationTest(unittest.TestCase):
                     assignment_ids=[assignment_id], expected_assignments=[expected],
                 ), db, coordinator)
             self.assertEqual(caught.exception.status_code, 409)
-            self.assertIn("changed since this preview", caught.exception.detail)
+            self.assertEqual(caught.exception.detail, "Panel data changed. Refresh and try again.")
             self.assertEqual(db.get(PanelAssignment, assignment_id).panel_one_user_id, self.lecturer_ids[1])
 
             expected["panel_one_user_id"] = self.lecturer_ids[3]

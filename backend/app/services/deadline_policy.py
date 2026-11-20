@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES
 from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, StudentFypRanking, StudentOwnProposal
 from app.models.deadline_event import (
     AcademicPeriodMembership, DeadlineApplicationReopening, DeadlineEvent, DeadlineScopeState,
@@ -70,11 +71,21 @@ def lock_policy_registry(db):
     ))
 
 
-def policy_key(activity_id, scope, application_round=1):
-    return f"{activity_id}:{scope}" + (f":{application_round}" if application_round != 1 else "")
+def policy_key(activity_id, scope, application_round=1, *, project_phase=None):
+    key = f"{activity_id}:{scope}"
+    if project_phase is not None:
+        return f"{key}:project-{project_phase}"
+    return key + (f":{application_round}" if application_round != 1 else "")
 
 
-def resolve_policy(db, activity_id, user_id, application_round=1):
+def policy_lookup_keys(activity_id, scope, application_round=1, *, project_phase=1):
+    scopes = (scope, 0) if scope else (0,)
+    phases = (project_phase, None) if activity_id in ACADEMIC_SUBMISSION_TYPES else (None,)
+    return [policy_key(activity_id, scope_id, application_round, project_phase=phase)
+            for scope_id in scopes for phase in phases]
+
+
+def resolve_policy(db, activity_id, user_id, application_round=1, *, project_phase=1):
     if activity_id not in ACTIVITIES:
         return None
     scope = user_scope(db, user_id)
@@ -86,9 +97,7 @@ def resolve_policy(db, activity_id, user_id, application_round=1):
             or_(DeadlineEvent.academic_period_id.is_(None), DeadlineEvent.academic_period_id == scope),
         ).populate_existing().all()
         return single_window_policy(rows, scope)
-    keys = [policy_key(activity_id, 0, application_round)]
-    if scope:
-        keys.insert(0, policy_key(activity_id, scope, application_round))
+    keys = policy_lookup_keys(activity_id, scope, application_round, project_phase=project_phase)
     rows = db.query(DeadlineEvent).filter(DeadlineEvent.policy_key.in_(keys)).populate_existing().all()
     by_key = {row.policy_key: row for row in rows}
     return next((by_key[key] for key in keys if key in by_key), None)
@@ -204,13 +213,13 @@ def round_two_eligibility(db, user_id, now=None):
     return {"eligible": True, "reason": "You have no approved title and may apply in round two when submissions open."}
 
 
-def activity_state(db, activity_id, user_id, now=None, application_round=None):
+def activity_state(db, activity_id, user_id, now=None, application_round=None, *, project_phase=1):
     now = aware(now or utc_now())
     if activity_id in SINGLE_WINDOW_ACTIVITIES:
         application_round = 1
     elif application_round is None:
         application_round = current_application_round(db, user_id, now) if activity_id in ROUND_ACTIVITIES else 1
-    event = resolve_policy(db, activity_id, user_id, application_round)
+    event = resolve_policy(db, activity_id, user_id, application_round, project_phase=project_phase)
     result = {
         "activity_id": activity_id, "deadline_id": event.id if event else None,
         "application_round": application_round,
@@ -220,6 +229,8 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None):
         "timezone": "Asia/Kuala_Lumpur (UTC+08:00)", "allocation_locked": False,
         **window_state(event, now),
     }
+    if activity_id in ACADEMIC_SUBMISSION_TYPES:
+        result["project_phase"] = project_phase
     if activity_id in ROUND_ACTIVITIES and application_round == 2 and not event:
         result.update(status="Not configured", can_submit=False, reason="Round 2 has not been scheduled.")
     if activity_id in SUBMISSION_ACTIVITIES:
@@ -250,9 +261,9 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None):
     return result
 
 
-def enforce_activity(db, activity_id, user_id, application_round=None):
+def enforce_activity(db, activity_id, user_id, application_round=None, *, project_phase=1):
     lock_policy_registry(db)
-    state = activity_state(db, activity_id, user_id, application_round=application_round)
+    state = activity_state(db, activity_id, user_id, application_round=application_round, project_phase=project_phase)
     if not state["can_submit"]:
         raise HTTPException(status_code=409, detail=f"{ACTIVITIES[activity_id]}: {state['status']}. {state['reason']}")
     return state

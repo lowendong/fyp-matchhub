@@ -5,7 +5,6 @@ from pydantic import BaseModel
 class StaffProfileUpdate(BaseModel):
     full_name: str | None = None
     staff_id: str | None = None
-    email: str | None = None
     phone_number: str | None = None
     department: str | None = None
     office_location: str | None = None

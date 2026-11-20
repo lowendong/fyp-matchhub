@@ -6,6 +6,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES as SUBMISSION_TYPES
 from app.models.academic_submission import AcademicProjectEvaluation, AcademicProjectSubmission
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import PanelAssignment, StudentProjectAllocation
@@ -18,7 +19,6 @@ from app.services.deadline_policy import activity_state, aware, enforce_activity
 
 
 router = APIRouter(prefix="/academic-project", tags=["Academic Project Submissions"])
-SUBMISSION_TYPES = ("monitoring", "viva", "final_report")
 ProjectPhase = Annotated[int, Query(ge=1, le=2)]
 RATING_OPTIONS = ("Satisfactory", "Unsatisfactory", "Not Applicable")
 OVERALL_RESULTS = RATING_OPTIONS
@@ -73,7 +73,7 @@ def get_student_allocation(db: Session, student_user_id: int) -> StudentProjectA
     if not project:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="No confirmed FYP project has been allocated to this student yet.",
+            detail="No project has been confirmed yet.",
         )
     return project
 
@@ -183,7 +183,10 @@ def student_submission_state(db: Session, project: StudentProjectAllocation, pro
             for submission_type in SUBMISSION_TYPES
         },
         "results": results,
-        "policies": {kind: activity_state(db, kind, project.student_user_id) for kind in SUBMISSION_TYPES},
+        "policies": {
+            kind: activity_state(db, kind, project.student_user_id, project_phase=project_phase)
+            for kind in SUBMISSION_TYPES
+        },
     }
 
 
@@ -209,7 +212,7 @@ def upsert_student_submission(
     require_role(current_user, "student")
     if submission_type not in SUBMISSION_TYPES:
         raise HTTPException(status_code=404, detail="Submission type not found.")
-    enforce_activity(db, submission_type, current_user.id)
+    enforce_activity(db, submission_type, current_user.id, project_phase=project_phase)
 
     project = get_student_allocation(db, current_user.id)
     submission = (

@@ -562,9 +562,13 @@ textarea { resize: vertical; }
   box-shadow: 0 1px 0 rgba(15, 23, 42, 0.02);
   transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease, transform 0.18s ease;
 }
-.preference-control:hover {
+.preference-control:hover:not(:disabled) {
   border-color: #dbeafe;
   background: #fbfdff;
+}
+.preference-control:disabled {
+  opacity: 1;
+  cursor: default;
 }
 .preference-control.open,
 .preference-control:focus-visible {
@@ -1696,8 +1700,13 @@ tr:last-child td { border-bottom: 0; }
   letter-spacing: -0.04em;
 }
 
+.dashboard-mini-value {
+  display: grid;
+  gap: 4px;
+}
+
 .dashboard-mini-card p {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 0.95rem;
 }
 
@@ -2041,6 +2050,14 @@ tr:last-child td { border-bottom: 0; }
   gap: 12px;
 }
 
+.project-pagination-arrow {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+}
+
 .project-table-toolbar {
   display: flex;
   justify-content: space-between;
@@ -2240,6 +2257,24 @@ tr:last-child td { border-bottom: 0; }
 
 /* Extend announcements to align the desktop dashboard columns. */
 @media (min-width: 1001px) {
+  .student-dashboard-page .dashboard-mini-card {
+    min-block-size: 13rem;
+    grid-template-rows: auto 1fr auto;
+  }
+
+  .student-dashboard-page .dashboard-mini-value {
+    align-self: center;
+  }
+
+  .student-dashboard-page .dashboard-mini-value strong {
+    font-size: 1.65rem;
+    line-height: 1.15;
+  }
+
+  .student-dashboard-page .dashboard-mini-card .ghost-btn {
+    min-block-size: 3.5rem;
+  }
+
   .student-dashboard-page .dashboard-right-stack {
     align-self: stretch;
     grid-template-rows: minmax(min-content, 1fr) auto;
@@ -3253,6 +3288,11 @@ p { line-height: 1.55; }
   align-items: start;
 }
 
+.academic-project-load-error {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
 .academic-side-menu {
   padding: 22px;
 }
@@ -3345,13 +3385,15 @@ p { line-height: 1.55; }
   font-size: 1.12rem;
 }
 
-.academic-form-heading {
+.academic-form-heading,
+.academic-form-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   min-width: 0;
 }
-.academic-form-heading > [role="status"] { display: inline-flex; flex-shrink: 0; }
+.academic-form-status > span { display: inline-flex; }
 
 .template-list-header span {
   color: var(--muted);
@@ -3397,6 +3439,8 @@ p { line-height: 1.55; }
   outline: none;
   padding: 12px 14px;
 }
+
+.drive-input-box input[readonly] { caret-color: transparent; }
 
 .drive-open-btn {
   display: inline-flex;
@@ -3482,9 +3526,16 @@ p { line-height: 1.55; }
   border-radius: 0;
 }
 
+.lecturer-submission-card table { table-layout: fixed; }
+.lecturer-submission-card th:nth-child(1),
+.lecturer-submission-card th:nth-child(4) { width: 25%; }
+.lecturer-submission-card th:nth-child(3) { width: 148px; }
+.lecturer-submission-card th:nth-child(5) { width: 118px; }
+
 .lecturer-submission-card .table-shell td > strong,
 .lecturer-submission-card .table-shell td > span {
   display: block;
+  overflow-wrap: anywhere;
 }
 
 .lecturer-submission-alert {
@@ -3495,11 +3546,6 @@ p { line-height: 1.55; }
   padding: 28px;
   color: var(--muted);
   text-align: center;
-}
-
-.submission-link-cell {
-  min-width: 250px;
-  max-width: 390px;
 }
 
 .submission-visible-link {
@@ -3679,6 +3725,8 @@ p { line-height: 1.55; }
   margin-top: 0;
 }
 
+.form-alert.lecturer-evaluation-notice { margin: 0 0 16px; }
+
 .lecturer-evaluation-heading {
   display: flex;
   align-items: flex-start;
@@ -3842,13 +3890,20 @@ p { line-height: 1.55; }
   line-height: 1.25;
 }
 
+.template-file-title {
+  color: #000;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
 .template-link {
   border: 0;
   background: transparent;
-  color: #000;
   padding: 0;
-  font-weight: 650;
+  width: fit-content;
+  max-width: 100%;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .template-link:is(:hover, :focus-visible):not(:disabled) {
@@ -7717,13 +7772,12 @@ p { line-height: 1.55; }
 }
 
 .coordinator-title-review-table-card .coordinator-title-link,
-.coordinator-files-table-card .coordinator-file-name,
 .selected-deadline-display .selected-deadline-value {
   font-weight: 500 !important;
 }
 
-.coordinator-files-table-card .coordinator-file-name {
-  display: inline-block;
+.coordinator-files-table-card .template-file-title {
+  font-weight: 500;
 }
 
 .coordinator-files-table-card th:last-child,
@@ -10031,7 +10085,7 @@ p { line-height: 1.55; }
   margin-bottom: 4px;
   color: #64748b;
   font-size: 0.67rem;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.06em;
   line-height: 1.4;
   text-transform: uppercase;
@@ -10046,7 +10100,7 @@ p { line-height: 1.55; }
 }
 .collaborator-contact-name {
   color: #1e293b;
-  font-weight: 600;
+  font-weight: 400;
 }
 .collaborator-contact-matric {
   color: #64748b;
@@ -11181,8 +11235,16 @@ p { line-height: 1.55; }
   font-size: 0.86rem;
   line-height: 1.5;
 }
-.student-project-detail-grid strong {
-  word-break: break-word;
+.student-project-detail-grid > div > strong {
+  display: block;
+  margin-bottom: 5px;
+}
+.student-project-detail-grid > div > span {
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 400;
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
 }
 .application-detail-card {
   margin-top: 18px;
@@ -14313,6 +14375,8 @@ textarea {
   border-bottom: 1px solid #dbe5f2;
 }
 
+.ranked-choice-detail-table td.empty-note { text-align: center; }
+
 .ranked-choice-detail-table td:first-child,
 .ranked-choice-detail-table td:last-child {
   border-left: 0;
@@ -14417,6 +14481,10 @@ textarea {
 
 .project-browser-content.collaboration-request-content-unconfirmed {
   margin-top: 20px !important;
+}
+
+.academic-project-content.academic-project-content-unavailable {
+  margin-top: 36px !important;
 }
 
 .collaboration-change-hint {
@@ -15463,7 +15531,7 @@ textarea {
   .portal-hero-content:not(.ranking-page-content-locked),
   .proposal-flow-content,
   .project-details-wrap,
-  .academic-project-content,
+  .academic-project-content:not(.academic-project-content-unavailable),
   .template-content
 ) {
   margin-top: calc(-1 * var(--portal-hero-overlap)) !important;
@@ -15499,7 +15567,7 @@ textarea {
 .deadline-events-table thead th { background: #f8fafc; font-size: 12px; }
 .deadline-events-table .deadline-arrow-cell { width: var(--deadline-arrow-width); padding: 8px; }
 .deadline-events-table .deadline-title-cell { text-align: left; font-size: 14px; letter-spacing: normal; text-transform: none; background: transparent; }
-.deadline-activity-label { display: flex; align-items: center; gap: 8px; }
+.deadline-activity-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .deadline-activity-label > span:first-child { min-width: 0; }
 .deadline-activity-label > .badge { flex-shrink: 0; white-space: nowrap; }
 .deadline-events-table .deadline-time-cell { width: 190px; font-size: 13px; }
@@ -15540,8 +15608,8 @@ textarea {
 .activity-deadline-reason { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 100%; min-height: 48px; padding: 12px 14px; border: 1px solid #d4e5ff; border-radius: 8px; background: #eff6ff; color: #1e40af; font-size: 13px; font-weight: 400; line-height: 1.5; }
 .activity-deadline-reason .deadline-reason-icon { flex-shrink: 0; color: #2563eb; }
 .activity-deadline-reason > span { min-width: 0; }
-.academic-form-card > .activity-deadline-hint { max-width: calc(100% - 56px); margin: 12px 28px 0; }
-.academic-form-card > .activity-deadline-hint .deadline-hint-item:first-child::before { content: none; }
+.academic-form-status > .activity-deadline-hint { margin: 0; }
+.academic-form-status .deadline-hint-item:first-child::before { content: none; }
 .lecturer-title-form-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
 .lecturer-title-form-footer > .sticky-actions { margin-top: 0; margin-left: auto; flex-shrink: 0; }
 .lecturer-title-list-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px 20px; max-width: 100%; }
@@ -15606,6 +15674,7 @@ textarea {
 /* Field requirements are shown beside the input after a validation attempt. */
 .field-required-mark,
 .field .field-required-mark { color: #dc2626; }
+.student-profile-form-layout input[type="email"][readonly] { caret-color: transparent; }
 .student-profile-actions { display: flex; justify-content: flex-end; margin-top: 20px; }
 .field-error,
 .field small.field-error {

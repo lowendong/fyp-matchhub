@@ -18,6 +18,7 @@ class DeadlineEvent(Base):
     deadline_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     activity_id: Mapped[str] = mapped_column(String(50), default="general", server_default="general", nullable=False)
     application_round: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    project_phase: Mapped[int | None] = mapped_column(Integer, nullable=True)
     academic_period_id: Mapped[int | None] = mapped_column(ForeignKey("academic_periods.id"), nullable=True)
     policy_key: Mapped[str | None] = mapped_column(String(80), unique=True, nullable=True)
     opens_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

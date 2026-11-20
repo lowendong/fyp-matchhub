@@ -15,9 +15,10 @@ Configure these linked activities:
 
 | Linked activity | Controls |
 | --- | --- |
-| Student Ranking | Pathway 1: submit, replace or withdraw up to five ranked lecturer titles |
+| Student Ranking | Pathway 1: submit up to five ranked lecturer titles. Withdraw a submitted list to edit and resubmit it. |
 | Student Own Title Submission | Pathway 2: submit an own proposal or eligible revision to a lecturer |
 | Pathway 1 — Lecturer Approval / Rejection | Lecturer decisions on ranked-title applicants |
+| Academic Project 1 or Academic Project 2 | Select Monitoring Submission, Viva Submission, or Final Report Submission |
 
 Select **Application round** (1 or 2) for Pathway 1 activities only, then enter opening and closing times.
 Each Pathway 1 lecturer decision window must start at or after its ranking
@@ -28,7 +29,8 @@ or lecturer decision schedule.
 Opening times are inclusive and closing times are exclusive. All coordinator
 inputs and displayed deadline times use Malaysia time (UTC+08:00); API writes
 require a timezone offset and storage uses UTC. One policy is allowed per
-activity and academic-period scope, with separate rounds only for Pathway 1.
+activity and academic-period scope, with separate rounds for Pathway 1 and
+separate submission windows for each Academic Project phase.
 Expand a saved row to edit its policy. For legacy Pathway 2 student submission
 deadlines, the latest opening window in the scope is used as its single policy.
 Earlier submission windows remain visible to coordinators as **Previous window**,
@@ -36,12 +38,16 @@ and are omitted from the student's active deadlines. Editing a legacy submission
 window retains its ID. Removed lecturer review settings do not change application
 content, existing decisions or reopening audit history.
 
-**Supervisor Title Submission**, **Monitoring Submission**, **Viva Submission**,
-**Final Report Submission** and **General Calendar Event** keep their existing
-behaviour and do not use application rounds. General calendar events do not
-block actions. The existing semester/cohort membership API remains supported;
-scoped policies override default policies separately for each activity and round.
-The simplified coordinator page preserves existing scope values when editing.
+In the coordinator form, select **Academic Project 1** or **Academic Project 2**
+under **Linked activity**, then choose the **Submission type**. This gives six
+independent opening and closing windows. Existing academic submission deadlines
+remain shared across both projects and act as fallbacks for phases without a
+specific deadline in the same scope. Semester/cohort policies take precedence
+over defaults. Students see the applicable deadline when they switch between
+phases or submission types, and the server checks it when they save a link.
+
+**General Calendar Event** does not block actions. The coordinator page
+preserves existing academic-period scope values when editing.
 
 ## Decisions and student results
 

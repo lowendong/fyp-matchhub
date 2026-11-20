@@ -381,6 +381,11 @@ def submit_my_rankings(
     refresh_application_deadlines(db)
     application_round = application_round_for(db, current_user.id, payload.application_round, submitting=True)
     enforce_activity(db, "student_ranking", current_user.id, application_round=application_round)
+    existing_ranking = db.query(StudentFypRanking.id).filter_by(
+        student_id=current_user.id, application_round=application_round,
+    ).first()
+    if existing_ranking:
+        raise HTTPException(409, "Withdraw your submitted preference list before editing it.")
 
     existing_own_proposal_count = (
         db.query(StudentOwnProposal)
@@ -448,12 +453,6 @@ def submit_my_rankings(
             detail=f"You can only rank FYP titles from your {student_field} department.",
         )
 
-    # Remove old ranking first.
-    db.query(StudentFypRanking).filter(
-        StudentFypRanking.student_id == current_user.id,
-        StudentFypRanking.application_round == application_round,
-    ).delete()
-
     submitted_at = datetime.utcnow()
 
     new_rankings = []
@@ -492,17 +491,18 @@ def delete_my_rankings(
     application_round = application_round_for(db, current_user.id, application_round, submitting=True)
     enforce_activity(db, "student_ranking", current_user.id, application_round=application_round)
 
-    deleted_count = (
-        db.query(StudentFypRanking)
-        .filter(StudentFypRanking.student_id == current_user.id, StudentFypRanking.application_round == application_round)
-        .delete()
+    rankings = db.query(StudentFypRanking).filter_by(
+        student_id=current_user.id, application_round=application_round,
     )
+    withdrawn = [build_ranking_response(row) for row in rankings.order_by(StudentFypRanking.rank_position).all()]
+    deleted_count = rankings.delete()
 
     db.commit()
 
     return {
         "message": "Ranking removed successfully.",
         "deleted_count": deleted_count,
+        "rankings": withdrawn,
     }
 
 

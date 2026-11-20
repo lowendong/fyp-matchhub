@@ -90,14 +90,18 @@ class StaffProfileTest(unittest.TestCase):
         self.assertEqual(response.json()["email"], "coordinator@example.com")
         self.assertNotIn("preferred_scope", response.json())
         self.assertNotIn("expected_fyp_level", response.json())
+        with self.Session() as db:
+            profile = db.query(LecturerProfile).filter_by(user_id=self.current_user_id).one()
+            profile.email = "saved-contact@example.com"
+            db.commit()
         details = {
-            "full_name": "Aisha Nur Rahman", "staff_id": "STAFF012", "email": "contact@example.com",
+            "full_name": "Aisha Nur Rahman", "staff_id": "STAFF012",
             "phone_number": "0123456789", "department": "Software Engineering",
             "office_location": "Block A, Level 2", "consultation_hours": "Tuesday, 2 PM",
             "expertise_research_area": "Allocation systems, learning analytics",
         }
         response = self.client.put(path, json={
-            **details, "preferred_scope": "Should not be saved", "expected_fyp_level": "Hidden field",
+            **details, "email": "changed@example.com", "preferred_scope": "Should not be saved", "expected_fyp_level": "Hidden field",
         })
         self.assertEqual(response.status_code, 200)
         for field, value in details.items():
@@ -107,7 +111,8 @@ class StaffProfileTest(unittest.TestCase):
         self.assertEqual(auth_user["first_name"], "Aisha")
         self.assertEqual(auth_user["last_name"], "Nur Rahman")
         self.assertEqual(auth_user["role"], "coordinator")
-        # Profile email is a contact field, matching lecturer profile behavior.
+        self.assertEqual(response.json()["email"], "saved-contact@example.com")
+        self.assertEqual(self.client.get(path).json()["email"], "saved-contact@example.com")
         self.assertEqual(auth_user["email"], "coordinator@example.com")
         with self.Session() as db:
             profile = db.query(LecturerProfile).filter_by(user_id=self.current_user_id).one()

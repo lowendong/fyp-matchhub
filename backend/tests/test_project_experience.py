@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -114,6 +114,23 @@ class ExperienceScoringTest(unittest.TestCase):
             build_pair_scores([row])
         self.assertEqual(compare.call_args.args[0].project_experience, self.student.project_experience)
 
+    def test_batch_encodes_each_distinct_text_once_and_preserves_scores(self):
+        projects = [self.project, SimpleNamespace(**vars(self.project))]
+        projects[1].id = 2
+        projects[1].description = "Evaluate an academic scheduling system."
+        model = Mock()
+        model.encode.side_effect = lambda texts: [[len(text), text.count("a") + 1, text.count("i") + 1] for text in texts]
+
+        with patch.object(scoring, "get_sentence_model", return_value=model):
+            expected = [scoring.calculate_suitability(self.student, project) for project in projects]
+            model.encode.reset_mock()
+            actual = scoring.calculate_suitability_batch(self.student, iter(projects))
+
+        self.assertEqual(actual, expected)
+        model.encode.assert_called_once()
+        encoded_texts = model.encode.call_args.args[0]
+        self.assertEqual(len(encoded_texts), len(set(encoded_texts)))
+
 
 class ExperiencePersistenceTest(unittest.TestCase):
     def setUp(self):
@@ -152,6 +169,7 @@ class ExperiencePersistenceTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("previous projects, internship tasks, or research experience",
                       response.json()["submission_missing_fields"])
+        self.assertEqual(response.json()["submission_completion_percent"], 22)
 
     def test_profile_email_matches_login_account_and_repairs_existing_contact_email(self):
         profile = StudentProfile(user_id=self.user.id, email="old-contact@example.com")
@@ -207,7 +225,9 @@ class ExperiencePersistenceTest(unittest.TestCase):
             "tools_proficiency": "Git", "completed_courses": "Database",
             "project_experience": NO_PROJECT_EXPERIENCE,
         }
-        self.assertEqual(self.client.put("/student/me/profile", json=complete).status_code, 200)
+        saved = self.client.put("/student/me/profile", json=complete)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["submission_completion_percent"], 100)
         with patch("app.routers.student_profile.has_submitted_application", return_value=True):
             response = self.client.put("/student/me/profile", json={"project_experience": ""})
         self.assertEqual(response.status_code, 400)

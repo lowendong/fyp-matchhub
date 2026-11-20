@@ -257,6 +257,45 @@ class PanelWorkflowTest(unittest.TestCase):
             self.assertEqual(state["published_count"], 2)
             self.assert_pair(self.state_row(state, 0), 2, 5)
 
+    def test_rebalance_selected_reserves_unselected_saved_and_live_workload(self):
+        with self.Session() as db:
+            selected_id = self.assignment(db, 0, 1, 2).id
+            other_id = self.assignment(db, 1, 3, 4).id
+            published_id = self.assignment(db, 2, 1, 2, status="published").id
+            db.commit()
+            validate_panel_assignments(db, self.coordinator_id,
+                                       updates=[self.edit(2, 1, 5, published_id)])
+            self.set_capacity(db, 2, 3, capacity=1)
+            self.conflict(db, 0, 1)
+            db.commit()
+            other_validated_at = db.get(PanelAssignment, other_id).validated_at
+            revision_validated_at = db.get(PanelAssignmentRevision, published_id).validated_at
+
+            state = generate_panel_assignments(db, self.coordinator_id, random_seed=52,
+                                               mode="rebalance_ready", assignment_ids=[selected_id])
+
+            self.assertEqual(state["generated_count"], 1)
+            self.assert_pair(self.state_row(state, 0), 4, 5)
+            self.assert_pair(self.state_row(state, 1), 3, 4)
+            self.assert_pair(self.state_row(state, 2), 1, 5)
+            self.assertEqual(db.get(PanelAssignment, other_id).validated_at, other_validated_at)
+            self.assertEqual(db.get(PanelAssignmentRevision, published_id).validated_at, revision_validated_at)
+            self.assert_pair(self.state_row(get_panel_allocation_state(db, include_revisions=False), 2), 1, 2)
+
+    def test_rebalance_selected_rejects_stale_selection_without_updating_other_rows(self):
+        with self.Session() as db:
+            ready_id = self.assignment(db, 0, 1, 2).id
+            published_id = self.assignment(db, 1, 3, 4, status="published").id
+            db.commit()
+            with self.assertRaisesRegex(PanelAllocationError, "Panel data changed"):
+                generate_panel_assignments(db, self.coordinator_id, random_seed=52,
+                                           mode="rebalance_ready", assignment_ids=[ready_id, published_id])
+
+            self.assertEqual(db.query(PanelAllocationRun).count(), 0)
+            state = get_panel_allocation_state(db)
+            self.assert_pair(self.state_row(state, 0), 1, 2)
+            self.assert_pair(self.state_row(state, 1), 3, 4)
+
     def test_manual_creation_and_scoped_publication_allow_other_unassigned_students(self):
         with self.Session() as db:
             state = validate_panel_assignments(db, self.coordinator_id,

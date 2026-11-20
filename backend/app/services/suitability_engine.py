@@ -1,5 +1,6 @@
 import re
 from functools import lru_cache
+from threading import Lock
 from typing import Any
 
 COMMON_EMPTY_VALUES = {
@@ -45,16 +46,48 @@ SUITABILITY_COMPONENT_KEYS = (
 )
 
 
+_sentence_model_lock = Lock()
+_sentence_model_name = "sentence-transformers/all-MiniLM-L6-v2"
+
+
 @lru_cache(maxsize=1)
-def get_sentence_model():
+def _load_local_sentence_model():
     try:
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+        return SentenceTransformer(_sentence_model_name, local_files_only=True)
+    except Exception:
+        return None
+
+
+def warm_local_suitability_model():
+    with _sentence_model_lock:
+        _load_local_sentence_model()
+
+
+@lru_cache(maxsize=1)
+def _load_sentence_model():
+    local_model = _load_local_sentence_model()
+    if local_model is not None:
+        return local_model
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        return SentenceTransformer(_sentence_model_name)
     except Exception:
         # Keep core allocation available when the optional local ML runtime or
         # model cache is unavailable. Scoring falls back to lexical similarity.
         return None
+
+
+def get_sentence_model():
+    with _sentence_model_lock:
+        return _load_sentence_model()
+
+
+def encode_suitability_texts(texts):
+    model = get_sentence_model()
+    return model.encode(texts) if model is not None else None
 
 
 def clean_text(value: Any) -> str:
@@ -251,17 +284,16 @@ def lexical_similarity(left: str, right: str) -> int:
     return round(100 * len(left_tokens & right_tokens) / len(left_tokens | right_tokens))
 
 
-def calculate_semantic_similarity(student_text: str, project_text: str) -> int:
+def calculate_semantic_similarity(student_text: str, project_text: str, *, encode=encode_suitability_texts) -> int:
     if not student_text.strip() or not project_text.strip():
         return 0
 
-    model = get_sentence_model()
-    if model is None:
+    embeddings = encode([student_text, project_text])
+    if embeddings is None:
         return lexical_similarity(student_text, project_text)
 
     from sklearn.metrics.pairwise import cosine_similarity
 
-    embeddings = model.encode([student_text, project_text])
 
     similarity = cosine_similarity(
         [embeddings[0]],
@@ -273,7 +305,7 @@ def calculate_semantic_similarity(student_text: str, project_text: str) -> int:
     return max(0, min(100, score))
 
 
-def calculate_item_level_matches(project_items: list[str], student_items: list[str]) -> dict:
+def calculate_item_level_matches(project_items: list[str], student_items: list[str], *, encode=encode_suitability_texts) -> dict:
     if not project_items or not student_items:
         return {
             "score": 0,
@@ -282,8 +314,8 @@ def calculate_item_level_matches(project_items: list[str], student_items: list[s
             "matches": [],
         }
 
-    model = get_sentence_model()
-    if model is None:
+    embeddings = encode(project_items + student_items)
+    if embeddings is None:
         matches = []
         for project_item in project_items:
             scored = [
@@ -309,9 +341,6 @@ def calculate_item_level_matches(project_items: list[str], student_items: list[s
 
     import numpy as np
     from sklearn.metrics.pairwise import cosine_similarity
-
-    all_items = project_items + student_items
-    embeddings = model.encode(all_items)
 
     project_embeddings = embeddings[:len(project_items)]
     student_embeddings = embeddings[len(project_items):]
@@ -351,8 +380,8 @@ def calculate_item_level_matches(project_items: list[str], student_items: list[s
     }
 
 
-def calculate_category_match(project_items: list[str], student_items: list[str]) -> dict:
-    result = calculate_item_level_matches(project_items, student_items)
+def calculate_category_match(project_items: list[str], student_items: list[str], *, encode=encode_suitability_texts) -> dict:
+    result = calculate_item_level_matches(project_items, student_items, encode=encode)
 
     return {
         "percentage": result["score"],
@@ -548,7 +577,7 @@ def apply_project_component_weights(result: dict, project) -> dict:
     return result
 
 
-def calculate_suitability(student_profile, project) -> dict:
+def calculate_suitability(student_profile, project, *, encode=None) -> dict:
     student_items = build_student_items(student_profile)
     project_items = build_project_items(project)
 
@@ -603,35 +632,40 @@ def calculate_suitability(student_profile, project) -> dict:
     declared_no_experience = (
         getattr(student_profile, "project_experience", None) == NO_PROJECT_EXPERIENCE
     )
+    embedding_options = {} if encode is None else {"encode": encode}
     if not project_text:
         semantic_score = None
     elif declared_no_experience:
         semantic_score = 0
     elif student_text:
-        semantic_score = calculate_semantic_similarity(student_text, project_text)
+        semantic_score = calculate_semantic_similarity(student_text, project_text, **embedding_options)
     else:
         semantic_score = None
 
-    item_level_result = calculate_item_level_matches(project_items, student_items)
+    item_level_result = calculate_item_level_matches(project_items, student_items, **embedding_options)
 
     required_skill_result = calculate_category_match(
         split_items(project.required_skills),
         student_items,
+        **embedding_options,
     )
 
     preferred_skill_result = calculate_category_match(
         split_items(project.preferred_skills),
         student_items,
+        **embedding_options,
     )
 
     tool_result = calculate_category_match(
         split_items(project.tools),
         student_items,
+        **embedding_options,
     )
 
     course_result = calculate_category_match(
         split_items(project.prerequisite_courses),
         student_items,
+        **embedding_options,
     )
 
     component_scores = build_component_scores(
@@ -703,7 +737,33 @@ def calculate_suitability(student_profile, project) -> dict:
 
 
 def calculate_suitability_batch(student_profile, projects) -> list[dict]:
-    return [
-        calculate_suitability(student_profile, project)
-        for project in projects
-    ]
+    projects = list(projects)
+    if not projects:
+        return []
+    student_items = build_student_items(student_profile)
+    declared_no_experience = getattr(student_profile, "project_experience", None) == NO_PROJECT_EXPERIENCE
+    texts = set()
+    for project in projects:
+        if not has_enough_project_information(project):
+            continue
+        if student_items:
+            texts.update(student_items)
+            texts.update(build_project_items(project))
+        student_text, project_text = build_experience_comparison_texts(student_profile, project)
+        if student_text and project_text and not declared_no_experience:
+            texts.update((student_text, project_text))
+
+    if not texts:
+        return [calculate_suitability(student_profile, project) for project in projects]
+
+    texts = sorted(texts)
+    embeddings = encode_suitability_texts(texts)
+    if embeddings is None:
+        return [calculate_suitability(student_profile, project) for project in projects]
+
+    embeddings_by_text = dict(zip(texts, embeddings))
+
+    def use_precomputed_embeddings(items):
+        return [embeddings_by_text[item] for item in items]
+
+    return [calculate_suitability(student_profile, project, encode=use_precomputed_embeddings) for project in projects]

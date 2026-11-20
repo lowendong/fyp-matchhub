@@ -6,6 +6,7 @@ export const appRoutes = [
 
   { page: 'dashboard', path: '/student/dashboard', roles: ['student'] },
   { page: 'browse', path: '/student/projects', roles: ['student'] },
+  { page: 'browseProjectDetail', path: '/student/projects/:titleId', roles: ['student'] },
   { page: 'applicationPath', path: '/student/application', roles: ['student'] },
   { page: 'ranking', path: '/student/application/ranking', roles: ['student'] },
   { page: 'proposal', path: '/student/application/proposal', roles: ['student'] },

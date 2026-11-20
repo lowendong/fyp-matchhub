@@ -88,12 +88,15 @@ function updateWorkload(state) {
         writes.push({ method, endpoint, payload: clone(payload) });
         if (failNextWrite) {
           failNextWrite = false;
-          return send({ detail: 'Dr Alpha exceeds the panel workload limit (7/6). Publish dependent changes together.' }, 409);
+          const limitIssue = 'Dr Alpha is over the panel limit (7/6).';
+          const detail = endpoint.endsWith('/publish') ? `Publish related changes together or adjust the panels. ${limitIssue}` : limitIssue;
+          return send({ detail }, 409);
         }
         if (endpoint.endsWith('/generate')) {
           let generatedCount = 0;
           for (const row of fixture.assignments) {
             if (payload.mode === 'missing' ? row.id != null : row.status !== 'ready') continue;
+            if (payload.assignment_ids && !payload.assignment_ids.includes(row.id)) continue;
             row.id ??= 502;
             row.panel_one_user_id = 2;
             row.panel_two_user_id = 4;
@@ -173,11 +176,11 @@ function updateWorkload(state) {
     const panel = slot => page.locator('.panel-member-editor').getByRole('combobox', { name: new RegExp(`^Panel ${slot}`) });
     const editor = page.locator('.panel-assignment-editor');
     const save = () => editor.getByRole('button', { name: 'Save changes', exact: true }).click();
-    const saved = () => page.getByRole('status').filter({ hasText: 'Changes saved and validated.' }).waitFor();
-    const selectForPublish = name => page.getByRole('checkbox', { name: `Select ${name} for publication`, exact: true }).check();
+    const saved = () => page.getByRole('status').getByText('Changes saved', { exact: true }).waitFor();
+    const selectAssignment = name => page.getByRole('checkbox', { name: `Select ${name}`, exact: true }).check();
     const publishPreview = () => page.locator('.panel-workflow-actions').getByRole('button', { name: /^Publish(?:$| selected)/ }).click();
     const dialog = () => page.getByRole('dialog');
-    const confirmed = () => page.getByRole('status').filter({ hasText: 'assignment published.' }).waitFor();
+    const confirmed = () => page.getByRole('status').getByText('1 assignment published.', { exact: true }).waitFor();
 
     // Ready rows remain publishable when another student has no assignment.
     await open();
@@ -189,6 +192,7 @@ function updateWorkload(state) {
     assert.equal(await row('Unassigned Ben').count(), 0);
     await status.selectOption('All assignments');
     const workloadCard = page.locator('.panel-workload-card');
+    await workloadCard.getByRole('heading', { name: 'Supervisor workload', exact: true }).waitFor();
     const person = name => workloadCard.locator('.panel-workload-person').filter({ hasText: name });
     const departmentToggle = name => workloadCard.getByRole('button', { name, exact: true });
     const editDepartment = name => workloadCard.getByRole('button', { name: `Edit ${name} lecturer limits`, exact: true });
@@ -257,7 +261,7 @@ function updateWorkload(state) {
     assert.doesNotMatch(await editor.innerText(), /Published Ada|WIA001|Panel workflow project 1|Panel members/);
     assert.doesNotMatch(await page.locator('.panel-assignment-editor').innerText(), /Choose two different lecturers|saved workload|Currently published|Project conflicts/);
     assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isEnabled());
-    await selectForPublish('Ready Chen');
+    await selectAssignment('Ready Chen');
     await publishPreview();
     await page.getByRole('dialog', { name: 'Publish 1 assignment?', exact: true }).waitFor();
     assert(await dialog().evaluate(node => node.matches('.applicant-decision-dialog')));
@@ -298,7 +302,7 @@ function updateWorkload(state) {
     assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isEnabled());
     failNextWrite = true;
     await save();
-    await page.getByRole('alert').filter({ hasText: 'Dr Alpha exceeds' }).waitFor();
+    await page.getByRole('alert').getByText('Dr Alpha is over the panel limit (7/6).', { exact: true }).waitFor();
     assert.equal(await panel(1).inputValue(), '2');
     assert.match(await row('Unassigned Ben').innerText(), /Choose or generate panels/);
     await save();
@@ -306,7 +310,7 @@ function updateWorkload(state) {
     assert.deepEqual(lastWrite('/validate').payload.assignments, [{ project_allocation_id: 102, panel_one_user_id: 2, panel_two_user_id: 4 }]);
     assert.match(await row('Unassigned Ben').innerText(), /Ready/);
     assert.equal(await person('Dr Alpha').locator('.panel-workload-value').innerText(), '2/6');
-    await selectForPublish('Unassigned Ben');
+    await selectAssignment('Unassigned Ben');
     await publishPreview();
     await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await confirmed();
@@ -334,13 +338,14 @@ function updateWorkload(state) {
     assert.match(await row('Published Ada').locator('.panel-member-stack').innerText(), /Dr Epsilon/);
     assert.equal(await row('Published Ada').locator('td:last-child').innerText(), 'Ready');
     assert.doesNotMatch(await editor.innerText(), /The current panel stays published/);
-    await selectForPublish('Published Ada');
+    await selectAssignment('Published Ada');
     await publishPreview();
     assert.doesNotMatch(await dialog().innerText(), /Replacement|Dr Alpha|Dr Epsilon/);
     await page.screenshot({ path: path.join(output, 'desktop-publication-preview.png'), fullPage: true });
     failNextWrite = true;
     await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
-    await dialog().getByRole('alert').filter({ hasText: 'Publish dependent changes together' }).waitFor();
+    await dialog().getByRole('alert').filter({ hasText: 'Publish related changes together or adjust the panels.' }).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 1, 'Show the publish error only in the open dialog.');
     assert.equal(fixture.assignments[0].published_panel_one_user_id, 2);
     await dialog().getByRole('button', { name: 'Cancel', exact: true }).click();
     await publishPreview();
@@ -348,11 +353,11 @@ function updateWorkload(state) {
     await confirmed();
     assert.equal(fixture.assignments[0].published_panel_one_user_id, 6);
 
-    // Fill missing panels leaves existing rows alone. Rebalance covers every Ready row.
+    // Fill missing panels leaves existing rows alone. Rebalance uses the checked rows when selected.
     await reset();
     const originalPublished = clone(fixture.assignments[0]);
     await page.getByRole('button', { name: 'Fill missing panels', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'assignment generated and validated' }).waitFor();
+    await page.getByRole('status').getByText('1 assignment generated. Review and publish the ready assignments.', { exact: true }).waitFor();
     assert.equal(lastWrite('/generate').payload.mode, 'missing');
     assert.deepEqual(fixture.assignments[0], originalPublished);
     assert.equal(fixture.assignments[1].status, 'ready');
@@ -360,15 +365,26 @@ function updateWorkload(state) {
     await panel(1).selectOption('6');
     await save();
     await saved();
-    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('Published');
+    const otherAssignments = clone(fixture.assignments.slice(0, 2));
+    await selectAssignment('Ready Chen');
+    await status.selectOption('Published');
+    await page.getByRole('button', { name: 'Rebalance selected (1)', exact: true }).click();
+    await dialog().getByText('Rebalance panels for 1 selected Ready assignment.', { exact: true }).waitFor();
+    await dialog().getByRole('button', { name: 'Rebalance', exact: true }).click();
+    await page.getByRole('status').getByText('1 assignment rebalanced. Review and publish the ready assignments.', { exact: true }).waitFor();
+    assert.deepEqual(lastWrite('/generate').payload, { mode: 'rebalance_ready', assignment_ids: [503] });
+    assert.deepEqual(fixture.assignments.slice(0, 2), otherAssignments);
+    assert.equal(fixture.assignments[2].panel_one_user_id, 2);
+    await page.getByRole('button', { name: 'Publish selected (1)', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
     await page.getByRole('button', { name: 'Rebalance', exact: true }).click();
-    assert.match(await dialog().innerText(), /all 3 Ready assignments/);
+    await dialog().getByText('Rebalance panels for all 3 Ready assignments.', { exact: true }).waitFor();
     await dialog().getByRole('button', { name: 'Cancel', exact: true }).click();
-    assert.equal(writes.filter(item => item.endpoint.endsWith('/generate')).length, 1);
+    assert.equal(writes.filter(item => item.endpoint.endsWith('/generate')).length, 2);
     await page.getByRole('button', { name: 'Rebalance', exact: true }).click();
     await dialog().getByRole('button', { name: 'Rebalance', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: '3 assignments rebalanced and validated' }).waitFor();
-    assert.equal(lastWrite('/generate').payload.mode, 'rebalance_ready');
+    await page.getByRole('status').getByText('3 assignments rebalanced. Review and publish the ready assignments.', { exact: true }).waitFor();
+    assert.deepEqual(lastWrite('/generate').payload, { mode: 'rebalance_ready', assignment_ids: [501, 502, 503] });
     assert.equal(fixture.assignments[0].panel_one_user_id, 2);
     assert.equal(fixture.assignments[0].panel_two_user_id, 4);
     assert.equal(fixture.assignments[0].published_panel_one_user_id, originalPublished.published_panel_one_user_id);
@@ -398,7 +414,7 @@ function updateWorkload(state) {
     await editDepartment('Research Computing').click();
     assert.equal(await epsilon.getByRole('spinbutton').inputValue(), '0', 'Toggling settings preserves pending input.');
     await epsilon.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.getByRole('status').filter({ hasText: 'Lecturer settings saved.' }).waitFor();
+    await page.getByRole('status').getByText('Supervisor workload save successfully.', { exact: true }).waitFor();
     assert.deepEqual(lastWrite('/lecturers/6').payload, { is_available: false, max_panel_load: 0 });
     assert.match(await epsilon.innerText(), /Unavailable/);
     assert(await panel(1).locator('option[value="6"]').evaluate(option => option.disabled), await panel(1).locator('option[value="6"]').evaluate(option => option.outerHTML));
@@ -441,21 +457,26 @@ function updateWorkload(state) {
     await dialog().waitFor({ state: 'detached' });
     failLoad = true;
     await open();
-    await page.getByRole('alert').filter({ hasText: 'Panel service is temporarily unavailable.' }).waitFor();
+    await page.getByRole('alert').getByText('Something went wrong. Try again.', { exact: true }).waitFor();
     assert(await page.getByRole('button', { name: 'Fill missing panels', exact: true }).isDisabled());
     failLoad = false;
     await open();
     await row('Ready Chen').waitFor();
 
     fixture.assignments[2].status = 'needs_review';
+    fixture.assignments[2].issues = [{}];
+    fixture.issues = [{ message: 'Dr Alpha is over the panel limit (7/6).' }, {}];
     await open();
+    await page.getByText('1 allocation issue to review', { exact: true }).waitFor();
+    await page.getByText('Dr Alpha is over the panel limit (7/6).', { exact: true }).waitFor();
     assert.deepEqual(await status.locator('option').allTextContents(), ['All assignments', 'Pending', 'Ready', 'Published']);
     await status.selectOption('Pending');
     assert.equal(await row('Published Ada').count(), 0);
     assert.equal(await row('Unassigned Ben').locator('td:last-child').innerText(), 'Pending');
     assert.equal(await row('Ready Chen').locator('td:last-child').innerText(), 'Pending');
     await openStudent('Ready Chen');
-    assert(await page.getByRole('checkbox', { name: 'Select Ready Chen for publication' }).isDisabled());
+    assert(await page.getByRole('checkbox', { name: 'Select Ready Chen', exact: true }).isDisabled());
+    assert.equal(await editor.locator('.panel-inline-issues').count(), 0);
     await save();
     await saved();
     assert.equal(await row('Ready Chen').count(), 0);
@@ -516,7 +537,7 @@ function updateWorkload(state) {
     assert.equal(await list.evaluate(node => node.scrollTop), 0);
     await status.selectOption('Ready');
     assert.equal(await tableRows.count(), 11);
-    await selectForPublish('Student 400');
+    await selectAssignment('Student 400');
     await publishPreview();
     await dialog().getByRole('button', { name: 'Publish', exact: true }).click();
     await confirmed();

@@ -9,7 +9,7 @@ const output = process.env.COLLABORATOR_PROFILE_CHECK_OUTPUT || 'tmp/collaborato
 const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 const fields = {
   full_name: ['Full name', 'Aisha Nur Rahman'], organization: ['Organization', 'Community Farm'],
-  job_title: ['Job title / Position', 'Project Advisor'], phone_number: ['Phone number', '0123456789'],
+  job_title: ['Position / Role', 'Project Advisor'], phone_number: ['Phone number', '0123456789'],
   organization_address: ['Organization address', 'Kuala Lumpur'], availability: ['Availability', 'Tuesday, 2 PM'],
   expertise: ['Expertise / Areas of interest', 'Community platforms, project feedback'],
 };
@@ -79,12 +79,24 @@ const fields = {
     const email = field('Email address');
     assert.equal(await email.inputValue(), user.email);
     assert(await email.evaluate(element => element.readOnly));
+    await email.click();
+    assert.equal(await email.evaluate(element => getComputedStyle(element).caretColor), 'rgba(0, 0, 0, 0)');
+    const organization = field('Organization');
+    assert.equal(await organization.getAttribute('aria-required'), 'true');
+    assert.equal((await organization.locator('xpath=ancestor::label').locator('.field-required-mark').textContent()).trim(), '*');
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Profile must fit the viewport.');
       await page.screenshot({ path: `${output}/profile-${width}.png`, fullPage: true });
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
+    for (const blankOrganization of ['', '   ']) {
+      await organization.fill(blankOrganization);
+      await page.getByRole('button', { name: 'Save Profile', exact: true }).click();
+      await page.getByText('Organization is required.', { exact: true }).waitFor();
+      assert.equal(writes.length, 0);
+    }
+    await organization.fill(fields.organization[1]);
     await field('Full name').fill('');
     await page.getByRole('button', { name: 'Save Profile', exact: true }).click();
     await page.getByText('Full name is required.', { exact: true }).waitFor();

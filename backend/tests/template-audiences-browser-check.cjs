@@ -93,6 +93,30 @@ let deleteGate = null;
       return page;
     }
 
+    async function checkFilePreview(page, record) {
+      const row = page.getByRole('row').filter({ has: page.getByText(record.title, { exact: true }) });
+      const title = row.getByText(record.title, { exact: true });
+      const fileName = row.getByRole('button', { name: record.original_filename, exact: true });
+      assert.equal(await row.getByRole('button', { name: record.title, exact: true }).count(), 0);
+      await title.hover();
+      const titleStyle = await title.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { color: style.color, decoration: style.textDecorationLine };
+      });
+      assert.deepEqual(titleStyle, { color: 'rgb(0, 0, 0)', decoration: 'none' });
+      await fileName.hover();
+      const fileStyle = await fileName.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { color: style.color, decoration: style.textDecorationLine };
+      });
+      assert.deepEqual(fileStyle, { color: 'rgb(37, 99, 235)', decoration: 'underline' });
+      const request = page.waitForRequest(request => new URL(request.url()).pathname.endsWith(`/template-files/${record.id}/view`));
+      const popup = page.waitForEvent('popup');
+      await fileName.click();
+      await request;
+      await (await popup).close();
+    }
+
     const page = await pageFor('coordinator');
     await page.goto(`${base}/coordinator/files`, { waitUntil: 'networkidle' });
     const group = page.getByRole('group', { name: 'Visible to', exact: true });
@@ -117,7 +141,7 @@ let deleteGate = null;
       await page.getByLabel(/^Upload file(?: \*)?$/).setInputFiles({ name: 'guide.txt', mimeType: 'text/plain', buffer: Buffer.from('FYP template') });
       for (const audience of audiences) await group.getByRole('checkbox', { name: audienceLabel(audience), exact: true }).setChecked(selected.includes(audience));
       await page.getByRole('button', { name: 'Publish', exact: true }).click();
-      await page.getByRole('button', { name: title, exact: true }).waitFor();
+      await page.getByText(title, { exact: true }).waitFor();
       assert.equal(writes.at(-1).visibility, visibility, 'Upload must contain exactly the selected audiences.');
       assert.equal(writes.at(-1).title, title);
       assert(await group.getByRole('checkbox', { name: 'Students', exact: true }).isChecked());
@@ -125,6 +149,7 @@ let deleteGate = null;
       assert(!(await group.getByRole('checkbox', { name: 'Collaborators', exact: true }).isChecked()));
     }
     assert.equal(writes.length, 7);
+    await checkFilePreview(page, records[0]);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: `${output}/desktop.png`, fullPage: true });
 
@@ -139,7 +164,7 @@ let deleteGate = null;
     await group.getByRole('checkbox', { name: 'Collaborators', exact: true }).check();
     assert.equal(await group.getByRole('alert').count(), 0);
     await page.getByRole('button', { name: 'Publish', exact: true }).click();
-    await page.getByRole('button', { name: 'Retry audience selection', exact: true }).waitFor();
+    await page.getByText('Retry audience selection', { exact: true }).waitFor();
     assert.equal(writes.length, 9, 'A failed upload should be retryable once the selection is corrected.');
     assert.equal(writes.at(-1).visibility, 'Students & Collaborators');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -153,7 +178,9 @@ let deleteGate = null;
       await reader.goto(`${base}/${role}/template`, { waitUntil: 'networkidle' });
       await reader.getByRole('heading', { name: 'Template', exact: true }).waitFor();
       const expected = records.filter(record => record.visibility.split(' & ').includes(audience));
-      assert.deepEqual(await reader.locator('.template-table .template-link').allTextContents(), expected.map(record => record.title));
+      assert.deepEqual(await reader.locator('.template-table .template-file-title').allTextContents(), expected.map(record => record.title));
+      assert.deepEqual(await reader.locator('.template-table .template-link').allTextContents(), expected.map(record => record.original_filename));
+      await checkFilePreview(reader, expected[0]);
       assert.equal(await reader.locator('.template-table .delete-title-icon-btn').count(), 0, 'Only the coordinator should see trash buttons.');
       assert(await reader.getByRole('button', { name: 'Template', exact: true }).evaluate(button => button.classList.contains('active')));
       const downloadPromise = reader.waitForEvent('download');
@@ -170,7 +197,7 @@ let deleteGate = null;
     await page.setViewportSize({ width: 1440, height: 1000 });
     assert.equal(await page.locator('.coordinator-files-table-card .delete-title-icon-btn').count(), records.length);
     const target = records.find(record => record.visibility === audiences.join(' & '));
-    const targetTitle = page.getByRole('button', { name: target.title, exact: true });
+    const targetTitle = page.getByText(target.title, { exact: true });
     const trash = page.getByRole('button', { name: `Delete ${target.title}`, exact: true });
     rejectNextDelete = true;
     await trash.click();
@@ -190,10 +217,10 @@ let deleteGate = null;
     assert.deepEqual(deletes, [target.id, target.id], 'Each click must send a single delete request for the selected row.');
     assert.equal(await page.getByRole('alert').count(), 0);
     await page.reload({ waitUntil: 'networkidle' });
-    assert.equal(await page.getByRole('button', { name: target.title, exact: true }).count(), 0, 'The removed file must stay deleted after reload.');
+    assert.equal(await targetTitle.count(), 0, 'The removed file must stay deleted after reload.');
     for (const reader of readers) {
       await reader.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await reader.getByRole('button', { name: target.title, exact: true }).waitFor({ state: 'detached' });
+      await reader.getByText(target.title, { exact: true }).waitFor({ state: 'detached' });
       assert(await reader.locator('.template-table .template-link').count(), 'Other files must remain available.');
     }
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -201,7 +228,7 @@ let deleteGate = null;
 
     for (const record of [...records]) {
       await page.getByRole('button', { name: `Delete ${record.title}`, exact: true }).click();
-      await page.getByRole('button', { name: record.title, exact: true }).waitFor({ state: 'detached' });
+      await page.getByText(record.title, { exact: true }).waitFor({ state: 'detached' });
     }
     await page.getByText('No file has been uploaded yet.', { exact: true }).waitFor();
     assert.equal(await page.locator('.coordinator-files-table-card .delete-title-icon-btn').count(), 0);
@@ -211,7 +238,7 @@ let deleteGate = null;
       await reader.close();
     }
     assert.deepEqual(errors, [], 'No uncaught browser errors expected.');
-    console.log('PASS: audience combinations, upload/reset/retry, mobile layout, all three Template roles/downloads, and deletion failure/retry, pending controls, persistence, focus refresh, and empty lists; APIs mocked.');
+    console.log('PASS: filename hover and preview for all four roles, audience combinations, uploads, downloads, mobile layout, deletion, and focus refresh; APIs mocked.');
   } finally {
     if (browser) await browser.close();
     server.kill();

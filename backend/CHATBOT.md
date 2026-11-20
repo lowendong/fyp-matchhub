@@ -1,8 +1,10 @@
-# Student Q&A chatbot
+# Student and collaborator Q&A chatbot
 
 The React Q&A screen now calls the authenticated FastAPI backend. It sends a
 bounded snapshot of the current student's FYP records and the last four Gemini
-exchanges to Gemini. Successful questions and answers are saved in `chatbot_turns`;
+exchanges to Gemini. Collaborator chat uses a guide to Progress Tracking, Template,
+and Messages and does not retrieve private project or student records. Successful
+questions and answers are saved in `chatbot_turns`;
 the UI displays the latest 50 exchanges. The table is created on backend startup
 using the existing SQLAlchemy startup process, on either MySQL or SQLite.
 
@@ -32,7 +34,7 @@ using the existing SQLAlchemy startup process, on either MySQL or SQLite.
    .\venv311\Scripts\python.exe -m uvicorn app.main:app --reload
    ```
 
-5. Start the frontend with `npm run dev`, sign in as a student, open Q&A Chatbot
+5. Start the frontend with `npm run dev`, sign in as a student or collaborator, open Q&A Chatbot
    Agent, and ask a question. If the screen was already open, click **Check again**.
 
 No paid provider fallback, automatic retry, web search, file API or embedding API
@@ -57,12 +59,12 @@ only). Add `--smoke` to send one generic test question with no student records.
 
 ## API
 
-All endpoints require the existing Bearer JWT and a student account.
+All endpoints require the existing Bearer JWT and a student or collaborator account.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | GET | `/api/chatbot/status` | Local configuration readiness, no provider call |
-| GET | `/api/chatbot/history` | Current student's latest 50 successful exchanges |
+| GET | `/api/chatbot/history` | Current user's latest 50 successful exchanges |
 | POST | `/api/chatbot/ask` | `{ "question": "How do I rank my FYP titles?" }` |
 
 Questions are trimmed and limited to 2,000 characters. Extra request fields such
@@ -72,7 +74,7 @@ statuses are loaded alongside coordinator deadlines and approved titles visible
 to students.
 Names, email, matric number, CGPA, document text and file paths are omitted from
 the automatically retrieved context. User-entered text may still contain them.
-Direct questions about the student's own name are answered from the signed-in
+Direct questions about the user's own name are answered from the signed-in
 account's saved profile or sign-up name. These replies are saved in local chat
 history and excluded from the conversation sent to Gemini.
 
@@ -85,7 +87,7 @@ The backend displays the selected titles and scores directly from the shortlist.
 Update the guide in `app/services/chatbot.py` when application rules change.
 
 Failures do not create partial conversation rows or expose provider response bodies
-or credentials. At most one question per student and three overall are in flight
+or credentials. At most one question per user and three overall are in flight
 per backend worker. For deployment with multiple workers, add a shared limiter.
 History persists until deleted through database administration; no deletion UI or
 retention job is included. Requests already sent may finish after leaving the page.

@@ -19,6 +19,7 @@ def ensure_deadline_policy_schema(engine):
     additions = {
         "activity_id": "VARCHAR(50) NOT NULL DEFAULT 'general'",
         "application_round": "INTEGER NOT NULL DEFAULT 1",
+        "project_phase": "INTEGER NULL",
         "academic_period_id": "INTEGER NULL REFERENCES academic_periods(id)",
         "policy_key": "VARCHAR(80) NULL",
         "opens_at": "DATETIME NULL", "due_at": "DATETIME NULL", "closes_at": "DATETIME NULL",

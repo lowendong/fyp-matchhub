@@ -11,6 +11,7 @@ class PanelAssignmentUpdate(BaseModel):
 class PanelGenerateRequest(BaseModel):
     random_seed: int | None = Field(default=None, ge=1, le=2_147_483_647)
     mode: Literal["missing", "rebalance_unpublished", "rebalance_ready"] = "missing"
+    assignment_ids: list[PositiveInt] | None = Field(default=None, min_length=1)
 
 
 class PanelValidationUpdate(PanelAssignmentUpdate):

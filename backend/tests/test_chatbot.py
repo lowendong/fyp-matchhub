@@ -84,6 +84,37 @@ class ChatbotTest(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertEqual(self.client.get("/api/chatbot/history").json(), [])
 
+    @patch("app.services.chatbot.urlopen")
+    def test_collaborator_can_chat_using_its_own_history_and_guide(self, network):
+        network.return_value.__enter__.return_value.read.return_value = json.dumps({"candidates": [{
+            "finishReason": "STOP", "content": {"parts": [{"text": "Open Progress Tracking to see your related projects."}]},
+        }]}).encode()
+        self.current = self.add_user("collaborator", UserRole.collaborator)
+        self.assertTrue(self.client.get("/api/chatbot/status").json()["ready"])
+        self.assertEqual(self.client.get("/api/chatbot/history").json(), [])
+
+        question = "Where do I check my project progress?"
+        response = self.client.post("/api/chatbot/ask", json={"question": question})
+        self.assertEqual(response.status_code, 200, response.text)
+        reply = response.json()
+        self.assertIn("Progress Tracking", reply["answer"])
+        self.assertEqual([source["path"] for source in reply["sources"]], [
+            "/collaborator/progress", "/collaborator/template", "/collaborator/messages",
+        ])
+        payload = json.loads(network.call_args.args[0].data)
+        self.assertIn("Universiti Malaya collaborators", payload["systemInstruction"]["parts"][0]["text"])
+        self.assertEqual(len(payload["contents"]), 1)
+        context = json.loads(payload["contents"][0]["parts"][0]["text"])
+        self.assertEqual(context, {"current_records": {"role": "collaborator"}, "question": question})
+        self.assertEqual(self.client.get("/api/chatbot/history").json(), [reply])
+
+        account_reply = self.client.post("/api/chatbot/ask", json={"question": "What is my name?"}).json()
+        self.assertEqual(account_reply["sources"], [{"label": "My profile", "path": "/collaborator/profile"}])
+        self.assertEqual(account_reply["answer"], "Your saved name is collaborator Test.")
+        self.assertEqual(network.call_count, 1)
+        self.current = self.first
+        self.assertEqual(self.client.get("/api/chatbot/history").json(), [])
+
     @patch("app.routers.chatbot.generate_answer", return_value="An FYP answer")
     def test_name_uses_signed_in_profile_or_account_and_stays_out_of_gemini_history(self, generate):
         profile = self.db.query(StudentProfile).filter_by(user_id=self.first.id).one()

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -25,6 +27,7 @@ def require_student(user: User):
 def get_my_project_suitability(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    summary_limit: Annotated[int | None, Query(ge=1)] = None,
 ):
     require_student(current_user)
 
@@ -46,8 +49,16 @@ def get_my_project_suitability(
         .all()
     )
 
+    # The scorer only reads loaded columns. Release the connection before model work.
+    db.close()
     results = calculate_suitability_batch(profile, projects)
 
+    if summary_limit is not None:
+        results.sort(key=lambda item: (-item["suitability_score"], item["project_id"]))
+        return [
+            {"project_id": item["project_id"], "suitability_score": item["suitability_score"]}
+            for item in results[:summary_limit]
+        ]
     results.sort(key=lambda item: item["suitability_score"], reverse=True)
 
     return results
@@ -88,4 +99,5 @@ def get_my_single_project_suitability(
             detail="Approved FYP title not found.",
         )
 
+    db.close()
     return calculate_suitability(profile, project)

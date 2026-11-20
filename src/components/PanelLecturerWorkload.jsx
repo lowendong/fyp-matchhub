@@ -79,7 +79,7 @@ export default function PanelLecturerWorkload({ workload, busy, loading, working
   return (
     <Card className="panel-workload-card panel-grouped-workload" aria-labelledby={`${sectionId}-title`}>
       <div className="panel-card-heading">
-        <h2 id={`${sectionId}-title`}>Lecturer workload</h2>
+        <h2 id={`${sectionId}-title`}>Supervisor workload</h2>
       </div>
       <div className="panel-department-groups">
         {groups.map((group, index) => {

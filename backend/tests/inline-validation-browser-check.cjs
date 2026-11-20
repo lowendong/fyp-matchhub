@@ -19,6 +19,7 @@ const writes = [], runtimeErrors = [], nativeDialogs = [], screenshots = [], che
 let rejectNextRegistration = false;
 let rejectNextTitle = false;
 let titles = [];
+let studentHasProject = true;
 const studentSubmissions = [1, 2].map(() => ({
   project: { id: 1, title: 'Validation project', supervisor_name: 'Lecturer Test' }, submissions: {}, results: {},
 }));
@@ -63,11 +64,17 @@ const studentSubmissions = [1, 2].map(() => ({
         } else if (endpoint.endsWith('/auth/request-password-reset') || endpoint.endsWith('/auth/collaborator-registration-code')) body = { message: 'Verification code sent.' };
         else if (endpoint.endsWith('/auth/reset-password')) body = { message: 'Password reset successfully.' };
         else if (endpoint.endsWith('/auth/me')) body = users[group] || lecturerUser;
-        else if (endpoint.endsWith('/deadlines/policies/me')) body = Object.fromEntries(['lecturer_title_submission', 'student_ranking', 'student_own_title_submission', 'monitoring', 'viva', 'final_report'].map(activity => [activity, { ...titlePolicy, activity_id: activity }]));
+        else if (endpoint.endsWith('/deadlines/policies/me')) {
+          const academicTypes = ['monitoring', 'viva', 'final_report'];
+          const openPolicies = activities => Object.fromEntries(activities.map(activity => [activity, { ...titlePolicy, activity_id: activity }]));
+          body = openPolicies(['lecturer_title_submission', 'student_ranking', 'student_own_title_submission', ...academicTypes]);
+          body.academic_projects = { 2: openPolicies(academicTypes) };
+        }
         else if (endpoint.endsWith('/student/me/profile')) body = { programme: 'Software Engineering', submission_missing_fields: [] };
         else if (endpoint.endsWith('/applications/student/application-state')) body = { application_round: 1, has_title: false, can_apply: true, rounds: [] };
         else if (endpoint.endsWith('/applications/student/own-proposals/lecturers')) body = [{ id: 101, name: 'Lecturer Test', field: 'Software Engineering', department: 'Software Engineering', proposal_quota: 2, submissions: [] }];
         else if (endpoint.includes('/academic-project/student/submissions')) {
+          if (!studentHasProject) return route.fulfill({ status: 409, json: { detail: 'No project has been confirmed yet.' } });
           const phase = Number(url.searchParams.get('project_phase') || 1);
           body = studentSubmissions[phase - 1];
           if (method === 'PUT') {
@@ -239,7 +246,7 @@ const studentSubmissions = [1, 2].map(() => ({
     await screenshot(lecturer, 'lecturer-requirement-mobile.png');
     await title.fill('Valid project title');
     await submitTitle.click();
-    const success = lecturer.getByRole('alertdialog', { name: 'FYP title submitted for coordinator review.', exact: true });
+    const success = lecturer.getByRole('alertdialog', { name: 'Submitted successfully', exact: true });
     await success.waitFor();
     assert.equal(writeCount('lecturer'), 2, 'The rejected request and corrected submission should each write once.');
     assert.equal(writes.filter(write => write.group === 'lecturer').at(-1).payload.title, 'Valid project title');
@@ -334,6 +341,28 @@ const studentSubmissions = [1, 2].map(() => ({
     checks.push('student ranking/proposal required hints, invalid submission links block requests, correction keeps success feedback');
 
     await student.getByRole('button', { name: 'OK', exact: true }).click();
+    const edit = student.getByRole('button', { name: 'Edit', exact: true });
+    await edit.waitFor();
+    assert.equal(await link.isEditable(), false);
+    await link.click();
+    assert.equal(await link.evaluate(element => getComputedStyle(element).caretColor), 'rgba(0, 0, 0, 0)');
+    await edit.click();
+    assert.equal(await link.isEditable(), true);
+    assert.notEqual(await link.evaluate(element => getComputedStyle(element).caretColor), 'rgba(0, 0, 0, 0)');
+    assert(await link.evaluate(element => document.activeElement === element));
+    assert.equal(writeCount('student'), 1);
+    const updatedLink = 'https://example.com/submission-revised';
+    await link.fill(updatedLink);
+    await student.getByRole('button', { name: 'Save', exact: true }).click();
+    await student.getByRole('dialog', { name: 'Link updated successfully.', exact: true }).getByRole('button', { name: 'OK', exact: true }).click();
+    assert.equal(await link.isEditable(), false);
+    assert.equal(writeCount('student'), 2);
+    await student.reload({ waitUntil: 'networkidle' });
+    await edit.waitFor();
+    assert.equal(await link.inputValue(), updatedLink);
+    assert.equal(await link.isEditable(), false);
+    checks.push('saved submission links require Edit and return to read-only after saving and reloading');
+
     const projectOne = student.getByRole('button', { name: 'Academic Project 1', exact: true });
     const projectTwo = student.getByRole('button', { name: 'Academic Project 2', exact: true });
     assert.equal(await projectOne.getAttribute('aria-expanded'), 'true');
@@ -342,9 +371,9 @@ const studentSubmissions = [1, 2].map(() => ({
     assert.equal(await projectOne.getAttribute('aria-expanded'), 'false');
     assert.equal(await projectTwo.getAttribute('aria-expanded'), 'true');
     await student.getByRole('button', { name: 'Viva Session', exact: true }).click();
-    await student.getByLabel('Viva Slide Link').waitFor();
+    await link.and(student.getByPlaceholder('Paste viva slide link', { exact: true })).waitFor();
     await student.getByRole('button', { name: 'Final Report Submission', exact: true }).click();
-    await student.getByLabel('Final Report Link').waitFor();
+    await link.and(student.getByPlaceholder('Paste final report link', { exact: true })).waitFor();
     await student.getByRole('button', { name: 'Monitoring Session', exact: true }).click();
     assert.equal(await link.inputValue(), '');
     await link.fill('https://example.com/project-two');
@@ -353,7 +382,7 @@ const studentSubmissions = [1, 2].map(() => ({
     await student.getByRole('button', { name: 'OK', exact: true }).click();
     assert.equal(studentSubmissions[1].submissions.monitoring.link_url, 'https://example.com/project-two');
     await projectOne.click();
-    assert.equal(await link.inputValue(), 'https://example.com/submission');
+    assert.equal(await link.inputValue(), updatedLink);
     await projectTwo.click();
     assert.equal(await link.inputValue(), 'https://example.com/project-two');
     await screenshot(student, 'academic-project-two.png');
@@ -361,6 +390,20 @@ const studentSubmissions = [1, 2].map(() => ({
     assert.equal(await student.evaluate(() => document.documentElement.scrollWidth), 390);
     await screenshot(student, 'academic-project-two-mobile.png');
     checks.push('both Academic Project groups expose three sessions and keep their submission links separate');
+
+    studentHasProject = false;
+    await student.setViewportSize({ width: 1440, height: 900 });
+    await student.reload({ waitUntil: 'networkidle' });
+    const noProject = student.getByRole('alert').filter({ hasText: 'No project has been confirmed yet.' });
+    await noProject.waitFor();
+    const banner = await noProject.boundingBox();
+    const hero = await student.locator('.academic-hero').boundingBox();
+    assert(banner.y > hero.y + hero.height, 'The notice should sit below the hero.');
+    assert.equal(await student.locator('.academic-side-menu, .academic-form-card, .academic-result-card').count(), 0);
+    await student.setViewportSize({ width: 390, height: 844 });
+    assert(await noProject.isVisible());
+    assert.equal(await student.evaluate(() => document.documentElement.scrollWidth), 390);
+    checks.push('the unconfirmed Submission page shows only its notice below the hero on desktop and mobile');
 
     assert.deepEqual(nativeDialogs, [], 'No browser-native dialogs should appear.');
     assert.deepEqual(runtimeErrors, [], 'Checked forms should not emit runtime errors.');

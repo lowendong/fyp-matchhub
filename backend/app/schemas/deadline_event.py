@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
+from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES
+
 
 class DeadlineEventCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -11,6 +13,7 @@ class DeadlineEventCreate(BaseModel):
     deadline_date: date | None = None
     activity_id: Literal["lecturer_title_submission", "student_own_title_submission", "student_ranking", "lecturer_ranking_review", "monitoring", "viva", "final_report", "general"] = "general"
     application_round: Literal[1, 2] = 1
+    project_phase: Literal[1, 2] | None = None
     academic_period_id: int | None = Field(default=None, gt=0)
     opens_at: datetime | None = None
     closes_at: datetime | None = None
@@ -26,6 +29,8 @@ class DeadlineEventCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_window(self):
+        if self.project_phase is not None and self.activity_id not in ACADEMIC_SUBMISSION_TYPES:
+            raise ValueError("Academic Project phases apply only to monitoring, viva, and final report submissions.")
         if self.application_round != 1 and self.activity_id not in {
             "student_ranking", "lecturer_ranking_review"
         }:
@@ -50,6 +55,7 @@ class DeadlineEventOut(BaseModel):
     updated_at: datetime
     activity_id: str
     application_round: int = 1
+    project_phase: int | None = None
     academic_period_id: int | None
     opens_at: datetime | None
     closes_at: datetime | None

@@ -12,7 +12,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'fyp-staff-profile-ui-'));
 const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 const fields = {
   full_name: ['Full name', 'Dr Aisha Nur Rahman'], staff_id: ['Staff ID', 'STAFF012'],
-  email: ['Email address', 'aisha@profile.test'], phone_number: ['Phone number', '0123456789'],
+  phone_number: ['Phone number', '0123456789'],
   department: ['Department', 'Software Engineering'], office_location: ['Office location', 'Block A, Level 3'],
   consultation_hours: ['Consultation hours', 'Tuesday, 2 PM'], expertise_research_area: ['Expertise / Research area', 'Academic allocation systems'],
 };
@@ -37,7 +37,7 @@ const fields = {
       let user = { id: role === 'coordinator' ? 8 : 7, role, first_name: 'Aisha', last_name: 'Rahman', email: 'aisha@profile.test', profile_picture_url: photo };
       let profile = {
         id: user.id, user_id: user.id, ...Object.fromEntries(Object.entries(fields).map(([key, [, value]]) => [key, value])),
-        full_name: 'Aisha Rahman', preferred_scope: 'Web systems', expected_fyp_level: 'AP1',
+        full_name: 'Aisha Rahman', email: 'contact@profile.test', preferred_scope: 'Web systems', expected_fyp_level: 'AP1',
       };
       let failure = '';
       const writes = [];
@@ -99,6 +99,11 @@ const fields = {
       await page.waitForFunction(() => document.querySelector('.field input')?.value === 'Aisha Rahman');
       assert.equal(await page.getByRole('heading', { name: 'Student Own-proposed Titles', exact: true }).count(), role === 'lecturer' ? 1 : 0);
       for (const [key, [label, value]] of Object.entries(fields)) assert.equal(await field(label).inputValue(), key === 'full_name' ? 'Aisha Rahman' : value);
+      const email = field('Email address');
+      assert.equal(await email.inputValue(), profile.email);
+      assert(await email.evaluate(element => element.readOnly));
+      await email.click();
+      assert.equal(await email.evaluate(element => getComputedStyle(element).caretColor), 'rgba(0, 0, 0, 0)');
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
         await page.evaluate(() => document.fonts.ready);
@@ -138,7 +143,8 @@ const fields = {
       await page.getByText('Coordinator profile saved successfully.', { exact: true }).waitFor();
       assert((await page.locator('.profile-chip-button').innerText()).includes(fields.full_name[1]));
       const save = writes.findLast(item => item.method === 'PUT');
-      assert.deepEqual(Object.keys(save.payload).sort(), Object.keys(fields).sort(), 'Only the eight coordinator fields are saved.');
+      assert.deepEqual(Object.keys(save.payload).sort(), Object.keys(fields).sort(), 'Only editable coordinator fields are saved.');
+      assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('fypAuthUser')).email), user.email);
       await page.reload({ waitUntil: 'networkidle' });
       for (const [, [label, value]] of Object.entries(fields)) assert.equal(await field(label).inputValue(), value);
 
@@ -158,7 +164,7 @@ const fields = {
       await page.getByText('Photo upload failed.', { exact: true }).waitFor();
       failure = '';
       await page.getByRole('button', { name: 'Upload photo', exact: true }).click();
-      await page.getByText('Profile picture updated everywhere successfully.', { exact: true }).waitFor();
+      await page.getByText('Profile picture updated successfully.', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Upload photo', exact: true }).count(), 0);
       assert.equal(await page.locator('.profile-chip-button img').getAttribute('src'), photo);
       const removeConfirmation = page.locator('.app-message-dialog');
@@ -202,7 +208,7 @@ const fields = {
       assert.deepEqual(relativeLayout(geometries[`coordinator-${width}`]), relativeLayout(geometries[`lecturer-${width}`]), `Coordinator and lecturer common profile layout should match at ${width}px.`);
     }
     assert.deepEqual(errors, [], 'No uncaught browser errors.');
-    console.log('PASS: coordinator profile navigation, eight editable fields, save/reload, name and avatar updates, photo preview/upload/remove, errors; same lecturer layout at desktop/mobile widths. All APIs mocked.');
+    console.log('PASS: coordinator profile navigation, editable fields and read-only email, save/reload, name and avatar updates, photo preview/upload/remove, errors; same lecturer layout at desktop/mobile widths. All APIs mocked.');
     console.log(`Screenshots: ${output}`);
   } finally {
     if (browser) await browser.close();

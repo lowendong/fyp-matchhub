@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.deadline_event import AcademicPeriod, AcademicPeriodMembership, DeadlineEvent
 from app.models.application import StudentFypRanking, StudentOwnProposal
-from app.models.academic_submission import AcademicProjectSubmission
+from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES, AcademicProjectSubmission
 from app.models.user import User
 from app.routers.auth import get_current_user
 from app.schemas.deadline_event import (
@@ -18,7 +19,7 @@ from app.services import deadline_policy
 from app.services.deadline_policy import (
     ACTIVITIES, REVIEW_SUBMISSIONS, SINGLE_WINDOW_ACTIVITIES, activity_state, aware, finalize_expired_applications,
     expired_application_reopening_metadata, reopen_expired_applications,
-    lock_policy_registry, policy_key, ranking_locked, resolve_policy, single_window_policy,
+    lock_policy_registry, policy_key, policy_lookup_keys, ranking_locked, resolve_policy, single_window_policy,
     single_window_policy_is_superseded, user_scope, window_state,
 )
 
@@ -53,20 +54,18 @@ def clean_title(title: str) -> str:
     return value
 
 
-def event_out(db, event, user=None, *, reopen_schedule_reason=None):
+def event_out(db, event, user=None, *, reopen_schedule_reason=None, project_phases=None):
     state = window_state(event)
     superseded = single_window_policy_is_superseded(db, event)
     locked = event.activity_id == "student_ranking" and ranking_locked(db, event.academic_period_id or 0, event.application_round)
     if locked:
         state.update(status="Closed", can_submit=False, reason="Allocation has started; rankings are locked.")
-    if user and event.activity_id != "general":
-        state = activity_state(db, event.activity_id, user.id, application_round=event.application_round)
     result = {field: getattr(event, field) for field in (
-        "id", "title", "deadline_date", "activity_id", "application_round", "academic_period_id", "opens_at", "closes_at",
+        "id", "title", "deadline_date", "activity_id", "application_round", "project_phase", "academic_period_id", "opens_at", "closes_at",
         "created_by_user_id", "created_at", "updated_at",
     )}
     result.update({key: state[key] for key in ("status", "can_submit", "reason")})
-    result["allocation_locked"] = state.get("allocation_locked", locked)
+    result["allocation_locked"] = locked
     result["superseded"] = superseded
     if not user:
         # The coordinator preview and mutation share eligibility. Students do
@@ -85,10 +84,12 @@ def event_out(db, event, user=None, *, reopen_schedule_reason=None):
             submitted = db.query(StudentFypRanking.id).filter_by(student_id=user.id, application_round=event.application_round).first()
         elif event.activity_id == "student_own_title_submission":
             submitted = db.query(StudentOwnProposal.id).filter_by(student_id=user.id).first()
-        elif event.activity_id in {"monitoring", "viva", "final_report"}:
+        elif project_phases:
+            if len(project_phases) == 1:
+                result["project_phase"] = project_phases[0]
             submitted = db.query(AcademicProjectSubmission.id).filter_by(
                 submitted_by_user_id=user.id, submission_type=event.activity_id
-            ).first()
+            ).filter(AcademicProjectSubmission.project_phase.in_(project_phases)).first()
         else:
             submitted = None
         result["submission_status"] = ("Submitted" if submitted else "Not submitted") if event.activity_id not in {"general", *REVIEW_SUBMISSIONS} else None
@@ -133,7 +134,12 @@ def save_policy(db, event, payload):
     if payload.activity_id in SINGLE_WINDOW_ACTIVITIES and event.id and event.activity_id == payload.activity_id:
         # Editing a legacy window retains its storage key and all earlier events.
         stored_round = event.application_round
-    key = None if payload.activity_id == "general" else policy_key(payload.activity_id, payload.academic_period_id or 0, stored_round)
+    project_phase = payload.project_phase
+    if payload.activity_id in ACADEMIC_SUBMISSION_TYPES and "project_phase" not in payload.model_fields_set:
+        project_phase = event.project_phase
+    key = None if payload.activity_id == "general" else policy_key(
+        payload.activity_id, payload.academic_period_id or 0, stored_round, project_phase=project_phase,
+    )
     if key:
         duplicate_query = db.query(DeadlineEvent).filter(DeadlineEvent.id != (event.id or 0))
         if payload.activity_id in SINGLE_WINDOW_ACTIVITIES and not event.id:
@@ -142,9 +148,12 @@ def save_policy(db, event, payload):
             duplicate_query = duplicate_query.filter(DeadlineEvent.policy_key == key)
         duplicate = duplicate_query.first()
         if duplicate:
+            if project_phase is not None:
+                raise HTTPException(status_code=409, detail=f"This submission already has a deadline for Academic Project {project_phase} in that period. Edit the existing event.")
             raise HTTPException(status_code=409, detail="This activity already has a policy for that period. Edit the existing event.")
     values = payload.model_dump()
     values["application_round"] = stored_round
+    values["project_phase"] = project_phase
     if "deadline_date" not in payload.model_fields_set:
         values.pop("deadline_date")
     for field, value in values.items():
@@ -282,10 +291,24 @@ def list_student_deadlines(
     overrides = {(event.activity_id, event.application_round) for event in events if event.academic_period_id == scope and scope and event.activity_id != "general"}
     single_ids = {policy.id for activity in SINGLE_WINDOW_ACTIVITIES
                   if (policy := resolve_policy(db, activity, current_user.id)) is not None}
-    return [event_out(db, event, current_user) for event in events
-            if event.activity_id != "lecturer_title_submission"
-            and (event.activity_id not in SINGLE_WINDOW_ACTIVITIES or event.id in single_ids)
-            and not (event.academic_period_id is None and (event.activity_id, event.application_round) in overrides)]
+    events_by_key = {event.policy_key: event for event in events if event.policy_key}
+    effective_phases = defaultdict(list)
+    for activity in ACADEMIC_SUBMISSION_TYPES:
+        for phase in (1, 2):
+            keys = policy_lookup_keys(activity, scope, project_phase=phase)
+            event = next((events_by_key[key] for key in keys if key in events_by_key), None)
+            if event:
+                effective_phases[event.id].append(phase)
+    results = []
+    for event in events:
+        if event.activity_id in ACADEMIC_SUBMISSION_TYPES:
+            if event.id in effective_phases:
+                results.append(event_out(db, event, current_user, project_phases=effective_phases[event.id]))
+        elif (event.activity_id != "lecturer_title_submission"
+              and (event.activity_id not in SINGLE_WINDOW_ACTIVITIES or event.id in single_ids)
+              and not (event.academic_period_id is None and (event.activity_id, event.application_round) in overrides)):
+            results.append(event_out(db, event, current_user))
+    return results
 
 
 @router.get("/policies/me")
@@ -295,8 +318,18 @@ def my_activity_policies(current_user: User = Depends(get_current_user), db: Ses
         raise HTTPException(status_code=403, detail="Only student and lecturer accounts have submission policies.")
     finalize_expired_applications(db)
     db.commit()
-    activities = ["lecturer_title_submission"] if role == "lecturer" else ["student_ranking", "student_own_title_submission", "monitoring", "viva", "final_report"]
-    return {activity: activity_state(db, activity, current_user.id) for activity in activities}
+    activities = ["lecturer_title_submission"] if role == "lecturer" else ["student_ranking", "student_own_title_submission", *ACADEMIC_SUBMISSION_TYPES]
+    policies = {activity: activity_state(db, activity, current_user.id) for activity in activities}
+    if role == "student":
+        policies["academic_projects"] = {
+            1: {activity: policies[activity] for activity in ACADEMIC_SUBMISSION_TYPES},
+            2: {activity: activity_state(db, activity, current_user.id, project_phase=2) for activity in ACADEMIC_SUBMISSION_TYPES},
+        }
+        ranking_policy = policies["student_ranking"]
+        ranking_policy["has_submission"] = db.query(StudentFypRanking.id).filter_by(
+            student_id=current_user.id, application_round=ranking_policy["application_round"],
+        ).first() is not None
+    return policies
 
 
 @router.get("/coordinator/periods")
