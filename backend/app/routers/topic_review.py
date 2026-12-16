@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models.application import StudentFypRanking
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
@@ -13,9 +14,10 @@ from app.models.topic_review import TopicClearance
 from app.models.user import User
 from app.routers.auth import get_current_user
 from app.schemas.fyp_title import FypTitleOut
+from app.services.deadline_policy import lock_policy_registry
 from app.services.topic_similarity import (
     TopicReviewError, assert_review_current, load_topics, lock_topic_registry,
-    screen_topics, unavailable_snapshot,
+    record_proposal_version, screen_topics, unavailable_snapshot,
 )
 
 router = APIRouter(prefix="/topic-review", tags=["Topic similarity review"])
@@ -109,6 +111,39 @@ def submitted_title_details(title_id: int, user: User = Depends(coordinator), db
         StudentProjectAllocation.is_active.is_(True),
     ).count()
     return details
+
+
+@router.delete("/coordinator/proposals/{title_id}")
+def delete_approved_title(title_id: int, user: User = Depends(coordinator), db: Session = Depends(get_db)):
+    lock_policy_registry(db)
+    lock_topic_registry(db)
+
+    title = db.get(FypTitle, title_id, populate_existing=True)
+    if title is None:
+        raise HTTPException(404, "FYP title not found.")
+    if title.status != FypTitleStatus.approved:
+        raise HTTPException(409, "This title is no longer approved. Refresh the title list.")
+
+    rankings = db.query(StudentFypRanking).filter_by(fyp_title_id=title_id)
+    active_allocation = db.query(StudentProjectAllocation.id).filter_by(fyp_title_id=title_id, is_active=True).first()
+    if active_allocation or rankings.filter_by(review_status="Approved").first():
+        raise HTTPException(409, "Resolve the confirmed student assignments before deleting this title.")
+
+    now = datetime.now(timezone.utc)
+    reason = "Approved title removed by the FYP coordinator."
+    digest = record_proposal_version(db, "lecturer", title)
+    title.status = FypTitleStatus.rejected
+    title.reviewed_at = now
+    title.rejection_reason = reason
+    title.allocated_count = 0
+    for ranking in rankings.filter_by(review_status="Pending").all():
+        ranking.review_status = "Rejected"
+        ranking.reviewed_at = now
+        ranking.decision_reason = reason
+    db.add(TopicClearance(topic_key=f"lecturer:{title_id}", content_hash=digest,
+                          decision="rejected", reason=reason, reviewer_user_id=user.id))
+    db.commit()
+    return {"message": "Title returned to the lecturer's Draft section as Rejected."}
 
 
 @router.post("/coordinator/proposals/{topic_key}")

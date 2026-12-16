@@ -5,6 +5,7 @@ import { DepartmentTabs, departmentCategory, projectDepartments } from '../compo
 import { CompactSimilarityMatches, ProposalPageBack } from '../components/ProposalSimilarity.jsx';
 import { SimilarityMatches } from '../components/TopicSimilarity.jsx';
 import { topicReviewApi } from '../services/api.js';
+import { confirmAction } from '../services/appDialogs.js';
 import CoordinatorProposalDecisionDialog from '../components/CoordinatorProposalDecisionDialog.jsx';
 import CoordinatorTitleDetails, { coordinatorTitlePath } from './CoordinatorTitleDetails.jsx';
 
@@ -111,6 +112,28 @@ export default function TopicReviewPage({ projectId }) {
       setSaving(false);
     }
   }
+
+  async function deleteApprovedTitle(topic) {
+    const confirmed = await confirmAction('Delete this approved title and return it to the lecturer’s Draft section as Rejected?', {
+      details: topic.title, tone: 'danger', confirmLabel: 'Delete',
+    });
+    if (!confirmed) return;
+
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await topicReviewApi.deleteApprovedTitle(topic.id);
+      setData(current => ({ ...current, approved_topics: current.approved_topics.filter(item => item.id !== topic.id) }));
+      await load();
+      setNotice(result.message);
+    } catch (e) {
+      setError(e.message || 'Failed to delete the approved title.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const canReview = topic => !loading && !saving && !loadFailed && Boolean(topic.content_hash);
   const canApprove = topic => canReview(topic) && data.screening_available && topic.review_token
     && topic.title.trim() && topic.description.trim() && topic.expected_outcome.trim();
@@ -202,11 +225,16 @@ export default function TopicReviewPage({ projectId }) {
 
         <Card className="approved-own-proposal-card coordinator-proposal-card" role="region" aria-label="Approved">
           <div className="lecturer-card-heading-row"><h2>Approved</h2><Badge tone="green">{approved.length}</Badge></div>
-          <Table columns={['Supervisor', 'Title', 'Approved on']} rows={approved} emptyMessage="No approved FYP titles" renderRow={topic => (
+          <Table columns={['Supervisor', 'Title', 'Approved on', 'Action']} rows={approved} emptyMessage="No approved FYP titles" renderRow={topic => (
             <tr key={topic.key} data-approved-topic-key={topic.key}>
               <td><span className="student-name-normal">{topic.lecturer_name}</span>{topic.staff_id && <span className="table-subtext">{topic.staff_id}</span>}</td>
               <td><Link className="table-link-name proposal-title-normal-link" title={topic.title} to={coordinatorTitlePath(topic.id)} state={detailNavigation}>{topic.title}</Link></td>
-              <td><div className="proposal-time-arrow-cell"><span>{formatDate(topic.approved_at)}</span>
+              <td>{formatDate(topic.approved_at)}</td>
+              <td><div className="proposal-action-row">
+                <button type="button" className="applicant-decision-btn" aria-label={`Delete approved title ${topic.title}`}
+                  title="Delete approved title" disabled={saving || loadFailed} onClick={() => deleteApprovedTitle(topic)}>
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6h18M19 6l-1 14H6L5 6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M10 10v6M14 10v6" /></svg>
+                </button>
                 <button type="button" className="row-arrow-btn" aria-label={'View title details for ' + topic.title}
                   onClick={() => navigate(coordinatorTitlePath(topic.id), { state: detailNavigation })}>›</button>
               </div></td>

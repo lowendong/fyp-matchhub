@@ -13,7 +13,7 @@ from app.models.application import (
     DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES,
     OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal,
 )
-from app.models.fyp_title import FypTitle
+from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentDocument, StudentProfile
@@ -1029,6 +1029,7 @@ def remove_own_proposal_approval(
     reopened_rounds = set()
     for ranking in db.query(StudentFypRanking).filter_by(student_id=proposal.student_id, review_status="Rejected").all():
         if (decision_message(ranking.decision_reason) == ASSIGNED_ELSEWHERE_REASON
+                and getattr(ranking.fyp_title, "status", None) == FypTitleStatus.approved
                 and activity_state(db, "lecturer_ranking_review", proposal.student_id,
                                    application_round=ranking.application_round)["can_submit"]):
             ranking.review_status = "Pending"
@@ -1459,6 +1460,7 @@ def remove_ranked_title_student(
     for choice in rankings:
         if (choice.application_round == application_round and choice.review_status == "Rejected"
                 and decision_message(choice.decision_reason) == ASSIGNED_ELSEWHERE_REASON
+                and getattr(choice.fyp_title, "status", None) == FypTitleStatus.approved
                 and activity_state(db, "lecturer_ranking_review", student_id,
                                    application_round=choice.application_round)["can_submit"]):
             choice.review_status = "Pending"

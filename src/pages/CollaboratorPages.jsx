@@ -64,11 +64,16 @@ export function CollaboratorProposals({ currentUser, routeParams = {} }) {
 
   if (projectId) return <CollaboratorProjectDetails projectId={projectId} />;
 
+  const welcomeName = currentUser?.full_name?.trim()
+    || currentUser?.name?.trim()
+    || [currentUser?.first_name?.trim(), currentUser?.last_name?.trim()].filter(Boolean).join(' ')
+    || 'Collaborator';
+
   return (
     <div className="project-browser-page collaborator-progress-page">
       <section className="project-browser-hero compact-project-hero">
         <div className="project-browser-hero-inner">
-          <h1>Project Progress</h1>
+          <h1>Welcome {welcomeName}!</h1>
           <span><Breadcrumb>Progress Tracking • My related projects</Breadcrumb></span>
         </div>
       </section>

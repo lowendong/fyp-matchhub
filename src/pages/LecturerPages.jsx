@@ -439,9 +439,12 @@ function getSortedProjects(projects) {
   const statusOrder = {
     Approved: 1,
     'Pending Coordinator Review': 2,
-    Rejected: 3,
   };
   return [...projects].sort((a, b) => (statusOrder[a.status] || 9) - (statusOrder[b.status] || 9));
+}
+
+function isDraftTitle(project) {
+  return project.status === 'Draft' || project.status === 'Rejected';
 }
 
 export { default as LecturerDashboard } from './LecturerDashboard.jsx';
@@ -570,13 +573,8 @@ async function loadMyLecturerTitles() {
 
     const convertedTitles = titles.map(convertBackendTitle);
 
-    setBackendProjects(
-      convertedTitles.filter((title) => title.status !== 'Draft')
-    );
-
-    setBackendDrafts(
-      convertedTitles.filter((title) => title.status === 'Draft')
-    );
+    setBackendProjects(convertedTitles.filter(title => !isDraftTitle(title)));
+    setBackendDrafts(convertedTitles.filter(isDraftTitle));
   } catch (error) {
     await showAlert(error.message || 'Failed to load lecturer titles.', { tone: 'error' });
   }
@@ -1157,7 +1155,7 @@ async function handleReturnTitleToDraft(project) {
 }
 
 async function handleDeleteTitle(project) {
-  if (project.status !== 'Draft' && !titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
+  if (!isDraftTitle(project) && !titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
   if (project.status === 'Approved') {
     await showAlert('Approved title cannot be deleted.', { tone: 'warning' });
     return;

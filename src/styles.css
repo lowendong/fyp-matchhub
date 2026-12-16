@@ -14749,7 +14749,6 @@ textarea {
 .coordinator-title-similarity-card { min-height: auto; }
 .coordinator-proposal-decision-dialog .applicant-decision-footer { flex-wrap: wrap; }
 .coordinator-proposal-card .proposal-action-row { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 8px; }
-.coordinator-proposal-card .proposal-time-arrow-cell { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .coordinator-proposal-card .row-arrow-btn {
   display: inline-flex;
   align-items: center;

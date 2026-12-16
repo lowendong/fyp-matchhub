@@ -24,6 +24,7 @@ from app.routers.topic_review import ProposalDecision, review_proposal
 
 router = APIRouter(prefix="/fyp-titles", tags=["FYP Titles"])
 
+EDITABLE_TITLE_STATUSES = {FypTitleStatus.draft, FypTitleStatus.rejected}
 
 TITLE_SUBMISSION_FIELDS = {
     "title": "Project title",
@@ -267,7 +268,7 @@ def update_my_lecturer_title(
 
     fyp_title = get_owned_lecturer_title(db, title_id, current_user.id)
 
-    if fyp_title.status != FypTitleStatus.draft:
+    if fyp_title.status not in EDITABLE_TITLE_STATUSES:
         raise HTTPException(
             status_code=400,
             detail="A submitted title cannot be edited.",
@@ -290,9 +291,8 @@ def update_my_lecturer_title(
         fyp_title.similarity_score = 0
         fyp_title.duplicate_risk = "Not screened"
         fyp_title.submitted_at = datetime.now(timezone.utc)
+        fyp_title.reviewed_at = None
         fyp_title.rejection_reason = None
-
-    if fyp_title.submitted_at:
         record_proposal_version(db, "lecturer", fyp_title)
 
     db.commit()
@@ -349,8 +349,11 @@ def delete_my_lecturer_title(
 
     if fyp_title.status == FypTitleStatus.pending:
         raise HTTPException(status_code=409, detail="Move this pending title to draft first.")
-    if fyp_title.status != FypTitleStatus.draft:
+    if fyp_title.status not in EDITABLE_TITLE_STATUSES:
         enforce_activity(db, "lecturer_title_submission", current_user.id)
+    if (db.query(StudentFypRanking.id).filter_by(fyp_title_id=title_id).first()
+            or db.query(StudentProjectAllocation.id).filter_by(fyp_title_id=title_id).first()):
+        raise HTTPException(409, "This title has student application or assignment history and cannot be permanently deleted.")
     db.delete(fyp_title)
     db.commit()
 

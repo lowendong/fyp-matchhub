@@ -162,6 +162,7 @@ def record_proposal_version(db, source, row):
         db.add(TopicProposalVersion(topic_key=key, content_hash=digest, title=row.title,
                                    description=row.description or "", expected_outcome=row.expected_outcome or ""))
     db.flush()
+    return digest
 
 
 def latest_clearance(db, topic):

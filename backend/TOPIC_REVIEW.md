@@ -2,11 +2,12 @@
 
 ## Review and publication
 
-The coordinator's Title Review page contains one table of **pending lecturer proposals**,
-ordered by `submitted_at ASC, id ASC`. Approve publishes the lecturer topic after confirmation;
-reject also asks for confirmation. These are the only coordinator review actions, and
-neither asks for a reason entry. The reviewer may choose any row; ordering
-does not force sequential clicks or reserve pending topics.
+The coordinator's Title Review page lists pending and approved lecturer proposals.
+Pending proposals are ordered by `submitted_at ASC, id ASC`. The coordinator can approve
+or reject any pending proposal after confirmation. The coordinator can delete an approved
+title once it has no confirmed student assignments. This unpublishes the title and rejects
+its pending applications. Both directly rejected and unpublished titles appear under Draft
+with a Rejected badge. The lecturer can revise and resubmit them during the submission window.
 
 Each pending lecturer topic compares only against coordinator-approved lecturer topics.
 Pending lecturer topics are never compared to one another.

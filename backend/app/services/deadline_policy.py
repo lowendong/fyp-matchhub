@@ -12,6 +12,7 @@ from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, StudentFypRan
 from app.models.deadline_event import (
     AcademicPeriodMembership, DeadlineApplicationReopening, DeadlineEvent, DeadlineScopeState,
 )
+from app.models.fyp_title import FypTitleStatus
 from app.models.panel_assignment import StudentProjectAllocation
 from app.services.application_messages import (
     ASSIGNED_ELSEWHERE_REASON, CONFIRMED_ALLOCATION_REASON, EXPIRED_DECISION_REASON,
@@ -404,6 +405,7 @@ def expired_application_reopening_plan(db, event, now=None):
         StudentFypRanking.review_status == "Rejected",
         StudentFypRanking.decision_reason.in_(decision_reason_variants(EXPIRED_DECISION_REASON)),
         StudentFypRanking.application_round == event.application_round,
+        StudentFypRanking.fyp_title.has(status=FypTitleStatus.approved),
     )
     candidates = query.populate_existing().all()
     matching, eligible = [], []

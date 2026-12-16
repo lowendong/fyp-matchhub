@@ -225,6 +225,7 @@ export const suitabilityApi = {
 export const topicReviewApi = {
   getReview() { return request('/topic-review/coordinator'); },
   getSubmittedTitle(id) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(id)}`); },
+  deleteApprovedTitle(id) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
   getPublished(key) { return request(`/topic-review/published/${encodeURIComponent(key)}`); },
   reviewProposal(key, payload) { return request(`/topic-review/coordinator/proposals/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify(payload) }); },
 };

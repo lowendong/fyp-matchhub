@@ -47,7 +47,8 @@ function savedDetails(id) {
       server.once('exit', code => { clearTimeout(timer); reject(Error(`Preview exited: ${code}`)); });
     });
     browser = await chromium.launch({ channel: 'chrome', headless: true });
-    const errors = [], writes = [];
+    const errors = [], writes = [], deleteRequests = [];
+    let lecturerTitleIds = [1];
     let stale = false, failLoad = false, failDetails = false, reviewReads = 0, detailsReads = 0;
     let releaseDecision;
     async function authenticatedPage(role) {
@@ -75,6 +76,16 @@ function savedDetails(id) {
           return failDetails ? send({ detail: 'Project details service unavailable.' }, 503)
             : details ? send(details) : send({ detail: 'Submitted FYP title not found.' }, 404);
         }
+        if (endpoint.includes('/topic-review/coordinator/proposals/') && request.method() === 'DELETE') {
+          const id = Number(endpoint.split('/').at(-1));
+          deleteRequests.push(id);
+          if (id === 21) return send({ detail: 'Resolve the confirmed student assignments before deleting this title.' }, 409);
+          const selected = fixture.approved_topics.find(topic => topic.id === id);
+          assert(selected);
+          fixture.approved_topics = fixture.approved_topics.filter(topic => topic.id !== id);
+          decided.set(id, { ...selected, status: 'rejected' });
+          return send({ message: "Title returned to the lecturer's Draft section as Rejected." });
+        }
         if (endpoint.includes('/topic-review/published/')) return send({ title: 'Published research project 10', lecturer_name: 'Dr Reference', description: 'Published project scope.', expected_outcome: 'A working project.' });
         if (endpoint.includes('/topic-review/coordinator/proposals/') && request.method() === 'POST') {
           const payload = request.postDataJSON();
@@ -94,6 +105,7 @@ function savedDetails(id) {
           if (payload.decision === 'approved') fixture.approved_topics.unshift(resolved);
           return send({ decision: payload.decision });
         }
+        if (role === 'lecturer' && endpoint.endsWith('/applications/lecturer/own-proposals/quota')) return send({ proposal_quota: 2 });
         if (role === 'lecturer' && endpoint.endsWith('/applications/lecturer/own-proposals')) return send([{
           id: 8, student_id: 20, title: topic(1, 'Software Engineering').title,
           description: 'A specific allocation workflow.', outcome: 'A prototype.', student_name: 'Student B',
@@ -104,7 +116,7 @@ function savedDetails(id) {
             opens_at: '2020-01-01T00:00:00Z', closes_at: '2099-01-01T00:00:00Z' },
           similarity_review: { screening_available: true, review_token: 'student-token', matches: topic(1, '').matches },
         }]);
-        if (role === 'lecturer' && endpoint.endsWith('/fyp-titles/lecturer/mine')) return send([savedDetails(1)]);
+        if (role === 'lecturer' && endpoint.endsWith('/fyp-titles/lecturer/mine')) return send(lecturerTitleIds.map(savedDetails));
         if (request.method() !== 'GET') throw Error(`Unexpected write: ${request.method()} ${endpoint}`);
         return send([]);
       });
@@ -126,6 +138,12 @@ function savedDetails(id) {
       assert(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y >= 0 && bounds.y + bounds.height <= viewport.height, 'The popup must fit the viewport.');
     }
     const openList = async () => page.goto(`${base}/coordinator/title-review`, { waitUntil: 'networkidle' });
+    if (process.argv.includes('--approved-title-deletion')) {
+      await checkApprovedTitleDeletion();
+      assert.deepEqual(errors, []);
+      console.log('PASS: Approved title deletion and both rejected draft paths in the browser.');
+      return;
+    }
     await openList();
     assert.equal(await page.getByRole('button', { name: 'Request revision', exact: true }).count(), 0);
     assert.equal(await page.getByRole('textbox', { name: 'Search title or lecturer' }).count(), 0);
@@ -200,7 +218,7 @@ function savedDetails(id) {
     assert.equal(await page.locator('.proposal-similarity-page-grid .card').count(), 2, 'The similarity page should contain only submitted title and matches cards.');
     await page.screenshot({ path: path.join(output, 'review-desktop.png'), fullPage: true });
     await page.getByRole('button', { name: 'Students proposed topics 0', exact: true }).click();
-    await page.getByText('No matches in this category.', { exact: true }).waitFor();
+    await page.getByText('No similar titles found.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Lecturer proposed topics 3', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await lecturer.setViewportSize({ width: 390, height: 844 });
@@ -383,7 +401,7 @@ function savedDetails(id) {
     await departments.getByRole('button', { name: 'Department not set', exact: true }).click();
     assert.equal(await pending.locator('[data-topic-key="lecturer:5"]').count(), 1);
     await pending.locator('.row-arrow-btn').click();
-    await page.getByText('No matches in this category.', { exact: true }).waitFor();
+    await page.getByText('No similar titles found.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('heading', { name: 'Review decision', exact: true }).count(), 0);
     await page.locator('.proposal-comparison-title').click();
     await page.getByText('No similar topics found.', { exact: true }).waitFor();
@@ -507,6 +525,45 @@ function savedDetails(id) {
         await pending.waitFor();
       }
     }
+    async function checkApprovedTitleDeletion() {
+      fixture = { ...fixture, topics: [topic(22, 'Software Engineering')],
+        approved_topics: [approved(20, 'Software Engineering'), approved(21, 'Software Engineering')] };
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openList();
+      const deleteDialog = page.getByRole('alertdialog', { name: 'Delete this approved title and return it to the lecturer’s Draft section as Rejected?' });
+      const deleteButton = id => approvedList.getByRole('button', { name: `Delete approved title Approved lecturer project ${id}`, exact: true });
+      await deleteButton(20).click();
+      await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      assert.deepEqual(deleteRequests, []);
+      await deleteButton(21).click();
+      await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByRole('alert').filter({ hasText: 'Resolve the confirmed student assignments' }).waitFor();
+      await deleteButton(21).waitFor();
+      await deleteButton(20).click();
+      await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByRole('status').filter({ hasText: 'Draft section as Rejected' }).waitFor();
+      await deleteButton(20).waitFor({ state: 'hidden' });
+      await deleteButton(21).waitFor();
+      assert.deepEqual(deleteRequests, [21, 20]);
+
+      await pending.getByRole('button', { name: 'Reject proposal from Dr Lecturer 22', exact: true }).click();
+      const rejectDialog = page.getByRole('dialog', { name: 'Are you sure you want to reject this FYP title?', exact: true });
+      await rejectDialog.getByRole('button', { name: 'Reject', exact: true }).click();
+      await pending.getByText('No pending FYP titles', { exact: true }).waitFor();
+      lecturerTitleIds = [20, 21, 22];
+      const lecturerProjects = await authenticatedPage('lecturer');
+      await lecturerProjects.goto(`${base}/lecturer/projects`, { waitUntil: 'networkidle' });
+      const drafts = lecturerProjects.locator('.draft-project-list-card');
+      for (const item of [decided.get(20), decided.get(22)]) {
+        const row = drafts.getByRole('row').filter({ hasText: item.title });
+        await row.getByText('Rejected', { exact: true }).waitFor();
+        await row.getByRole('button', { name: `Edit draft ${item.title}` }).waitFor();
+      }
+      assert.equal(await lecturerProjects.locator('tr').filter({ hasText: decided.get(20).title }).count(), 1);
+      await drafts.getByRole('button', { name: `Edit draft ${decided.get(20).title}` }).click();
+      await lecturerProjects.getByRole('button', { name: 'Save Draft', exact: true }).waitFor();
+    }
+    await checkApprovedTitleDeletion();
     assert.deepEqual(errors, []);
     console.log('PASS: List rejection stays on the same page, preserves scroll and focus on cancel/Escape, confirms without opening details, and remains available without screening; approve/reject confirmations and desktop/mobile layout. All APIs mocked.');
     console.log(`Screenshots: ${output}`);
