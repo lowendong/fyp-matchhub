@@ -2,13 +2,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.message import ChatMessage, Conversation, ConversationParticipant, MessageAttachment, utc_now
 from app.models.user import User
+from app.services.upload_storage import discard_upload, store_upload, upload_response
 from app.routers.auth import get_current_user
 from app.schemas.message import (
     ChatMessageOut,
@@ -396,16 +397,16 @@ async def send_attachment(
         allowed = ", ".join(sorted(item.removeprefix(".").upper() for item in ALLOWED_EXTENSIONS))
         raise HTTPException(status_code=400, detail=f"Unsupported file format. Allowed formats: {allowed}.")
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_FILE_SIZE + 1)
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The selected file is empty.")
     if len(file_bytes) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail="File size cannot exceed 25 MB.")
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     stored_filename = f"{uuid4().hex}{extension}"
-    file_path = UPLOAD_DIR / stored_filename
-    file_path.write_bytes(file_bytes)
+    file_path = await run_in_threadpool(
+        store_upload, UPLOAD_DIR / stored_filename, "message_attachments", file_bytes, content_type=file.content_type,
+    )
 
     try:
         message = ChatMessage(
@@ -420,7 +421,7 @@ async def send_attachment(
                 message_id=message.id,
                 original_filename=original_filename,
                 stored_filename=stored_filename,
-                file_path=str(file_path),
+                file_path=file_path,
                 content_type=file.content_type,
                 size_bytes=len(file_bytes),
             )
@@ -428,13 +429,12 @@ async def send_attachment(
         membership.last_read_message_id = message.id
         conversation.updated_at = utc_now()
         db.commit()
-        db.refresh(message)
     except Exception:
         db.rollback()
-        if file_path.exists():
-            file_path.unlink()
+        await run_in_threadpool(discard_upload, file_path, "message_attachments", UPLOAD_DIR)
         raise
 
+    db.refresh(message)
     return build_message_out(db, message)
 
 
@@ -453,15 +453,13 @@ def get_attachment_for_user(
     return attachment
 
 
-def attachment_response(attachment: MessageAttachment, disposition: str) -> FileResponse:
-    file_path = Path(attachment.file_path)
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="The shared file no longer exists on the server.")
-    return FileResponse(
-        path=file_path,
+def attachment_response(attachment: MessageAttachment, disposition: str):
+    return upload_response(
+        attachment.file_path, "message_attachments",
         media_type=attachment.content_type or "application/octet-stream",
         filename=attachment.original_filename,
-        content_disposition_type=disposition,
+        disposition=disposition,
+        missing_detail="The shared file no longer exists on the server.",
     )
 
 

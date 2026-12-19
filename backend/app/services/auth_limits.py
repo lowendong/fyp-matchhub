@@ -1,3 +1,4 @@
+from threading import Lock
 from time import time
 
 from fastapi import HTTPException, Request
@@ -6,6 +7,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.user import AuthRateLimit
 from app.services.security import auth_digest
 
@@ -18,11 +20,15 @@ AUTH_LIMITS = {
     "reset-request": (3, 60, 10 * 60),
     "reset-confirm": (5, 100, 10 * 60),
 }
+_cleanup_lock = Lock()
+_next_cleanup = 0
 
 
 def charge_auth_limit(db: Session, request: Request, action: str, email: str) -> None:
     account_max, client_max, window = AUTH_LIMITS[action]
     now = int(time())
+    if get_settings().small_host_mode:
+        cleanup_auth_limits_when_due(db, now)
     ends = now + window
     client = request.client.host if request.client else "unknown"
     counters = (
@@ -59,3 +65,14 @@ def charge_auth_limit(db: Session, request: Request, action: str, email: str) ->
 
 def delete_expired_auth_limits(db: Session) -> None:
     db.execute(delete(AuthRateLimit).where(AuthRateLimit.expires_at <= int(time())))
+
+
+def cleanup_auth_limits_when_due(db: Session, now: int) -> None:
+    # Use real request traffic for housekeeping when the timer is disabled.
+    global _next_cleanup
+    with _cleanup_lock:
+        if now < _next_cleanup:
+            return
+        delete_expired_auth_limits(db)
+        db.commit()
+        _next_cleanup = now + 900

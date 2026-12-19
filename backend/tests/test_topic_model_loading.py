@@ -3,20 +3,20 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from app.services.topic_similarity import TopicReviewError, get_topic_model
+from app.services.topic_similarity import TopicReviewError, _load_topic_model, get_topic_model
 
 
 class TopicModelLoadingTest(unittest.TestCase):
     def setUp(self):
-        get_topic_model.cache_clear()
-        self.addCleanup(get_topic_model.cache_clear)
+        _load_topic_model.cache_clear()
+        self.addCleanup(_load_topic_model.cache_clear)
         self.loader = Mock()
         module = SimpleNamespace(SentenceTransformer=self.loader)
         modules = patch.dict(sys.modules, {"sentence_transformers": module})
         modules.start()
         self.addCleanup(modules.stop)
         settings = patch("app.services.topic_similarity.get_settings", return_value=SimpleNamespace(
-            topic_similarity_model="sentence-transformers/test-model"))
+            small_host_mode=False, topic_similarity_model="sentence-transformers/test-model"))
         settings.start()
         self.addCleanup(settings.stop)
 

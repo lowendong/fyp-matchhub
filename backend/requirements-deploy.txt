@@ -1,0 +1,4 @@
+-r requirements-runtime.txt
+huggingface-hub==1.18.0
+onnxruntime==1.32.0
+tokenizers==0.22.2

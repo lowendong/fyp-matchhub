@@ -2,6 +2,7 @@ import secrets
 import unittest
 from unittest.mock import patch
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -125,6 +126,30 @@ class PublicAuthSecurityTest(unittest.TestCase):
             self.assertEqual(throttled.headers["Retry-After"], "600")
             now.return_value = 1600
             self.assertEqual(self.login("missing@example.com").status_code, 401)
+
+    def test_hosted_password_reset_uses_https_delivery_without_smtp(self):
+        email = "existing@example.com"
+        self.add_existing(email, UserRole.student)
+        self.settings.smtp_username = ""
+        self.settings.smtp_password = ""
+        self.settings.brevo_api_key = "mock-test-key"
+        self.settings.brevo_from_email = "sender@example.com"
+        endpoint = "https://api.brevo.com/v3/smtp/email"
+        accepted = httpx.Response(201, request=httpx.Request("POST", endpoint))
+
+        with (
+            patch("app.services.email.get_settings", return_value=self.settings),
+            patch("app.services.email.httpx.post", return_value=accepted) as post,
+        ):
+            known = self.client.post("/auth/request-password-reset", json={"email": email})
+            unknown = self.client.post("/auth/request-password-reset", json={"email": "missing@example.com"})
+
+        self.assertEqual(known.status_code, 200)
+        self.assertEqual(known.json(), unknown.json())
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args, (endpoint,))
+        self.assertEqual(post.call_args.kwargs["json"]["to"], [{"email": email}])
+        self.assertEqual(self.login(email).status_code, 200)
 
     def test_reset_response_is_generic_and_reset_invalidates_existing_session(self):
         email = "existing@example.com"

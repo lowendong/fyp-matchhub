@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 from io import BytesIO
-from fastapi.responses import FileResponse
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.db import get_db
 from app.models.student_profile import StudentDocument, StudentProfile
@@ -22,6 +22,7 @@ from app.schemas.student_profile import (
 )
 from app.services.document_ai import extract_student_profile, extract_text_from_file
 from app.services.profile_completion import missing_submission_profile_fields
+from app.services.upload_storage import discard_upload, store_upload, upload_response
 
 router = APIRouter(prefix="/student", tags=["Student Profile"])
 
@@ -165,20 +166,6 @@ Document type: {document.document_type}
     return "\n\n".join(parts).strip()
 
 
-def remove_stored_profile_picture(file_path_value: str | None) -> None:
-    if not file_path_value:
-        return
-
-    try:
-        file_path = Path(file_path_value).resolve()
-        file_path.relative_to(PROFILE_PICTURE_DIR.resolve())
-    except (OSError, ValueError):
-        return
-
-    if file_path.is_file():
-        file_path.unlink()
-
-
 def prepare_profile_picture(file_bytes: bytes) -> tuple[Image.Image, str, str]:
     try:
         with Image.open(BytesIO(file_bytes)) as source_image:
@@ -200,6 +187,38 @@ def prepare_profile_picture(file_bytes: bytes) -> tuple[Image.Image, str, str]:
     return image.convert("RGB"), ".jpg", "JPEG"
 
 
+def replace_profile_picture(file_bytes: bytes, db: Session, user: User, directory: Path) -> UserOut:
+    image, extension, image_format = prepare_profile_picture(file_bytes)
+    output = BytesIO()
+    options = {"optimize": True, "quality": 88} if image_format == "JPEG" else {"optimize": True}
+    image.save(output, format=image_format, **options)
+    path = directory.resolve() / f"user_{user.id}" / f"{uuid4().hex}{extension}"
+    reference = store_upload(path, "profile_pictures", output.getvalue(),
+                             content_type="image/png" if extension == ".png" else "image/jpeg")
+    previous = user.profile_picture_path
+    user.profile_picture_path = reference
+    user.profile_picture_updated_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        discard_upload(reference, "profile_pictures", directory)
+        raise
+    discard_upload(previous, "profile_pictures", directory)
+    db.refresh(user)
+    return UserOut.model_validate(user)
+
+
+def clear_profile_picture(db: Session, user: User, directory: Path) -> UserOut:
+    previous = user.profile_picture_path
+    user.profile_picture_path = None
+    user.profile_picture_updated_at = datetime.now(timezone.utc)
+    db.commit()
+    discard_upload(previous, "profile_pictures", directory)
+    db.refresh(user)
+    return UserOut.model_validate(user)
+
+
 @router.post("/me/profile-picture", response_model=UserOut)
 async def upload_my_profile_picture(
     file: UploadFile = File(...),
@@ -216,7 +235,7 @@ async def upload_my_profile_picture(
             detail="Please upload a PNG, JPG, JPEG, or WEBP image.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_PROFILE_PICTURE_SIZE + 1)
     if not file_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please choose an image.")
     if len(file_bytes) > MAX_PROFILE_PICTURE_SIZE:
@@ -225,26 +244,7 @@ async def upload_my_profile_picture(
             detail="Profile picture size cannot exceed 5 MB.",
         )
 
-    image, stored_extension, image_format = prepare_profile_picture(file_bytes)
-    user_folder = PROFILE_PICTURE_DIR / f"user_{current_user.id}"
-    user_folder.mkdir(parents=True, exist_ok=True)
-    file_path = user_folder / f"{uuid4().hex}{stored_extension}"
-
-    save_options = {"optimize": True}
-    if image_format == "JPEG":
-        save_options["quality"] = 88
-    image.save(file_path, format=image_format, **save_options)
-
-    previous_path = current_user.profile_picture_path
-    current_user.profile_picture_path = str(file_path.resolve())
-    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(current_user)
-
-    if previous_path != current_user.profile_picture_path:
-        remove_stored_profile_picture(previous_path)
-
-    return UserOut.model_validate(current_user)
+    return await run_in_threadpool(replace_profile_picture, file_bytes, db, current_user, PROFILE_PICTURE_DIR)
 
 
 @router.delete("/me/profile-picture", response_model=UserOut)
@@ -254,14 +254,7 @@ def delete_my_profile_picture(
 ):
     require_student(current_user)
 
-    previous_path = current_user.profile_picture_path
-    current_user.profile_picture_path = None
-    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(current_user)
-    remove_stored_profile_picture(previous_path)
-
-    return UserOut.model_validate(current_user)
+    return clear_profile_picture(db, current_user, PROFILE_PICTURE_DIR)
 
 
 @router.get("/me/profile", response_model=StudentProfileOut)
@@ -349,7 +342,7 @@ async def upload_document_and_extract_profile(
             detail="Unsupported file format. Please upload PDF, DOCX, TXT, PNG, JPG, or JPEG only.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_FILE_SIZE + 1)
 
     if len(file_bytes) > MAX_FILE_SIZE:
         raise HTTPException(
@@ -357,13 +350,8 @@ async def upload_document_and_extract_profile(
             detail="File size cannot exceed 10 MB.",
         )
 
-    user_folder = UPLOAD_DIR / f"user_{current_user.id}"
-    user_folder.mkdir(parents=True, exist_ok=True)
-
     stored_filename = f"{uuid4().hex}_{original_filename.replace(' ', '_')}"
-    file_path = user_folder / stored_filename
-
-    file_path.write_bytes(file_bytes)
+    file_path = UPLOAD_DIR / f"user_{current_user.id}" / stored_filename
 
     try:
         extracted_text = extract_text_from_file(original_filename, file_bytes)
@@ -375,7 +363,7 @@ async def upload_document_and_extract_profile(
        document_type=document_type,
        original_filename=original_filename,
        stored_filename=stored_filename,
-       file_path=str(file_path),
+       file_path="",
        content_type=file.content_type,
        size_bytes=len(file_bytes),
        extracted_text=extracted_text,
@@ -401,7 +389,16 @@ async def upload_document_and_extract_profile(
     profile = get_or_create_profile(db, current_user)
     update_profile_from_extraction(profile, extracted_fields)
 
-    db.commit()
+    reference = await run_in_threadpool(
+        store_upload, file_path, "student_documents", file_bytes, content_type=file.content_type,
+    )
+    document.file_path = reference
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        await run_in_threadpool(discard_upload, reference, "student_documents", UPLOAD_DIR)
+        raise
     db.refresh(document)
     db.refresh(profile)
 
@@ -448,11 +445,7 @@ def delete_my_document(
             detail="Document not found.",
         )
 
-    file_path = Path(document.file_path)
-
-    if file_path.exists():
-        file_path.unlink()
-
+    reference = document.file_path
     db.delete(document)
     db.flush()
 
@@ -464,6 +457,7 @@ def delete_my_document(
         profile.ai_summary = None
         profile.extracted_text_preview = None
         db.commit()
+        discard_upload(reference, "student_documents", UPLOAD_DIR)
         db.refresh(profile)
         return {
             "message": "Document deleted successfully. Submitted profile information was preserved.",
@@ -489,6 +483,7 @@ def delete_my_document(
         update_profile_from_extraction(profile, extracted_fields)
 
     db.commit()
+    discard_upload(reference, "student_documents", UPLOAD_DIR)
     db.refresh(profile)
 
     return {
@@ -519,16 +514,8 @@ def view_my_document(
             detail="Document not found.",
         )
 
-    file_path = Path(document.file_path)
-
-    if not file_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Uploaded file no longer exists on server.",
-        )
-
-    return FileResponse(
-        path=file_path,
+    return upload_response(
+        document.file_path, "student_documents",
         media_type=document.content_type or "application/octet-stream",
         filename=document.original_filename,
     )

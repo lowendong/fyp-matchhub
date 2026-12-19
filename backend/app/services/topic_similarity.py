@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 from functools import lru_cache
+from threading import Lock
 
 import numpy as np
 from sqlalchemy import update
@@ -16,6 +17,7 @@ from app.models.user import User
 
 
 logger = logging.getLogger(__name__)
+_topic_model_lock = Lock()
 
 
 class TopicReviewError(ValueError):
@@ -46,10 +48,21 @@ def model_version():
     return get_settings().topic_similarity_model + ":combined-mean-chunks-v1"
 
 
-@lru_cache(maxsize=1)
 def get_topic_model():
-    model_name = get_settings().topic_similarity_model
+    with _topic_model_lock:
+        return _load_topic_model()
+
+
+@lru_cache(maxsize=1)
+def _load_topic_model():
+    settings = get_settings()
+    model_name = settings.topic_similarity_model
     try:
+        if settings.small_host_mode:
+            from app.services.minilm_onnx import MiniLMOnnx
+
+            return MiniLMOnnx()
+
         from sentence_transformers import SentenceTransformer
 
         try:
@@ -106,7 +119,7 @@ def _encode_proposals(texts):
                     raise TopicReviewError("A proposal could not be split safely within the model input limit.")
         spans.append((start, len(chunks)))
     try:
-        vectors = np.asarray(model.encode(chunks, convert_to_numpy=True, normalize_embeddings=False), dtype=float)
+        vectors = np.asarray(model.encode(chunks), dtype=float)
         means = np.stack([vectors[a:b].mean(axis=0) for a, b in spans])
         norms = np.linalg.norm(means, axis=1, keepdims=True)
         if not np.isfinite(means).all() or (norms <= 0).any():

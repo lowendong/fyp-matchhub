@@ -1,9 +1,12 @@
 """Template audience combinations use an isolated database and temporary files."""
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from botocore.response import StreamingBody
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -15,6 +18,7 @@ from app.models.template_file import TemplateFile
 from app.models.user import User, UserRole
 from app.routers import template_files
 from app.routers.auth import get_current_user
+from app.services import upload_storage
 
 
 class TemplateFileVisibilityTest(unittest.TestCase):
@@ -175,6 +179,46 @@ class TemplateFileVisibilityTest(unittest.TestCase):
             self.assertEqual(unrelated_path.read_text(encoding="utf-8"), "Keep this file")
             with self.Session() as db:
                 self.assertIsNotNone(db.get(TemplateFile, file_id))
+
+    def test_private_bucket_preserves_audiences_and_accepts_existing_windows_paths(self):
+        local_folder = Path(self.upload_directory.name) / "uploads" / "coordinator_files"
+        with (
+            patch.object(template_files, "UPLOAD_DIR", local_folder),
+            patch.object(upload_storage, "get_settings", return_value=SimpleNamespace(upload_bucket="test-private")),
+            patch.object(upload_storage, "bucket_client") as bucket_client,
+        ):
+            bucket = bucket_client.return_value
+            response = self.upload("Students")
+            self.assertEqual(response.status_code, 201, response.text)
+            file_id = response.json()["id"]
+            with self.Session() as db:
+                file = db.get(TemplateFile, file_id)
+                key = file.file_path
+                self.assertTrue(key.startswith("uploads/coordinator_files/"))
+                file.file_path = "C:\\old-backend\\" + key.replace("/", "\\")
+                db.commit()
+            content = b"FYP template content"
+            bucket.put_object.assert_called_once_with(
+                Bucket="test-private", Key=key, Body=content, ContentType="text/plain",
+            )
+            self.assertFalse(local_folder.exists())
+
+            self.current_role = "collaborator"
+            self.assertEqual(self.client.get(f"/api/template-files/{file_id}/download").status_code, 403)
+            bucket.get_object.assert_not_called()
+
+            self.current_role = "student"
+            body = BytesIO(content)
+            bucket.get_object.return_value = {"Body": StreamingBody(body, len(content)), "ContentLength": len(content)}
+            response = self.client.get(f"/api/template-files/{file_id}/download")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.content, content)
+            self.assertTrue(body.closed)
+            bucket.get_object.assert_called_once_with(Bucket="test-private", Key=key)
+
+            self.current_role = "coordinator"
+            self.assertEqual(self.client.delete(f"/api/template-files/{file_id}").status_code, 204)
+            bucket.delete_object.assert_called_once_with(Bucket="test-private", Key=key)
 
 
 if __name__ == "__main__":

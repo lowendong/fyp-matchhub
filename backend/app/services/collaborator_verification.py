@@ -1,16 +1,14 @@
 import hashlib
 import hmac
 import secrets
-import smtplib
-import ssl
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from fastapi import HTTPException
 from sqlalchemy import func
 from app.core.config import get_settings
 from app.models.collaborator_request import CollaboratorEmailVerification
 from app.models.user import User
 from app.services.collaborator_tracking import approved_requests
+from app.services.email import send_account_email
 
 
 def digest_code(email, code):
@@ -18,18 +16,12 @@ def digest_code(email, code):
 
 
 def send_registration_code(email, code):
-    settings = get_settings()
-    if not settings.smtp_username or not settings.smtp_password:
-        raise RuntimeError('Email delivery is not configured.')
-    message = EmailMessage()
-    message['Subject'] = 'FYP MatchHub collaborator registration code'
-    message['From'] = settings.smtp_from_email or settings.smtp_username
-    message['To'] = email
-    message.set_content(f'Your collaborator registration code is {code}. It expires in 10 minutes. Use it to register with this email and choose your own password. If you did not request this code, ignore this email.')
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
-        server.starttls(context=ssl.create_default_context())
-        server.login(settings.smtp_username, settings.smtp_password)
-        server.send_message(message)
+    send_account_email(
+        get_settings(), email, 'FYP MatchHub collaborator registration code',
+        f'Your collaborator registration code is {code}. It expires in 10 minutes. '
+        'Use it to register with this email and choose your own password. '
+        'If you did not request this code, ignore this email.',
+    )
 
 
 def issue_code(db, email):

@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -33,7 +32,8 @@ from app.schemas.auth import (
 from app.services.security import (
     DUMMY_PASSWORD_HASH, auth_digest, create_access_token, decode_access_token, hash_password, verify_password,
 )
-from app.services.email import send_password_reset_code
+from app.services.email import email_delivery_configured, send_password_reset_code
+from app.services.upload_storage import upload_response
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 security = HTTPBearer(auto_error=False)
@@ -121,15 +121,12 @@ def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
     if not user or not user.profile_picture_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
 
-    file_path = Path(user.profile_picture_path)
-    if not file_path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
-
-    media_type = "image/png" if file_path.suffix.lower() == ".png" else "image/jpeg"
-    return FileResponse(
-        path=file_path,
+    media_type = "image/png" if Path(user.profile_picture_path).suffix.lower() == ".png" else "image/jpeg"
+    return upload_response(
+        user.profile_picture_path, "profile_pictures",
         media_type=media_type,
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        missing_detail="Profile picture not found.",
     )
 
 
@@ -246,7 +243,7 @@ def request_password_reset(
     charge_auth_limit(db, request, "reset-request", payload.email)
     settings = get_settings()
     response = MessageResponse(message=RESET_REQUEST_MESSAGE)
-    if settings.environment != "development" and not (settings.smtp_username and settings.smtp_password):
+    if settings.environment != "development" and not email_delivery_configured(settings):
         return response
     user = get_user_by_email(db, payload.email)
     if user is None or not user.is_active:

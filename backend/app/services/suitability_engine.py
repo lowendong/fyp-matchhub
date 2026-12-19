@@ -3,6 +3,10 @@ from functools import lru_cache
 from threading import Lock
 from typing import Any
 
+import numpy as np
+
+from app.core.config import DEFAULT_TOPIC_MODEL, get_settings
+
 COMMON_EMPTY_VALUES = {
     "nil",
     "none",
@@ -47,7 +51,6 @@ SUITABILITY_COMPONENT_KEYS = (
 
 
 _sentence_model_lock = Lock()
-_sentence_model_name = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 @lru_cache(maxsize=1)
@@ -55,7 +58,7 @@ def _load_local_sentence_model():
     try:
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(_sentence_model_name, local_files_only=True)
+        return SentenceTransformer(DEFAULT_TOPIC_MODEL, local_files_only=True)
     except Exception:
         return None
 
@@ -67,13 +70,20 @@ def warm_local_suitability_model():
 
 @lru_cache(maxsize=1)
 def _load_sentence_model():
+    if get_settings().small_host_mode:
+        from app.services.topic_similarity import TopicReviewError, get_topic_model
+
+        try:
+            return get_topic_model()
+        except TopicReviewError:
+            return None
     local_model = _load_local_sentence_model()
     if local_model is not None:
         return local_model
     try:
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(_sentence_model_name)
+        return SentenceTransformer(DEFAULT_TOPIC_MODEL)
     except Exception:
         # Keep core allocation available when the optional local ML runtime or
         # model cache is unavailable. Scoring falls back to lexical similarity.
@@ -284,6 +294,15 @@ def lexical_similarity(left: str, right: str) -> int:
     return round(100 * len(left_tokens & right_tokens) / len(left_tokens | right_tokens))
 
 
+def cosine_similarity(left, right) -> np.ndarray:
+    def unit_vectors(values):
+        vectors = np.asarray(values)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        return vectors / np.where(norms == 0, 1, norms)
+
+    return unit_vectors(left) @ unit_vectors(right).T
+
+
 def calculate_semantic_similarity(student_text: str, project_text: str, *, encode=encode_suitability_texts) -> int:
     if not student_text.strip() or not project_text.strip():
         return 0
@@ -291,9 +310,6 @@ def calculate_semantic_similarity(student_text: str, project_text: str, *, encod
     embeddings = encode([student_text, project_text])
     if embeddings is None:
         return lexical_similarity(student_text, project_text)
-
-    from sklearn.metrics.pairwise import cosine_similarity
-
 
     similarity = cosine_similarity(
         [embeddings[0]],
@@ -338,9 +354,6 @@ def calculate_item_level_matches(project_items: list[str], student_items: list[s
             "total_count": len(project_items),
             "matches": matches,
         }
-
-    import numpy as np
-    from sklearn.metrics.pairwise import cosine_similarity
 
     project_embeddings = embeddings[:len(project_items)]
     student_embeddings = embeddings[len(project_items):]

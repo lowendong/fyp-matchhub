@@ -1,9 +1,8 @@
-from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.models.lecturer_profile import LecturerProfile
 from app.models.user import User
@@ -12,10 +11,9 @@ from app.routers.student_profile import (
     ALLOWED_PROFILE_PICTURE_EXTENSIONS,
     MAX_PROFILE_PICTURE_SIZE,
     PROFILE_PICTURE_DIR,
-    prepare_profile_picture,
-    remove_stored_profile_picture,
+    clear_profile_picture,
+    replace_profile_picture,
 )
-from app.schemas.auth import UserOut
 from app.schemas.lecturer_profile import StaffProfileUpdate
 
 
@@ -90,7 +88,7 @@ async def upload_staff_profile_picture(file: UploadFile, db: Session, current_us
             detail="Please upload a PNG, JPG, JPEG, or WEBP image.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_PROFILE_PICTURE_SIZE + 1)
     if not file_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please choose an image.")
     if len(file_bytes) > MAX_PROFILE_PICTURE_SIZE:
@@ -99,34 +97,8 @@ async def upload_staff_profile_picture(file: UploadFile, db: Session, current_us
             detail="Profile picture size cannot exceed 5 MB.",
         )
 
-    image, stored_extension, image_format = prepare_profile_picture(file_bytes)
-    user_folder = PROFILE_PICTURE_DIR / f"user_{current_user.id}"
-    user_folder.mkdir(parents=True, exist_ok=True)
-    file_path = user_folder / f"{uuid4().hex}{stored_extension}"
-
-    save_options = {"optimize": True}
-    if image_format == "JPEG":
-        save_options["quality"] = 88
-    image.save(file_path, format=image_format, **save_options)
-
-    previous_path = current_user.profile_picture_path
-    current_user.profile_picture_path = str(file_path.resolve())
-    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(current_user)
-
-    if previous_path != current_user.profile_picture_path:
-        remove_stored_profile_picture(previous_path)
-
-    return UserOut.model_validate(current_user)
+    return await run_in_threadpool(replace_profile_picture, file_bytes, db, current_user, PROFILE_PICTURE_DIR)
 
 
 def delete_staff_profile_picture(db: Session, current_user: User):
-    previous_path = current_user.profile_picture_path
-    current_user.profile_picture_path = None
-    current_user.profile_picture_updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(current_user)
-    remove_stored_profile_picture(previous_path)
-
-    return UserOut.model_validate(current_user)
+    return clear_profile_picture(db, current_user, PROFILE_PICTURE_DIR)

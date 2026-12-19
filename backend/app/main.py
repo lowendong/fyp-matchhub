@@ -106,10 +106,12 @@ async def lifespan(_app):
                 logging.getLogger(__name__).exception("Application decision deadline sweep failed")
 
     await asyncio.to_thread(sweep_application_deadlines)
-    tasks = [
-        asyncio.create_task(sweep_periodically()),
-        asyncio.create_task(asyncio.to_thread(warm_local_suitability_model)),
-    ]
+    tasks = []
+    if not settings.small_host_mode:
+        tasks.extend([
+            asyncio.create_task(sweep_periodically()),
+            asyncio.create_task(asyncio.to_thread(warm_local_suitability_model)),
+        ])
     try:
         yield
     finally:

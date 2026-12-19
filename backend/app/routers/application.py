@@ -3,12 +3,13 @@ from io import BytesIO
 import os
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.services.upload_storage import read_upload, upload_response
 from app.models.application import (
     DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES, RANKING_ROUNDS,
     OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal,
@@ -931,10 +932,11 @@ def view_own_proposal_student_document(
 ):
     document = get_authorized_own_proposal_document(proposal_id, document_id, db, current_user)
 
-    return FileResponse(
-        path=document.file_path,
+    return upload_response(
+        document.file_path, "student_documents",
         filename=document.original_filename,
         media_type=document.content_type or "application/octet-stream",
+        missing_detail="Document not found.",
     )
 
 
@@ -956,7 +958,7 @@ def get_authorized_own_proposal_document(
         StudentDocument.id == document_id,
         StudentDocument.student_user_id == proposal.student_id,
     ).first()
-    if not document or not os.path.exists(document.file_path):
+    if not document:
         raise HTTPException(status_code=404, detail="Document not found.")
     return document
 
@@ -1574,9 +1576,6 @@ def get_authorized_applicant_document(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found.")
 
-    if not os.path.exists(document["file_path"]):
-        raise HTTPException(status_code=404, detail="Document file missing from server.")
-
     return document
 
 
@@ -1592,10 +1591,11 @@ def view_applicant_document(
         title_id, student_id, document_id, db, current_user
     )
 
-    return FileResponse(
-        path=document["file_path"],
+    return upload_response(
+        document["file_path"], "student_documents",
         filename=document["original_filename"],
         media_type=document["content_type"] or "application/octet-stream",
+        missing_detail="Document file missing from server.",
     )
 
 
@@ -1620,7 +1620,8 @@ def render_document_thumbnail(file_path: str, original_filename: str):
         if extension == ".pdf":
             import pymupdf
 
-            with pymupdf.open(file_path) as pdf:
+            data = read_upload(file_path, "student_documents")
+            with pymupdf.open(stream=data, filetype="pdf") as pdf:
                 if not pdf.page_count:
                     raise ValueError("PDF has no pages")
                 page = pdf[0]
@@ -1633,7 +1634,7 @@ def render_document_thumbnail(file_path: str, original_filename: str):
                     matrix=pymupdf.Matrix(scale, scale), alpha=False
                 ).tobytes("png")
         elif extension in {".png", ".jpg", ".jpeg"}:
-            with Image.open(file_path) as source:
+            with Image.open(BytesIO(read_upload(file_path, "student_documents"))) as source:
                 source.thumbnail((260, 360))
                 preview = source.convert("RGB")
                 buffer = BytesIO()
@@ -1641,6 +1642,8 @@ def render_document_thumbnail(file_path: str, original_filename: str):
                 thumbnail = buffer.getvalue()
         else:
             raise HTTPException(status_code=415, detail="No image preview for this file type.")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Document file missing from server.") from exc
     except HTTPException:
         raise
     except Exception as exc:

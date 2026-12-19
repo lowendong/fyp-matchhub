@@ -3,11 +3,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.template_file import TemplateFile
+from app.services.upload_storage import delete_upload, discard_upload, store_upload, upload_response
 from app.models.user import User
 from app.routers.auth import get_current_user
 from app.schemas.template_file import TemplateFileOut
@@ -133,22 +134,22 @@ async def upload_template_file(
             detail=f"Unsupported file format. Allowed formats: {allowed}.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_FILE_SIZE + 1)
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The selected file is empty.")
     if len(file_bytes) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail="File size cannot exceed 25 MB.")
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     stored_filename = f"{uuid4().hex}{extension}"
-    file_path = UPLOAD_DIR / stored_filename
-    file_path.write_bytes(file_bytes)
+    file_path = await run_in_threadpool(
+        store_upload, UPLOAD_DIR / stored_filename, "coordinator_files", file_bytes, content_type=file.content_type,
+    )
 
     template_file = TemplateFile(
         title=clean_title,
         original_filename=original_filename,
         stored_filename=stored_filename,
-        file_path=str(file_path),
+        file_path=file_path,
         content_type=file.content_type,
         size_bytes=len(file_bytes),
         visibility=visibility,
@@ -158,13 +159,12 @@ async def upload_template_file(
     try:
         db.add(template_file)
         db.commit()
-        db.refresh(template_file)
     except Exception:
         db.rollback()
-        if file_path.exists():
-            file_path.unlink()
+        await run_in_threadpool(discard_upload, file_path, "coordinator_files", UPLOAD_DIR)
         raise
 
+    db.refresh(template_file)
     return template_file
 
 
@@ -176,39 +176,31 @@ def delete_template_file(
 ):
     require_coordinator(current_user, "delete")
     template_file = get_template_file_or_404(db, file_id)
-    file_path = Path(template_file.file_path).resolve()
-    if not file_path.is_relative_to(UPLOAD_DIR.resolve()):
-        raise HTTPException(status_code=500, detail="The uploaded file storage path is invalid.")
-
     try:
+        reference = template_file.file_path
         db.delete(template_file)
         db.flush()
-        file_path.unlink(missing_ok=True)
+        delete_upload(reference, "coordinator_files", UPLOAD_DIR)
         db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="The uploaded file storage path is invalid.") from error
     except OSError as error:
         db.rollback()
         raise HTTPException(status_code=500, detail="Failed to delete the uploaded file. Please try again.") from error
     except Exception:
         db.rollback()
         raise
-
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def build_file_response(template_file: TemplateFile, disposition: str) -> FileResponse:
-    file_path = Path(template_file.file_path)
-
-    if not file_path.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The uploaded file no longer exists on the server.",
-        )
-
-    return FileResponse(
-        path=file_path,
+def build_file_response(template_file: TemplateFile, disposition: str):
+    return upload_response(
+        template_file.file_path, "coordinator_files",
         media_type=template_file.content_type or "application/octet-stream",
         filename=template_file.original_filename,
-        content_disposition_type=disposition,
+        disposition=disposition,
+        missing_detail="The uploaded file no longer exists on the server.",
     )
 
 
