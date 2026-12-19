@@ -1,5 +1,5 @@
 import { Children, cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
-import { getApiAssetUrl } from '../services/api.js';
+import { authApi, authStorage, getApiAssetUrl } from '../services/api.js';
 import { getFieldValidationMessage } from '../services/formValidation.js';
 
 const toneMap = {
@@ -171,6 +171,32 @@ export function Table({ columns, rows, renderRow, emptyMessage }) {
 }
 
 export function Avatar({ name = '', imageUrl = '', className = 'avatar', ...props }) {
+  const profilePicture = /^\/auth\/users\/\d+\/profile-picture(?:\?v=-?\d+)?$/.test(imageUrl);
+  const token = profilePicture ? authStorage.getToken() : null;
+  const [photo, setPhoto] = useState(null);
+
+  useEffect(() => {
+    setPhoto(null);
+    if (!token) return;
+
+    const controller = new AbortController();
+    let objectUrl;
+    authApi.getProfilePicture(imageUrl, controller.signal)
+      .then(blob => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPhoto({ imageUrl, token, objectUrl });
+      })
+      .catch(() => {
+        // Keep the initials visible when a photo cannot be loaded.
+      });
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [imageUrl, token]);
+
   const initials = name
     .split(' ')
     .filter(Boolean)
@@ -178,7 +204,12 @@ export function Avatar({ name = '', imageUrl = '', className = 'avatar', ...prop
     .map((part) => part[0])
     .join('')
     .toUpperCase();
-  const resolvedImageUrl = getApiAssetUrl(imageUrl);
+  let resolvedImageUrl = '';
+  if (!profilePicture) {
+    resolvedImageUrl = getApiAssetUrl(imageUrl);
+  } else if (photo?.imageUrl === imageUrl && photo.token === token) {
+    resolvedImageUrl = photo.objectUrl;
+  }
   return (
     <span {...props} className={className} aria-label={props['aria-label'] || `${name || 'User'} profile picture`}>
       {initials || 'U'}

@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app.db import Base, get_db
 from app.models.collaborator_profile import CollaboratorProfile
 from app.models.user import User, UserRole
-from app.routers.auth import get_current_user, router as auth_router
+from app.routers.auth import get_current_user, issue_access_token, router as auth_router
 from app.routers.collaborator_profile import router as profile_router
 
 
@@ -132,6 +132,23 @@ class CollaboratorProfileTest(unittest.TestCase):
         self.assertIsNone(self.client.delete(path).json()["profile_picture_url"])
         self.assertFalse(next_path.exists())
         self.assertEqual(self.client.get("/api" + next_photo["profile_picture_url"]).status_code, 404)
+
+    def test_profile_photo_requires_sign_in_and_allows_another_account(self):
+        response = self.client.post(
+            self.path + "/picture",
+            files={"file": ("photo.png", self.png_bytes(), "image/png")},
+        )
+        self.assertEqual(response.status_code, 200)
+        url = "/api" + response.json()["profile_picture_url"]
+        self.app.dependency_overrides.pop(get_current_user)
+        self.assertEqual(self.client.get(url).status_code, 401)
+
+        with self.Session() as db:
+            other_account_token = issue_access_token(db.get(User, self.ids["Other"]))
+        photo = self.client.get(url, headers={"Authorization": f"Bearer {other_account_token}"})
+        self.assertEqual(photo.status_code, 200)
+        self.assertEqual(photo.headers["content-type"], "image/jpeg")
+        self.assertEqual(photo.headers["cache-control"], "private, no-store")
 
 
 if __name__ == "__main__":

@@ -151,11 +151,13 @@ async function request(path, options = {}) {
 
 // This is for opening uploaded file content.
 // It returns file blob, not JSON.
-async function requestFile(path) {
+async function requestFile(path, { signal, cache } = {}) {
   const token = authStorage.getToken();
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'GET',
+    signal,
+    cache,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
@@ -213,6 +215,10 @@ export const authApi = {
 
   me() {
     return request('/auth/me');
+  },
+
+  getProfilePicture(path, signal) {
+    return requestFile(path, { signal, cache: 'no-store' });
   },
 
   logout() {

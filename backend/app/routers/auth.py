@@ -115,21 +115,6 @@ def send_reset_email(email: str, code: str) -> None:
         logger.warning("Failed to deliver a password reset email.")
 
 
-@router.get("/users/{user_id}/profile-picture", include_in_schema=False)
-def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
-    if not user or not user.profile_picture_path:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
-
-    media_type = "image/png" if Path(user.profile_picture_path).suffix.lower() == ".png" else "image/jpeg"
-    return upload_response(
-        user.profile_picture_path, "profile_pictures",
-        media_type=media_type,
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-        missing_detail="Profile picture not found.",
-    )
-
-
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     db: Session = Depends(get_db),
@@ -153,6 +138,21 @@ def get_current_user(
     if not isinstance(account_digest, str) or not hmac.compare_digest(account_digest, account_token_digest(user)):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in again.")
     return user
+
+
+@router.get("/users/{user_id}/profile-picture", include_in_schema=False, dependencies=[Depends(get_current_user)])
+def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+    if not user or not user.profile_picture_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
+
+    media_type = "image/png" if Path(user.profile_picture_path).suffix.lower() == ".png" else "image/jpeg"
+    return upload_response(
+        user.profile_picture_path, "profile_pictures",
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store"},
+        missing_detail="Profile picture not found.",
+    )
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
