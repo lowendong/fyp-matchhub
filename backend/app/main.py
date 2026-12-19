@@ -61,9 +61,11 @@ from app.services.academic_submission_schema import ensure_academic_submission_p
 from app.services.project_allocation_schema import ensure_project_allocation_history_schema
 from app.services.deadline_schema import ensure_deadline_policy_schema
 from app.services.deadline_policy import finalize_expired_applications
+from app.services.auth_limits import delete_expired_auth_limits
 from app.routers.chatbot import router as chatbot_router
 
 settings = get_settings()
+settings.validate_deployment()
 
 Base.metadata.create_all(bind=engine)
 ensure_deadline_policy_schema(engine)
@@ -77,7 +79,8 @@ ensure_topic_status_schema(engine)
 with SessionLocal() as db:
     if db.get(TopicReviewGuard, 1) is None:
         db.add(TopicReviewGuard(id=1, revision=0))
-    seed_demo_users(db)
+    if settings.environment == "development":
+        seed_demo_users(db)
     seed_default_deadlines(db)
     sync_collaborator_assignments(db)
     db.commit()
@@ -85,6 +88,8 @@ with SessionLocal() as db:
 def sweep_application_deadlines():
     with SessionLocal() as db:
         finalize_expired_applications(db)
+        db.commit()
+        delete_expired_auth_limits(db)
         db.commit()
 
 
@@ -119,12 +124,9 @@ app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        settings.frontend_origin,
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
+    allow_origins=[settings.frontend_origin] if settings.environment == "production" else [
+        settings.frontend_origin, "http://localhost:5173", "http://127.0.0.1:5173",
     ],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

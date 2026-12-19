@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -27,6 +27,7 @@ class CollaboratorRequestWorkflowTest(unittest.TestCase):
         self.engine = create_engine('sqlite:///:memory:')
         Base.metadata.create_all(self.engine)
         self.db = sessionmaker(bind=self.engine)()
+        self.http_request = Request({"type": "http", "client": ("127.0.0.1", 0)})
         self.student = self.user('Student', UserRole.student)
         self.coordinator = self.user('Coordinator', UserRole.coordinator)
         self.supervisor = self.user('Supervisor', UserRole.lecturer)
@@ -125,18 +126,18 @@ class CollaboratorRequestWorkflowTest(unittest.TestCase):
         email = 'new.partner@example.com'
         payload = UserCreate(first_name='New', last_name='Partner', email=email, password='Example123!', role=UserRole.collaborator, verification_code='123456')
         with self.assertRaises(HTTPException):
-            register(payload, self.db)
+            register(payload, self.http_request, self.db)
         request = self.submit(email)
         self.assertEqual(self.approve(request)['status'], 'approved')
         with self.assertRaises(HTTPException):
-            register(payload, self.db)
+            register(payload, self.http_request, self.db)
         with patch('app.services.collaborator_verification.secrets.randbelow', return_value=123456), patch('app.services.collaborator_verification.send_registration_code') as send:
             issue_code(self.db, email)
             send.assert_called_once_with(email, '123456')
         self.assertNotEqual(self.db.get(CollaboratorEmailVerification, email).code_hash, '123456')
         with self.assertRaises(HTTPException):
-            register(payload.model_copy(update={'verification_code': '999999'}), self.db)
-        result = register(payload, self.db)
+            register(payload.model_copy(update={'verification_code': '999999'}), self.http_request, self.db)
+        result = register(payload, self.http_request, self.db)
         account = self.db.get(User, result.user.id)
         self.assertEqual(len(get_collaborator_project_progress(self.db, account)['projects']), 1)
         self.assertIsNone(self.db.get(CollaboratorEmailVerification, email))
@@ -228,14 +229,14 @@ class CollaboratorRequestWorkflowTest(unittest.TestCase):
         self.db.commit()
         payload = UserCreate(first_name='New', last_name='Test', email=email, password='Example123!', role=UserRole.collaborator, verification_code='123456')
         with self.assertRaises(HTTPException):
-            register(payload, self.db)
+            register(payload, self.http_request, self.db)
         row.expires_at = datetime.utcnow() + timedelta(minutes=10)
         row.attempts = 5
         self.db.commit()
         with self.assertRaises(HTTPException):
-            register(payload, self.db)
+            register(payload, self.http_request, self.db)
         with self.assertRaises(HTTPException):
-            register(payload.model_copy(update={'role': UserRole.lecturer}), self.db)
+            register(payload.model_copy(update={'role': UserRole.lecturer}), self.http_request, self.db)
 
 
 if __name__ == '__main__':

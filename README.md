@@ -46,9 +46,10 @@ python -m unittest discover -s tests -v
 
 ## Deployment
 
-- Disable demo account seeding and remove the demo sign-in presets before exposing the app. Use a fresh `SECRET_KEY`, a production `DATABASE_URL`, and a `FRONTEND_ORIGIN` that matches the hosted frontend.
+- Set `ENVIRONMENT=production`, a fresh random `SECRET_KEY`, a production `DATABASE_URL`, and the frontend's exact HTTPS origin in `FRONTEND_ORIGIN` without a trailing slash. Production skips demo seeding and rejects the original demo passwords even when the demo users were imported.
+- Public sign-up supports students and approved collaborators. Existing staff accounts keep their password and role. To create a new staff account after starting the backend, run `python -m scripts.create_staff_user staff@example.com --role coordinator --first-name First --last-name Last` from `backend`. The command prompts for the password and rejects emails that are already in use.
 - Set `VITE_API_BASE_URL` to the hosted backend's `/api` URL before running `npm run build`. Deploy `dist/` with a rewrite to `index.html` for application routes.
-- Use persistent storage for backend uploads and configure `SMTP_*` settings if collaborator sign-up codes are enabled.
+- Use persistent storage for backend uploads and configure `SMTP_*` settings for collaborator sign-up codes and password recovery.
 
 Gemini is optional and configured on the backend. Enable `CHATBOT_FREE_TIER_CONFIRMED` only after verifying the provider project's billing settings. Keep API keys in the backend environment. For OCR, install Tesseract and set `TESSERACT_CMD` for the host. Topic similarity uses a sentence-transformer model and an advisory threshold that needs validation before faculty use.
 

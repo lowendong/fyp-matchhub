@@ -1,15 +1,24 @@
+import hmac
+import logging
+import secrets
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.core.config import get_settings
 from app.db import get_db
 from app.models.lecturer_profile import LecturerProfile
 from app.models.collaborator_profile import CollaboratorProfile
 from app.models.student_profile import StudentProfile
 from app.models.user import User
 from app.models.user import UserRole
+from app.seed import DEMO_PASSWORDS
+from app.services.auth_limits import charge_auth_limit
 from app.services.collaborator_tracking import link_approved_projects, approved_requests
 from app.services.collaborator_verification import issue_code, verify_registration
 from app.schemas.auth import (
@@ -21,14 +30,15 @@ from app.schemas.auth import (
     UserLogin,
     UserOut,
 )
-from app.services.security import create_access_token, decode_access_token, hash_password, verify_password
-
-import random
-from datetime import datetime, timedelta
+from app.services.security import (
+    DUMMY_PASSWORD_HASH, auth_digest, create_access_token, decode_access_token, hash_password, verify_password,
+)
 from app.services.email import send_password_reset_code
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 security = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
+RESET_REQUEST_MESSAGE = "If this email is registered, a verification code will be sent."
 
 
 def split_profile_full_name(full_name: str | None) -> tuple[str | None, str | None]:
@@ -86,6 +96,25 @@ def get_user_by_email(db: Session, email: str) -> User | None:
     return db.query(User).filter(User.email == email.lower()).first()
 
 
+def account_token_digest(user: User) -> str:
+    return auth_digest("access-token", str(user.id), user.password_hash)
+
+
+def issue_access_token(user: User) -> str:
+    return create_access_token(user.email, {
+        "role": user.role.value,
+        "user_id": user.id,
+        "account": account_token_digest(user),
+    })
+
+
+def send_reset_email(email: str, code: str) -> None:
+    try:
+        send_password_reset_code(email, code)
+    except Exception:
+        logger.warning("Failed to deliver a password reset email.")
+
+
 @router.get("/users/{user_id}/profile-picture", include_in_schema=False)
 def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
@@ -123,11 +152,19 @@ def get_current_user(
     user = get_user_by_email(db, email)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User is not active")
+    account_digest = payload.get("account")
+    if not isinstance(account_digest, str) or not hmac.compare_digest(account_digest, account_token_digest(user)):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in again.")
     return user
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: UserCreate, db: Session = Depends(get_db)):
+def register(payload: UserCreate, request: Request, db: Session = Depends(get_db)):
+    charge_auth_limit(db, request, "register", payload.email)
+    if payload.role not in {UserRole.student, UserRole.collaborator}:
+        raise HTTPException(status_code=403, detail="Staff accounts must be created by an administrator.")
+    if get_settings().environment == "production" and payload.email.lower() in DEMO_PASSWORDS:
+        raise HTTPException(status_code=403, detail="This email is unavailable for registration.")
     existing_user = get_user_by_email(db, payload.email)
     if existing_user:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already exists")
@@ -144,26 +181,32 @@ def register(payload: UserCreate, db: Session = Depends(get_db)):
         password_hash=hash_password(payload.password),
         role=payload.role,
     )
-    db.add(user)
-    db.flush()
-    if user.role == UserRole.collaborator:
-        link_approved_projects(db, user)
-    db.commit()
+    try:
+        db.add(user)
+        db.flush()
+        if user.role == UserRole.collaborator:
+            link_approved_projects(db, user)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if get_user_by_email(db, payload.email):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already exists")
+        raise
     db.refresh(user)
 
-    access_token = create_access_token(user.email, {"role": user.role.value, "user_id": user.id})
-    return TokenResponse(access_token=access_token, user=UserOut.model_validate(user))
+    return TokenResponse(access_token=issue_access_token(user), user=UserOut.model_validate(user))
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: UserLogin, db: Session = Depends(get_db)):
+def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
+    charge_auth_limit(db, request, "login", payload.email)
     user = get_user_by_email(db, payload.email)
-    if user is None:
-        detail = "Invalid email or password" if not payload.password.strip() else "Invalid email"
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
-
-    if not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password")
+    password_hash = user.password_hash if user else DUMMY_PASSWORD_HASH
+    matches = verify_password(payload.password, password_hash)
+    if not user or not matches:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if get_settings().environment == "production" and DEMO_PASSWORDS.get(user.email.lower()) == payload.password:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated")
@@ -178,12 +221,12 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(user)
 
-    access_token = create_access_token(user.email, {"role": user.role.value, "user_id": user.id})
-    return TokenResponse(access_token=access_token, user=UserOut.model_validate(user))
+    return TokenResponse(access_token=issue_access_token(user), user=UserOut.model_validate(user))
 
 
 @router.post("/collaborator-registration-code")
-def collaborator_registration_code(payload: PasswordResetRequest, db: Session = Depends(get_db)):
+def collaborator_registration_code(payload: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+    charge_auth_limit(db, request, "collaborator-code", payload.email)
     return issue_code(db, payload.email)
 
 
@@ -197,75 +240,72 @@ def me(current_user: User = Depends(get_current_user), db: Session = Depends(get
 
 
 @router.post("/request-password-reset", response_model=MessageResponse)
-def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(get_db)):
+def request_password_reset(
+    payload: PasswordResetRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)
+):
+    charge_auth_limit(db, request, "reset-request", payload.email)
+    settings = get_settings()
+    response = MessageResponse(message=RESET_REQUEST_MESSAGE)
+    if settings.environment != "development" and not (settings.smtp_username and settings.smtp_password):
+        return response
     user = get_user_by_email(db, payload.email)
-
-    # Do not tell outsiders whether the email exists.
     if user is None or not user.is_active:
-        return MessageResponse(message="If this email is registered, a 6-digit verification code will be sent.")
+        return response
+    demo_password = DEMO_PASSWORDS.get(user.email.lower())
+    if settings.environment == "production" and demo_password and verify_password(demo_password, user.password_hash):
+        return response
 
-    code = f"{random.randint(0, 999999):06d}"
-
-    user.reset_code_hash = hash_password(code)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    user.reset_code_hash = auth_digest("password-reset", str(user.id), code)
     user.reset_code_expires_at = datetime.utcnow() + timedelta(minutes=10)
-
     db.commit()
+    background.add_task(send_reset_email, user.email, code)
+    return response
 
-    send_password_reset_code(user.email, code)
-
-    return MessageResponse(message="A 6-digit verification code has been sent to your email.")
 
 @router.post("/reset-password", response_model=MessageResponse)
-def reset_password(payload: PasswordResetConfirm, db: Session = Depends(get_db)):
+def reset_password(payload: PasswordResetConfirm, request: Request, db: Session = Depends(get_db)):
+    charge_auth_limit(db, request, "reset-confirm", payload.email)
     if payload.new_password != payload.confirm_new_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="New password and confirm password do not match.",
+            detail="New password and confirm password do not match."
         )
 
     user = get_user_by_email(db, payload.email)
-
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid email or verification code.",
-        )
-
-    if not user.reset_code_hash or not user.reset_code_expires_at:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Please request a new verification code.",
-        )
-
-    if user.reset_code_expires_at < datetime.utcnow():
-        user.reset_code_hash = None
-        user.reset_code_expires_at = None
-        db.commit()
-
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Verification code has expired. Please request a new code.",
-        )
-
-    if not verify_password(payload.code, user.reset_code_hash):
-        raise HTTPException(
-           status_code=status.HTTP_400_BAD_REQUEST,
-           detail="Invalid verification code.",
-        )
+    invalid_code = "Invalid or expired verification code. Please request a new code."
+    if (
+        user is None
+        or not user.is_active
+        or not user.reset_code_hash
+        or not user.reset_code_expires_at
+        or user.reset_code_expires_at <= datetime.utcnow()
+        or not hmac.compare_digest(user.reset_code_hash, auth_digest("password-reset", str(user.id), payload.code))
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invalid_code)
 
     if verify_password(payload.new_password, user.password_hash):
         raise HTTPException(
-           status_code=status.HTTP_400_BAD_REQUEST,
-           detail="New password cannot be the same as your old password.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password cannot be the same as your old password."
         )
+    if get_settings().environment == "production" and DEMO_PASSWORDS.get(user.email.lower()) == payload.new_password:
+        raise HTTPException(status_code=400, detail="Choose a different new password.")
 
-    user.password_hash = hash_password(payload.new_password)
-    user.reset_code_hash = None
-    user.reset_code_expires_at = None
-
+    new_password_hash = hash_password(payload.new_password)
+    result = db.execute(update(User).where(
+        User.id == user.id,
+        User.is_active.is_(True),
+        User.password_hash == user.password_hash,
+        User.reset_code_hash == user.reset_code_hash,
+        User.reset_code_expires_at > datetime.utcnow(),
+    ).values(password_hash=new_password_hash, reset_code_hash=None, reset_code_expires_at=None))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invalid_code)
     db.commit()
-
     return MessageResponse(message="Password has been reset successfully. You can now log in with your new password.")
+
 
 @router.post("/logout", response_model=MessageResponse)
 def logout():

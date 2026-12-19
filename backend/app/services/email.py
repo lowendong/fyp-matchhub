@@ -1,11 +1,11 @@
 import smtplib
+import ssl
 from email.message import EmailMessage
 from app.core.config import get_settings
 
-settings = get_settings()
-
 
 def send_password_reset_code(to_email: str, code: str) -> None:
+    settings = get_settings()
     subject = "Your FYP Allocation password reset code"
 
     body = f"""
@@ -22,12 +22,11 @@ If you did not request this, please ignore this email.
 FYP Allocation System
 """
 
-    # If SMTP is not configured yet, print the code in terminal for testing.
     if not settings.smtp_username or not settings.smtp_password:
-        print("====================================")
-        print(f"Password reset code for {to_email}: {code}")
-        print("====================================")
-        return
+        if settings.environment == "development":
+            print(f"Development password reset code for {to_email}: {code}")
+            return
+        raise RuntimeError("SMTP is required to send password reset codes.")
 
     message = EmailMessage()
     message["Subject"] = subject
@@ -35,7 +34,7 @@ FYP Allocation System
     message["To"] = to_email
     message.set_content(body)
 
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as server:
-        server.starttls()
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+        server.starttls(context=ssl.create_default_context())
         server.login(settings.smtp_username, settings.smtp_password)
         server.send_message(message)

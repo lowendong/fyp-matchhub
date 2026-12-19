@@ -1,12 +1,12 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app.models.user import User, UserRole
 from app.routers.auth import login
 from app.schemas.auth import UserLogin
-from app.services.security import hash_password
+from app.services.security import DUMMY_PASSWORD_HASH, hash_password
 
 
 class LoginCredentialMessagesTest(unittest.TestCase):
@@ -16,14 +16,16 @@ class LoginCredentialMessagesTest(unittest.TestCase):
 
     def setUp(self):
         self.db = Mock()
+        self.request = Request({"type": "http", "client": ("127.0.0.1", 0)})
         self.user = User(id=1, first_name="Test", last_name="Student",
                          email="student@example.com", role=UserRole.student,
                          is_active=True, password_hash=self.password_hash)
 
     def attempt(self, email="student@example.com", password="Correct123!", role=UserRole.student):
         with patch("app.routers.auth.get_user_by_email", return_value=self.user), \
+             patch("app.routers.auth.charge_auth_limit"), \
              patch("app.routers.auth.sync_user_name_from_saved_profile", return_value=False):
-            return login(UserLogin(email=email, password=password, role=role), self.db)
+            return login(UserLogin(email=email, password=password, role=role), self.request, self.db)
 
     def assert_rejected(self, message, status_code=401, **credentials):
         with self.assertRaises(HTTPException) as error:
@@ -32,18 +34,17 @@ class LoginCredentialMessagesTest(unittest.TestCase):
         self.assertEqual(error.exception.detail, message)
         self.db.commit.assert_not_called()
 
-    def test_unknown_email_does_not_check_other_accounts_passwords(self):
+    def test_unknown_email_checks_only_the_dummy_hash(self):
         self.user = None
         with patch("app.routers.auth.verify_password") as verify:
-            self.assert_rejected("Invalid email", email="unknown@example.com")
-            self.assert_rejected("Invalid email", email="unknown@example.com", password="Wrong123!")
-            verify.assert_not_called()
+            self.assert_rejected("Invalid email or password", email="unknown@example.com", password="Wrong123!")
+            verify.assert_called_once_with("Wrong123!", DUMMY_PASSWORD_HASH)
 
     def test_registered_email_with_wrong_password(self):
-        self.assert_rejected("Invalid password", password="Wrong123!")
+        self.assert_rejected("Invalid email or password", password="Wrong123!")
 
     def test_registered_email_with_empty_password(self):
-        self.assert_rejected("Invalid password", password="")
+        self.assert_rejected("Invalid email or password", password="")
 
     def test_unknown_email_with_empty_password(self):
         self.user = None

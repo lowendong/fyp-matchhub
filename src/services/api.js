@@ -47,8 +47,15 @@ export const authStorage = {
     localStorage.removeItem('fypAuthToken');
     localStorage.removeItem('fypAuthUser');
     localStorage.removeItem('fypAuthRole');
+    window.dispatchEvent(new Event('fypUserUpdated'));
   },
 };
+
+function clearRejectedSession(response, token) {
+  if (response.status === 401 && token && authStorage.getToken() === token) {
+    authStorage.clearSession();
+  }
+}
 
 function getApiErrorMessage(data) {
   if (!data) {
@@ -127,6 +134,7 @@ async function request(path, options = {}) {
     ...options,
     headers,
   });
+  clearRejectedSession(response, token);
 
   const data = await response.json().catch(() => ({}));
 
@@ -152,6 +160,7 @@ async function requestFile(path) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
+  clearRejectedSession(response, token);
 
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));

@@ -71,12 +71,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authStorage.getToken()) return;
+    const token = authStorage.getToken();
+    if (!token) return;
 
     let cancelled = false;
     authApi.me()
       .then((user) => {
-        if (!cancelled) authStorage.updateUser(user);
+        if (!cancelled && authStorage.getToken() === token) authStorage.updateUser(user);
       })
       .catch(() => {});
 

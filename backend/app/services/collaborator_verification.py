@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import secrets
 import smtplib
+import ssl
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from fastapi import HTTPException
@@ -26,7 +27,7 @@ def send_registration_code(email, code):
     message['To'] = email
     message.set_content(f'Your collaborator registration code is {code}. It expires in 10 minutes. Use it to register with this email and choose your own password. If you did not request this code, ignore this email.')
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.login(settings.smtp_username, settings.smtp_password)
         server.send_message(message)
 

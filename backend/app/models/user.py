@@ -1,6 +1,6 @@
 import enum
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Enum, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
@@ -38,3 +38,11 @@ class User(Base):
         if self.profile_picture_updated_at:
             version = f"?v={int(self.profile_picture_updated_at.timestamp() * 1_000_000)}"
         return f"/auth/users/{self.id}/profile-picture{version}"
+
+
+class AuthRateLimit(Base):
+    __tablename__ = "auth_rate_limits"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)

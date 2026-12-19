@@ -13,6 +13,7 @@ DEMO_USERS = [
     ("Collaborator", "Demo", "collaborator@example.com", "Collaborator123!", UserRole.collaborator),
     ("Admin", "Demo", "admin@um.edu.my", "Admin123!", UserRole.admin),
 ]
+DEMO_PASSWORDS = {email: password for _, _, email, password, _ in DEMO_USERS}
 
 
 def seed_demo_users(db: Session) -> None:

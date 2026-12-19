@@ -1,17 +1,20 @@
 from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 
 
 FREE_TIER_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEVELOPMENT_SECRET_KEY = "change-this-secret-key-before-production"
 
 
 class Settings(BaseSettings):
     app_name: str = "FYP Allocation Backend"
-    environment: str = "development"
-    secret_key: str = "change-this-secret-key-before-production"
+    environment: Literal["production", "development", "test"] = "production"
+    secret_key: str = DEVELOPMENT_SECRET_KEY
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 1440
+    access_token_expire_minutes: int = Field(default=60, gt=0)
     database_url: str = "sqlite:///./fyp_auth.db"
     frontend_origin: str = "http://127.0.0.1:5173"
     topic_similarity_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -35,6 +38,23 @@ class Settings(BaseSettings):
     tesseract_cmd: str = "C:/Program Files/Tesseract-OCR/tesseract.exe"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    def validate_deployment(self) -> None:
+        if self.environment != "production":
+            return
+        key = self.secret_key.strip()
+        if key == DEVELOPMENT_SECRET_KEY or len(key.encode()) < 32:
+            raise RuntimeError("Production requires a new random SECRET_KEY of at least 32 bytes.")
+        origin = urlsplit(self.frontend_origin)
+        if (
+            origin.scheme != "https"
+            or not origin.hostname
+            or origin.username is not None
+            or origin.path
+            or origin.query
+            or origin.fragment
+        ):
+            raise RuntimeError("Set FRONTEND_ORIGIN to the hosted HTTPS origin without a trailing slash.")
 
 
 def gemini_project_key(settings: Settings) -> str:

@@ -8,15 +8,10 @@ const roleOptions = [
   { value: 'lecturer', label: 'Lecturer' },
   { value: 'coordinator', label: 'FYP Coordinator' },
   { value: 'collaborator', label: 'Collaborator' },
+  { value: 'admin', label: 'Administrator' },
 ];
 
-const demoAccounts = {
-  student: { email: 'student@siswa.um.edu.my', password: 'Student123!' },
-  lecturer: { email: 'lecturer@um.edu.my', password: 'Lecturer123!' },
-  coordinator: { email: 'coordinator@um.edu.my', password: 'Coordinator123!' },
-  collaborator: { email: 'collaborator@example.com', password: 'Collaborator123!' },
-  admin: { email: 'admin@um.edu.my', password: 'Admin123!' },
-};
+const signupRoles = roleOptions.filter(({ value }) => value === 'student' || value === 'collaborator');
 
 function EyeIcon() {
   return (
@@ -220,13 +215,6 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
-function fillDemoAccount(role) {
-  const demo = demoAccounts[role];
-  if (!demo) return;
-  setLoginForm({ ...demo, role });
-  clearStatus();
-}
-
 function isStrongPassword(password) {
   return (
     password.length >= 8 &&
@@ -250,6 +238,7 @@ function getEmailError(email) {
 function getPasswordError(password) {
   if (!password.trim()) return 'Password is required.';
   if (password.length < 8) return 'Password must be at least 8 characters.';
+  if (new TextEncoder().encode(password).length > 72) return 'Password must be at most 72 bytes.';
   if (!isStrongPassword(password)) return getStrongPasswordMessage();
   return '';
 }
@@ -553,7 +542,7 @@ async function handlePasswordResetConfirm(event) {
                 value={signupForm.role}
                 onChange={(event) => updateSignupField('role', event.target.value)}
               >
-                {roleOptions.map((role) => (
+                {signupRoles.map((role) => (
                   <option key={role.value} value={role.value}>{role.label}</option>
                 ))}
               </select>
@@ -577,7 +566,7 @@ async function handlePasswordResetConfirm(event) {
                  name="password"
                  aria-invalid={fieldErrors.password ? 'true' : undefined}
                  aria-describedby={fieldErrors.password ? 'signup-password-error' : undefined}
-                 placeholder="Example: Student123!"
+                 placeholder="Choose a password"
                  value={signupForm.password}
                  onChange={(event) => updateSignupField('password', event.target.value)}
                  minLength={8}
