@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES
+from app.models.application import RANKING_ROUNDS
 
 
 class DeadlineEventCreate(BaseModel):
@@ -12,7 +13,7 @@ class DeadlineEventCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
     deadline_date: date | None = None
     activity_id: Literal["lecturer_title_submission", "student_own_title_submission", "student_ranking", "lecturer_ranking_review", "monitoring", "viva", "final_report", "general"] = "general"
-    application_round: Literal[1, 2] = 1
+    application_round: int = Field(default=1, strict=True, ge=1, le=RANKING_ROUNDS[-1])
     project_phase: Literal[1, 2] | None = None
     academic_period_id: int | None = Field(default=None, gt=0)
     opens_at: datetime | None = None
@@ -34,7 +35,7 @@ class DeadlineEventCreate(BaseModel):
         if self.application_round != 1 and self.activity_id not in {
             "student_ranking", "lecturer_ranking_review"
         }:
-            raise ValueError("Only Pathway 1 ranking and lecturer decisions have a second round. Pathway 2 has one window.")
+            raise ValueError("Only Pathway 1 ranking and lecturer decisions support multiple rounds. Pathway 2 has one window.")
         if self.activity_id != "general" and not all((self.opens_at, self.closes_at)):
             raise ValueError("Linked activities require opening and closing times.")
         if self.opens_at and self.closes_at and self.opens_at >= self.closes_at:

@@ -16,6 +16,7 @@ export const ACTIVITY_OPTIONS = [
 ];
 
 export const ROUND_ACTIVITIES = ['student_ranking', 'lecturer_ranking_review'];
+export const RANKING_ROUNDS = [1, 2, 3];
 
 export function formatMalaysiaTime(value, { compact = false, includeTimezone = true } = {}) {
   if (!value) return 'Not set';
@@ -47,7 +48,7 @@ export function deadlineWindowStatus(policy, now = Date.now()) {
   const timestamp = value => Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`);
   if (policy.opens_at && now < timestamp(policy.opens_at)) return 'Not open yet';
   if (policy.closes_at && now >= timestamp(policy.closes_at)) return 'Closed';
-  if (ROUND_ACTIVITIES.includes(policy.activity_id) && policy.application_round === 2
+  if (ROUND_ACTIVITIES.includes(policy.activity_id) && policy.application_round > 1
     && !policy.deadline_id && !policy.opens_at && !policy.closes_at) return 'Not configured';
   return 'Open';
 }

@@ -114,10 +114,17 @@ class OwnProposalRemovalTest(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200, response.text)
         second = self.db.get(StudentOwnProposal, response.json()['id'])
-        supervisors = self.client.get('/api/applications/student/own-proposals/lecturers').json()
-        summary = next(item for item in supervisors if item['id'] == lecturer.id)
+        supervisors = self.client.get('/api/applications/student/own-proposals/lecturers')
+        self.assertEqual(supervisors.status_code, 200, supervisors.text)
+        summary = next(item for item in supervisors.json() if item['id'] == lecturer.id)
         self.assertEqual(summary['proposal_quota'], 1)
         self.assertEqual({item['status'] for item in summary['submissions']}, {'Approved', 'Submitted'})
+        submissions_by_id = {item['id']: item for item in summary['submissions']}
+        self.assertEqual(submissions_by_id[second.id]['student_matric_number'], 'WIA230002')
+        self.assertIsNone(submissions_by_id[self.proposal.id]['student_matric_number'])
+        for submission in summary['submissions']:
+            self.assertEqual(set(submission), {'id', 'student_matric_number', 'submitted_at', 'status', 'application_round'})
+        self.assertEqual(summary['own_submission']['title'], 'Second student project')
 
         self.actor = lecturer
         blocked = self.request_approval(second)

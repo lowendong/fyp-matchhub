@@ -23,6 +23,7 @@ dist/
 build/
 
 # Local verification screenshots and temporary files
+/output/
 /tmp/
 /round-ui-artifacts/
 
@@ -33,6 +34,7 @@ backend/tmp/deadline-test-deps/
 
 # Runtime-uploaded files and private student documents
 backend/uploads/
+/backend/fyp_auth.db*
 
 # IDE
 .vscode/

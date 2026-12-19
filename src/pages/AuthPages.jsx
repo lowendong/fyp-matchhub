@@ -418,7 +418,7 @@ async function handlePasswordResetConfirm(event) {
         </div>
 
         <div className="simple-auth-copy">
-          <h1>FSKTM Ilmiah</h1>
+          <h1>FYP MatchHub</h1>
         
         </div>
 
@@ -493,7 +493,7 @@ async function handlePasswordResetConfirm(event) {
 
             
                       <div className="auth-signup-prompt">
-              <p>New to FSKTM Ilmiah?</p>
+              <p>New to FYP MatchHub?</p>
               <button type="button" onClick={() => { setMode('signup'); clearStatus(); }}>Create an account</button>
             </div>
           </form>

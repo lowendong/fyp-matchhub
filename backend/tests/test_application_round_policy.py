@@ -20,7 +20,7 @@ from app.services.deadline_schema import ensure_deadline_policy_schema
 from app.services.application_schema import ensure_ranking_review_schema
 from app.services.deadline_policy import (
     EXPIRED_DECISION_REASON, activity_state, current_application_round, enforce_review_activity,
-    finalize_expired_applications, policy_key, ranking_locked, round_two_eligibility,
+    finalize_expired_applications, policy_key, ranking_locked,
 )
 
 NOW = datetime(2026, 10, 2, 12, tzinfo=timezone.utc)
@@ -163,9 +163,9 @@ class ApplicationRoundPolicyTest(unittest.TestCase):
         self.assertEqual(current_application_round(self.db, self.student.id, NOW), 2)
         self.assertFalse(activity_state(self.db, "student_ranking", self.student.id, NOW)["can_submit"])
         self.policy("lecturer_ranking_review")
-        self.assertTrue(round_two_eligibility(self.db, self.student.id, NOW)["eligible"])
+        self.assertTrue(activity_state(self.db, "student_ranking", self.student.id, NOW)["can_submit"])
         review = self.policy("lecturer_proposal_review", closes=NOW + timedelta(hours=1))
-        self.assertTrue(round_two_eligibility(self.db, self.student.id, NOW)["eligible"])
+        self.assertTrue(activity_state(self.db, "student_ranking", self.student.id, NOW)["can_submit"])
         review.closes_at = NOW
         self.db.commit()
         state = activity_state(self.db, "student_ranking", self.student.id, NOW)
@@ -286,13 +286,16 @@ class ApplicationRoundPolicyTest(unittest.TestCase):
             self.assertFalse(activity_state(self.db, activity, self.student.id, NOW, application_round=2)["can_submit"])
             self.assertFalse(activity_state(self.db, activity, self.student.id, NOW, application_round=1)["can_submit"])
         self.assertEqual(current_application_round(self.db, self.student.id, NOW), 1)
-        self.assertFalse(round_two_eligibility(self.db, self.student.id, NOW)["eligible"])
 
-    def test_saved_round_two_history_prevents_fallback_when_policy_removed(self):
-        self.ranking(application_round=2, review_status="Rejected")
-        self.assertEqual(current_application_round(self.db, self.student.id, NOW), 2)
-        self.assertFalse(activity_state(self.db, "student_ranking", self.student.id, NOW)["can_submit"])
-        self.assertFalse(activity_state(self.db, "student_ranking", self.student.id, NOW, application_round=1)["can_submit"])
+    def test_saved_later_round_history_prevents_fallback_when_policy_removed(self):
+        for application_round in (2, 3):
+            with self.subTest(application_round=application_round):
+                self.ranking(application_round=application_round, review_status="Rejected")
+                self.assertEqual(current_application_round(self.db, self.student.id, NOW), application_round)
+                self.assertFalse(activity_state(self.db, "student_ranking", self.student.id, NOW)["can_submit"])
+                self.assertFalse(activity_state(
+                    self.db, "student_ranking", self.student.id, NOW, application_round=application_round - 1,
+                )["can_submit"])
 
     def test_extending_an_elapsed_review_deadline_keeps_the_published_cutoff_result(self):
         ranking = self.ranking()

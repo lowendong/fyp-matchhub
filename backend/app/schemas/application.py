@@ -3,10 +3,12 @@ from typing import List
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.models.application import RANKING_ROUNDS
+
 
 class RankingSubmitRequest(BaseModel):
     ranked_title_ids: List[int] = Field(..., min_length=1, max_length=5)
-    application_round: int | None = Field(default=None, ge=1, le=2)
+    application_round: int | None = Field(default=None, ge=1, le=RANKING_ROUNDS[-1])
 
 
 class RankingItemResponse(BaseModel):
@@ -119,9 +121,7 @@ class ApprovedOwnProposalResponse(BaseModel):
 
 class ProposalLecturerSubmissionResponse(BaseModel):
     id: int
-    student_id: int
-    student_name: str
-    title: str
+    student_matric_number: str | None = None
     submitted_at: datetime
     status: str
     application_round: int = 1

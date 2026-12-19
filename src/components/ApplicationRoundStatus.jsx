@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Badge, Breadcrumb, Card, SectionTitle, StatusPill } from './UI.jsx';
 import { applicationResult, getOwnProposals, useApplicationState } from '../services/applicationState.js';
 import { fypTitleApi } from '../services/api.js';
-import { formatMalaysiaTime } from '../services/deadlinePolicy.js';
+import { formatMalaysiaTime, RANKING_ROUNDS } from '../services/deadlinePolicy.js';
 import { getPagePath } from '../routes.js';
 
 export default function ApplicationRoundStatus({ setCurrentPage, studentId }) {
@@ -95,7 +95,7 @@ export default function ApplicationRoundStatus({ setCurrentPage, studentId }) {
             <SectionTitle title="Pathway 1 · Ranked title" />
             <div className="application-round-toolbar">
               <select aria-label="View application round" value={roundNumber} onChange={event => setSelectedRound(Number(event.target.value))}>
-                {[1, 2].map(number => <option key={number} value={number}>Round {number}</option>)}
+                {RANKING_ROUNDS.map(number => <option key={number} value={number}>Round {number}</option>)}
               </select>
               <Badge tone={result === 'Approved' ? 'green' : result === 'Unsuccessful' ? 'red' : 'amber'}>{result}</Badge>
             </div>

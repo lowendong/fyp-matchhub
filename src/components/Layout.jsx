@@ -172,7 +172,7 @@ export default function Layout({ children, activeRole, setActiveRole, currentUse
             <img className="portal-logo" src="/images/um-crest.png" alt="Universiti Malaya crest" />
             <div>
               <strong>Universiti Malaya</strong>
-              <span>FSKTM Ilmiah</span>
+              <span>FYP MatchHub</span>
             </div>
           </button>
 

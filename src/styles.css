@@ -4654,10 +4654,6 @@ p { line-height: 1.55; }
   vertical-align: top;
 }
 
-.proposal-submission-table td:nth-child(3) {
-  font-weight: 750;
-}
-
 .proposal-submission-table .proposal-own-submission-row td {
   background: #eaf6ff;
   border-bottom-color: #cfe8f9;
@@ -5612,19 +5608,15 @@ p { line-height: 1.55; }
 }
 
 .lecturer-detail-main .proposal-submission-table th:nth-child(2) {
-  width: 20%;
+  width: 39%;
 }
 
 .lecturer-detail-main .proposal-submission-table th:nth-child(3) {
-  width: 30%;
-}
-
-.lecturer-detail-main .proposal-submission-table th:nth-child(4) {
-  width: 25%;
+  width: 32%;
 }
 
 .lecturer-detail-main .proposal-submission-table th:last-child {
-  width: 18%;
+  width: 22%;
 }
 
 .lecturer-proposal-footer {
@@ -15498,7 +15490,7 @@ textarea {
   }
 
   .own-proposal-page .lecturer-detail-main .proposal-submission-table {
-    min-width: 680px;
+    min-width: 480px;
   }
 
   .own-proposal-page .lecturer-detail-main .proposal-submission-table th,

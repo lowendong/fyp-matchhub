@@ -7,6 +7,7 @@ from app.db import Base
 
 INACTIVE_OWN_PROPOSAL_STATUSES = ("Rejected", "Withdrawn")
 PENDING_OWN_PROPOSAL_STATUSES = ("Submitted", "Pending", "Under Review", "Revision Requested")
+RANKING_ROUNDS = (1, 2, 3)
 DEFAULT_PROPOSAL_QUOTA = 2
 
 

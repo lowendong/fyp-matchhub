@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.deadline_event import AcademicPeriod, AcademicPeriodMembership, DeadlineEvent
-from app.models.application import StudentFypRanking, StudentOwnProposal
+from app.models.application import RANKING_ROUNDS, StudentFypRanking, StudentOwnProposal
 from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES, AcademicProjectSubmission
 from app.models.user import User
 from app.routers.auth import get_current_user
@@ -109,7 +109,7 @@ def validate_policy_windows(db, candidate=None, replacing_id=None):
                 return single_window_policy([row for row in rows if row.activity_id == activity], scope)
             return by_key.get((activity, scope, application_round)) or by_key.get((activity, 0, application_round))
 
-        for application_round in (1, 2):
+        for application_round in RANKING_ROUNDS:
             for review_activity, submission_activity in REVIEW_SUBMISSIONS.items():
                 review = effective(review_activity, application_round)
                 submission = effective(submission_activity, application_round)
@@ -117,10 +117,15 @@ def validate_policy_windows(db, candidate=None, replacing_id=None):
                     raise HTTPException(status_code=409, detail=(
                         f"Round {application_round}: lecturer decisions must open at or after the corresponding student submission closes."
                     ))
-        first_review = effective("lecturer_ranking_review", 1)
-        second = effective("student_ranking", 2)
-        if second and second.opens_at and first_review and first_review.closes_at and aware(second.opens_at) < aware(first_review.closes_at):
-            raise HTTPException(status_code=409, detail="Pathway 1 Round 2 must open after its Round 1 lecturer decision deadline.")
+            if application_round == 1:
+                continue
+            previous_round = application_round - 1
+            previous_review = effective("lecturer_ranking_review", previous_round)
+            ranking = effective("student_ranking", application_round)
+            if ranking and ranking.opens_at and previous_review and previous_review.closes_at and aware(ranking.opens_at) < aware(previous_review.closes_at):
+                raise HTTPException(status_code=409, detail=(
+                    f"Pathway 1 Round {application_round} must open at or after its Round {previous_round} lecturer decision deadline."
+                ))
 
 
 def save_policy(db, event, payload):

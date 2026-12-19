@@ -8,7 +8,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models.academic_submission import ACADEMIC_SUBMISSION_TYPES
-from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, StudentFypRanking, StudentOwnProposal
+from app.models.application import INACTIVE_OWN_PROPOSAL_STATUSES, RANKING_ROUNDS, StudentFypRanking, StudentOwnProposal
 from app.models.deadline_event import (
     AcademicPeriodMembership, DeadlineApplicationReopening, DeadlineEvent, DeadlineScopeState,
 )
@@ -156,8 +156,7 @@ def ranking_locked(db, scope, application_round=1):
     if reviewed:
         return True
     if application_round != 1:
-        # Legacy allocation records have no round field. Their round-one marker
-        # must not prevent unsuccessful students applying in round two.
+        # The legacy allocation marker applies to round one only.
         return False
     allocated = db.query(StudentProjectAllocation.id).outerjoin(
         AcademicPeriodMembership, AcademicPeriodMembership.user_id == StudentProjectAllocation.student_user_id
@@ -177,7 +176,7 @@ def has_assigned_title(db, user_id):
 
 
 def current_application_round(db, user_id, now=None):
-    """Round two exists only after an explicitly configured application opens."""
+    """Use the latest started ranking round while preserving saved applications."""
     now = aware(now or utc_now())
     # A successful student's result remains associated with its original round.
     for model, status_field in ((StudentFypRanking, "review_status"), (StudentOwnProposal, "status")):
@@ -192,26 +191,27 @@ def current_application_round(db, user_id, now=None):
         ranking = db.query(StudentFypRanking).filter_by(student_id=user_id, fyp_title_id=allocation.fyp_title_id).order_by(
             StudentFypRanking.application_round.desc()).first()
         return ranking.application_round if ranking else 1
-    if db.query(StudentFypRanking.id).filter_by(student_id=user_id, application_round=2).first():
-        # Removing or rescheduling a policy must never make saved round-two
-        # records disappear or make a student overwrite round-one history.
-        return 2
-    event = resolve_policy(db, "student_ranking", user_id, 2)
-    if event and event.opens_at and now >= aware(event.opens_at):
-        return 2
-    return 1
+    latest_saved_round = db.query(func.max(StudentFypRanking.application_round)).filter(
+        StudentFypRanking.student_id == user_id,
+        StudentFypRanking.application_round.in_(RANKING_ROUNDS),
+    ).scalar() or 1
+    for application_round in reversed(RANKING_ROUNDS[1:]):
+        if application_round <= latest_saved_round:
+            break
+        event = resolve_policy(db, "student_ranking", user_id, application_round)
+        if event and event.opens_at and now >= aware(event.opens_at):
+            return application_round
+    return latest_saved_round
 
 
-def round_two_eligibility(db, user_id, now=None):
-    now = aware(now or utc_now())
-    if has_assigned_title(db, user_id):
-        return {"eligible": False, "reason": "You already have an approved title and cannot join round two."}
-    event = resolve_policy(db, "lecturer_ranking_review", user_id, 1)
+def previous_review_block_reason(db, user_id, application_round, now):
+    previous_round = application_round - 1
+    event = resolve_policy(db, "lecturer_ranking_review", user_id, previous_round)
     if not event or not event.closes_at:
-        return {"eligible": False, "reason": "Round 2 is unavailable. Contact your coordinator."}
+        return f"Round {application_round} requires a Round {previous_round} review deadline."
     if now < aware(event.closes_at):
-        return {"eligible": False, "reason": "Round 2 opens after the Round 1 review deadline."}
-    return {"eligible": True, "reason": "You have no approved title and may apply in round two when submissions open."}
+        return f"Round {application_round} opens after the Round {previous_round} review deadline."
+    return None
 
 
 def activity_state(db, activity_id, user_id, now=None, application_round=None, *, project_phase=1):
@@ -232,8 +232,8 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None, *
     }
     if activity_id in ACADEMIC_SUBMISSION_TYPES:
         result["project_phase"] = project_phase
-    if activity_id in ROUND_ACTIVITIES and application_round == 2 and not event:
-        result.update(status="Not configured", can_submit=False, reason="Round 2 has not been scheduled.")
+    if activity_id in ROUND_ACTIVITIES and application_round > 1 and not event:
+        result.update(status="Not configured", can_submit=False, reason=f"Round {application_round} has not been scheduled.")
     if activity_id in SUBMISSION_ACTIVITIES:
         if has_assigned_title(db, user_id):
             result.update(status="Closed", can_submit=False, allocation_locked=True,
@@ -241,10 +241,10 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None, *
             return result
         if activity_id == "student_ranking" and application_round != current_application_round(db, user_id, now):
             result.update(status="Closed", can_submit=False, eligibility_locked=True, reason="Please use the current application round.")
-        if activity_id == "student_ranking" and application_round == 2:
-            eligibility = round_two_eligibility(db, user_id, now)
-            if not eligibility["eligible"]:
-                result.update(status="Closed", can_submit=False, eligibility_locked=True, reason=eligibility["reason"])
+        if activity_id == "student_ranking" and application_round > 1 and event:
+            block_reason = previous_review_block_reason(db, user_id, application_round, now)
+            if block_reason:
+                result.update(status="Closed", can_submit=False, eligibility_locked=True, reason=block_reason)
         if activity_id == "student_own_title_submission" and db.query(StudentFypRanking.id).filter(
             StudentFypRanking.student_id == user_id, StudentFypRanking.review_status == "Pending",
         ).first():
@@ -287,7 +287,7 @@ def confirmed_application_for_allocation(allocation, rankings, proposals):
             candidates = [row for row in candidates if row.rank_position == allocation.selected_rank]
         rounds = set(re.findall(r"\bRound\s+(\d+)\b", allocation.source_reference or "", re.IGNORECASE))
         if rounds:
-            if len(rounds) != 1 or not rounds.issubset({"1", "2"}):
+            if len(rounds) != 1 or not rounds.issubset(str(number) for number in RANKING_ROUNDS):
                 return None
             application_round = int(next(iter(rounds)))
             candidates = [row for row in candidates if row.application_round == application_round]

@@ -36,9 +36,10 @@ GUIDE = """FYP MatchHub application guide (based on the implemented application)
   applications become rejected at the cutoff with a recorded reason in Status.
   Pathway 2 own-title proposals have a student submission deadline but no lecturer
   review deadline; they await a lecturer decision without automatic deadline rejection.
-  After the Pathway 1 round-one decision deadline, students without an approved title
-  may join ranking round two when the coordinator opens it or switch to Pathway 2
-  while its submission window is open. Approved students cannot apply again.
+  Pathway 1 has three ranking rounds. Students without an approved title can join
+  Round 2 or Round 3 when the coordinator opens it after the preceding decision
+  deadline. They can switch to Pathway 2 during its submission window once they have
+  no pending ranking application. Approved students cannot apply again.
 - Suitability compares required skills, preferred skills, tools, prerequisite courses,
   and relevance of previous project/internship/research experience to project context.
   Weights depend on the project's requirement structure. Unassessed components are
@@ -205,7 +206,7 @@ def build_context(db, user, question="", history=()):
     application_round = current_application_round(db, user.id)
     profile = db.query(StudentProfile).filter_by(user_id=user.id).first()
     rankings = db.query(StudentFypRanking).filter_by(student_id=user.id, application_round=application_round).order_by(StudentFypRanking.rank_position).limit(5).all()
-    proposals = db.query(StudentOwnProposal).filter_by(student_id=user.id, application_round=application_round).order_by(StudentOwnProposal.id.desc()).limit(5).all()
+    proposals = db.query(StudentOwnProposal).filter_by(student_id=user.id).order_by(StudentOwnProposal.id.desc()).limit(5).all()
     allocation = db.query(StudentProjectAllocation).filter_by(student_user_id=user.id, is_active=True).first()
     documents = db.query(StudentDocument).filter_by(student_user_id=user.id).order_by(StudentDocument.id.desc()).limit(10).all()
     deadlines = db.query(DeadlineEvent).filter(DeadlineEvent.activity_id.in_(ACTIVITIES), DeadlineEvent.deadline_date.is_not(None)).order_by(DeadlineEvent.deadline_date.desc(), DeadlineEvent.id.desc()).limit(20).all()

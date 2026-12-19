@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.application import (
-    DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES,
+    DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES, RANKING_ROUNDS,
     OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal,
 )
 from app.models.fyp_title import FypTitle, FypTitleStatus
@@ -61,8 +61,8 @@ def refresh_application_deadlines(db):
 
 def application_round_for(db, student_id, requested=None, *, submitting=False):
     current = current_application_round(db, student_id)
-    if requested is not None and requested not in (1, 2):
-        raise HTTPException(422, "Application round must be 1 or 2.")
+    if requested is not None and requested not in RANKING_ROUNDS:
+        raise HTTPException(422, f"Application round must be between 1 and {RANKING_ROUNDS[-1]}.")
     if submitting and requested is not None and requested != current:
         raise HTTPException(409, "The application round has changed. Refresh this page before submitting.")
     return current if requested is None else requested
@@ -248,14 +248,11 @@ def build_own_proposal_response(
 
 def build_lecturer_submission_summary(
     proposal: StudentOwnProposal,
-    student: User | None,
     student_profile: StudentProfile | None,
 ):
     return {
         "id": proposal.id,
-        "student_id": proposal.student_id,
-        "student_name": get_user_display_name(student, student_profile),
-        "title": proposal.title,
+        "student_matric_number": student_profile.matric_number if student_profile else None,
         "submitted_at": proposal.submitted_at,
         "status": proposal.status,
         "application_round": proposal.application_round,
@@ -367,7 +364,7 @@ def get_my_application_state(
             "application_round": number,
             "rankings": [build_ranking_response(r, db) for r in rankings if r.application_round == number],
             "proposals": [build_own_proposal_response(p, db=db) for p in proposals if p.application_round == number],
-        } for number in (1, 2)],
+        } for number in RANKING_ROUNDS],
     }
 
 
@@ -535,10 +532,6 @@ def get_proposal_lecturers(
         else []
     )
     student_ids = sorted({proposal.student_id for proposal in proposals})
-    students = {
-        student.id: student
-        for student in db.query(User).filter(User.id.in_(student_ids)).all()
-    } if student_ids else {}
     student_profiles = get_student_profile_map(db, student_ids)
 
     proposals_by_lecturer: dict[int, list[StudentOwnProposal]] = {}
@@ -583,7 +576,6 @@ def get_proposal_lecturers(
             "submissions": [
                 build_lecturer_submission_summary(
                     proposal,
-                    students.get(proposal.student_id),
                     student_profiles.get(proposal.student_id),
                 )
                 for proposal in lecturer_proposals

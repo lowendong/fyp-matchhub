@@ -17,7 +17,7 @@ from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
-from app.routers import application, fyp_titles
+from app.routers import application, deadlines, fyp_titles
 from app.routers.auth import get_current_user
 from app.services.allocation_engine import fetch_allocation_data
 from app.services.deadline_policy import policy_key
@@ -52,6 +52,7 @@ class ApplicationRoundAPITest(unittest.TestCase):
         self.actor = self.student
         app = FastAPI()
         app.include_router(application.router, prefix='/api')
+        app.include_router(deadlines.router, prefix='/api')
         app.include_router(fyp_titles.router, prefix='/api')
         app.dependency_overrides[get_db] = lambda: self.db
         app.dependency_overrides[get_current_user] = lambda: self.actor
@@ -61,7 +62,7 @@ class ApplicationRoundAPITest(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
         clock = patch('app.services.deadline_policy.utc_now', return_value=NOW)
-        clock.start()
+        self.clock = clock.start()
         self.addCleanup(clock.stop)
 
     def tearDown(self):
@@ -144,7 +145,10 @@ class ApplicationRoundAPITest(unittest.TestCase):
 
     def submit_proposal(self, number=1):
         return self.client.post('/api/applications/student/own-proposals', json={
-            'application_round': number, 'lecturer_user_id': self.lecturer.id, 'title': f'New own round {number}'})
+            'application_round': number, 'lecturer_user_id': self.lecturer.id, 'title': f'New own round {number}',
+            'collaborator': 'Faculty office', 'tools': 'Python',
+            'description': 'A project planning tool.', 'outcome': 'A tested prototype.',
+        })
 
     def test_cutoff_publishes_rejections_before_second_round_and_allows_pathway_switch(self):
         old = self.rank()
@@ -259,6 +263,67 @@ class ApplicationRoundAPITest(unittest.TestCase):
         self.assertEqual(self.submit_ranking().status_code, 409)
         self.deadline('lecturer_ranking_review', 1, closes=NOW - timedelta(hours=1))
         self.assertEqual(self.submit_ranking().status_code, 200)
+
+    def test_coordinator_schedules_round_three_ranking_and_review_in_order(self):
+        round_two_cutoff = NOW + timedelta(days=1)
+        round_three_cutoff = round_two_cutoff + timedelta(days=1)
+        self.deadline('lecturer_ranking_review', 2, closes=round_two_cutoff)
+        self.actor = self.user('Coordinator', UserRole.coordinator)
+
+        def create_deadline(activity, opens, closes):
+            return self.client.post('/api/deadlines/coordinator', json={
+                'title': activity, 'activity_id': activity, 'application_round': 3,
+                'opens_at': opens.isoformat(), 'closes_at': closes.isoformat(),
+            })
+
+        early_ranking = create_deadline('student_ranking', NOW, round_three_cutoff)
+        self.assertEqual(early_ranking.status_code, 409, early_ranking.text)
+        self.assertIn('Round 2', early_ranking.json()['detail'])
+        ranking = create_deadline('student_ranking', round_two_cutoff, round_three_cutoff)
+        self.assertEqual(ranking.status_code, 201, ranking.text)
+        early_review = create_deadline('lecturer_ranking_review', round_two_cutoff, round_three_cutoff)
+        self.assertEqual(early_review.status_code, 409, early_review.text)
+        review = create_deadline('lecturer_ranking_review', round_three_cutoff, round_three_cutoff + timedelta(days=1))
+        self.assertEqual(review.status_code, 201, review.text)
+        self.assertEqual(ranking.json()['application_round'], 3)
+        self.assertEqual(review.json()['application_round'], 3)
+        self.assertEqual(create_deadline('student_own_title_submission', round_two_cutoff, round_three_cutoff).status_code, 422)
+
+    def test_round_three_submits_reviews_and_removes_allocation_with_history(self):
+        first = self.rank(status='Rejected')
+        second = self.rank(number=2)
+        self.rank(number=2, status='Approved', student=self.other_student, title=self.titles[1])
+        review_start = NOW + timedelta(hours=1)
+        self.deadline('lecturer_ranking_review', 2, closes=NOW)
+        self.deadline('student_ranking', 3, opens=NOW, closes=review_start)
+        self.deadline('lecturer_ranking_review', 3, opens=review_start)
+
+        self.clock.return_value = NOW - timedelta(microseconds=1)
+        self.assertEqual(self.submit_ranking(3).status_code, 409)
+        self.clock.return_value = NOW
+        self.assertEqual(self.submit_ranking(2).status_code, 409)
+        self.actor = self.other_student
+        self.assertEqual(self.submit_ranking(3).status_code, 409)
+        self.actor = self.student
+        submission = self.submit_ranking(3)
+        self.assertEqual(submission.status_code, 200, submission.text)
+        self.assertEqual(submission.json()['rankings'][0]['application_round'], 3)
+        state = self.client.get('/api/applications/student/application-state').json()
+        self.assertEqual(state['application_round'], 3)
+        self.assertEqual([row['application_round'] for row in state['rounds']], [1, 2, 3])
+        self.assertEqual([row['rankings'][0]['review_status'] for row in state['rounds']], ['Rejected', 'Rejected', 'Pending'])
+
+        self.actor = self.lecturer
+        decision = f'/api/applications/lecturer/titles/{self.titles[0].id}/allocations/{self.student.id}'
+        self.assertEqual(self.client.post(decision, params={'application_round': 3}).status_code, 409)
+        self.clock.return_value = review_start
+        approval = self.client.post(decision, params={'application_round': 3})
+        self.assertEqual(approval.status_code, 201, approval.text)
+        removal = self.client.delete(decision, params={'application_round': 3, 'allocation_id': approval.json()['id']})
+        self.assertEqual(removal.status_code, 200, removal.text)
+        self.assertEqual(removal.json()['application_round'], 3)
+        self.assertEqual(self.db.get(StudentFypRanking, first.id).review_status, 'Rejected')
+        self.assertEqual(self.db.get(StudentFypRanking, second.id).review_status, 'Rejected')
 
     def test_stale_first_round_submission_and_full_title_are_rejected(self):
         self.open_round_two()

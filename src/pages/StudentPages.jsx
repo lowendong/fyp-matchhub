@@ -664,7 +664,6 @@ function getProjectRankingMessage(policy) {
     'The closing time has been reached.': 'The application deadline has passed.',
     'The opening time has not been reached.': 'Applications are not open yet.',
     'Ranking is locked. Lecturer review has started.': 'Applications are close.',
-    'Round 2 opens after the Round 1 review deadline.': 'Waiting for Round 2 application to open.',
   };
 
   return messages[policy.reason] || policy.reason;
@@ -1347,9 +1346,7 @@ function convertProposalLecturer(lecturer) {
     expectedLevel: lecturer.expected_level,
     submissions: (lecturer.submissions || []).map((submission) => ({
       id: submission.id,
-      studentId: submission.student_id,
-      studentName: submission.student_name,
-      title: submission.title,
+      studentMatricNumber: submission.student_matric_number?.trim(),
       submittedAt: submission.submitted_at,
       submittedOn: formatProposalDisplayDate(submission.submitted_at),
       status: submission.status || 'Submitted',
@@ -3032,7 +3029,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
             <div className="lecturer-detail-stack lecturer-detail-main">
               <Card className="lecturer-submission-list-card">
                 <div className="simple-section-heading">
-                  <h2>Submitted proposed titles</h2>
+                  <h2>Submitted proposals</h2>
                 </div>
 
                 <div className="proposal-submission-table-wrap">
@@ -3040,8 +3037,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                     <thead>
                       <tr>
                         <th>No</th>
-                        <th>Student</th>
-                        <th>Proposed title</th>
+                        <th>Student Matric Number</th>
                         <th>Submitted on</th>
                         <th>Status</th>
                       </tr>
@@ -3051,10 +3047,9 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                         const isOwnSubmission = selectedLecturer.ownSubmission?.id != null
                           && String(submission.id) === String(selectedLecturer.ownSubmission.id);
                         return (
-                          <tr key={submission.id ?? `${submission.studentName}-${submission.title}-${index}`} className={isOwnSubmission ? 'proposal-own-submission-row' : undefined}>
+                          <tr key={submission.id} className={isOwnSubmission ? 'proposal-own-submission-row' : undefined}>
                             <td>{index + 1}</td>
-                            <td>{submission.studentName}</td>
-                            <td>{submission.title}</td>
+                            <td>{submission.studentMatricNumber || '—'}</td>
                             <td>{submission.submittedOn}</td>
                             <td><StatusPill status={submission.status === 'Submitted' ? 'Pending' : submission.status} /></td>
                           </tr>
@@ -3062,7 +3057,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                       })}
                       {lecturerSubmissions.length === 0 && (
                         <tr>
-                          <td colSpan="5" className="empty-table-message">No student proposal has been submitted to this lecturer yet.</td>
+                          <td colSpan="4" className="empty-table-message">No student proposal has been submitted to this lecturer yet.</td>
                         </tr>
                       )}
                     </tbody>

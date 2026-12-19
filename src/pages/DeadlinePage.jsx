@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Breadcrumb, Card, Field, SectionTitle } from '../components/UI.jsx';
 import { deadlineApi } from '../services/api';
-import { ACADEMIC_SUBMISSION_OPTIONS, ACTIVITY_OPTIONS, ROUND_ACTIVITIES, calendarDeadlineStatus, fromMalaysiaInput, toMalaysiaInput } from '../services/deadlinePolicy.js';
+import { ACADEMIC_SUBMISSION_OPTIONS, ACTIVITY_OPTIONS, RANKING_ROUNDS, ROUND_ACTIVITIES, calendarDeadlineStatus, fromMalaysiaInput, toMalaysiaInput } from '../services/deadlinePolicy.js';
 import { focusFirstInvalid, getApiFieldErrors } from '../services/formValidation.js';
 import { confirmAction, showAlert } from '../services/appDialogs.js';
 
@@ -47,8 +47,9 @@ function PolicyFields({ value, onChange, disabled = false, errors = {} }) {
         <input name="closes_at" aria-label="Closing time" type="datetime-local" step="1" required={linked} disabled={disabled} value={value.closes_at} onChange={event => onChange({ closes_at: event.target.value })} />
       </Field>
       {ROUND_ACTIVITIES.includes(value.activity_id) && <Field label="Application round"><select aria-label="Application round" value={value.application_round || 1} disabled={disabled} onChange={event => onChange({ application_round: Number(event.target.value) })}>
-        <option value={1}>Round 1 — all eligible students</option>
-        <option value={2}>Round 2 — students without a title only</option>
+        {RANKING_ROUNDS.map(round => <option key={round} value={round}>
+          Round {round} — {round === 1 ? 'all eligible students' : 'students without a title only'}
+        </option>)}
       </select></Field>}
       {academic && <Field label="Submission type" error={errors.activity_id}><select name="activity_id" value={value.activity_id} required disabled={disabled}
         onChange={event => onChange({ activity_id: event.target.value })}>
@@ -106,21 +107,20 @@ export default function DeadlinePage() {
       return candidates[candidates.length - 1];
     };
     for (const scope of new Set([0, ...rows.map(row => Number(row.academic_period_id || 0))])) {
-      for (const round of [1, 2]) {
-        for (const [reviewActivity, submissionActivity] of [['lecturer_ranking_review', 'student_ranking']]) {
-          const review = effective(reviewActivity, round, scope);
-          const submission = effective(submissionActivity, round, scope);
-          if (review?.opens_at && submission?.closes_at && Date.parse(review.opens_at) < Date.parse(submission.closes_at)) {
-            if (review === candidate) nextErrors.opens_at = 'Open lecturer decisions at or after the student submission closes.';
-            if (submission === candidate) nextErrors.closes_at = 'Close student submissions at or before lecturer decisions open.';
-          }
+      for (const round of RANKING_ROUNDS) {
+        const review = effective('lecturer_ranking_review', round, scope);
+        const submission = effective('student_ranking', round, scope);
+        if (review?.opens_at && submission?.closes_at && Date.parse(review.opens_at) < Date.parse(submission.closes_at)) {
+          if (review === candidate) nextErrors.opens_at = 'Open lecturer decisions at or after the student submission closes.';
+          if (submission === candidate) nextErrors.closes_at = 'Close student submissions at or before lecturer decisions open.';
         }
-      }
-      const firstReview = effective('lecturer_ranking_review', 1, scope);
-      const secondSubmission = effective('student_ranking', 2, scope);
-      if (firstReview?.closes_at && secondSubmission?.opens_at && Date.parse(secondSubmission.opens_at) < Date.parse(firstReview.closes_at)) {
-        if (firstReview === candidate) nextErrors.closes_at = 'Close Round 1 lecturer decisions at or before Round 2 opens.';
-        if (secondSubmission === candidate) nextErrors.opens_at = 'Open Round 2 at or after Round 1 lecturer decisions close.';
+        if (round === 1) continue;
+        const previousRound = round - 1;
+        const previousReview = effective('lecturer_ranking_review', previousRound, scope);
+        if (previousReview?.closes_at && submission?.opens_at && Date.parse(submission.opens_at) < Date.parse(previousReview.closes_at)) {
+          if (previousReview === candidate) nextErrors.closes_at = `Close Round ${previousRound} lecturer decisions at or before Round ${round} opens.`;
+          if (submission === candidate) nextErrors.opens_at = `Open Round ${round} at or after Round ${previousRound} lecturer decisions close.`;
+        }
       }
     }
     return nextErrors;
