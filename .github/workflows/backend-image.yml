@@ -49,4 +49,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE"
+          # An upload can stop for a moment, so try three times. If it still fails, show the reason on the run's page.
+          for attempt in 1 2 3; do
+            if docker push "$IMAGE" > push.log 2>&1; then exit 0; fi
+            tail -n 5 push.log
+            sleep 15
+          done
+          echo "::error::The image was not stored. $(tail -n 1 push.log)"
+          exit 1
