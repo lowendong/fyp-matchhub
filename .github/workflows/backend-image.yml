@@ -1,0 +1,52 @@
+# Builds the backend's Docker image and keeps it in GitHub's image storage.
+# Azure App Service downloads the image from there.
+name: Backend image
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/backend-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/lowendong/fyp-matchhub-api:latest
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql: # an empty test database with the same version as Azure
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: check
+          MYSQL_DATABASE: check
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 --silent" --health-interval 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the image
+        run: docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --tag "$IMAGE" backend
+
+      - name: Check that the backend starts
+        run: |
+          docker run --detach --name check --network host --env ENVIRONMENT=development \
+            --env "DATABASE_URL=mysql+pymysql://root:check@127.0.0.1:3306/check?charset=utf8mb4" "$IMAGE"
+          for attempt in $(seq 30); do
+            if curl --fail --silent http://localhost:8000/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs check
+          exit 1
+
+      - name: Store the image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
