@@ -1,3 +1,5 @@
+import { changePageData, forgetPageData, readPageData } from './pageData.js';
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
 
 export function getApiAssetUrl(value) {
@@ -8,6 +10,7 @@ export function getApiAssetUrl(value) {
 
 export const authStorage = {
   saveSession({ access_token, user }) {
+    forgetPageData();
     sessionStorage.setItem('fypAuthToken', access_token);
     sessionStorage.setItem('fypAuthUser', JSON.stringify(user));
     sessionStorage.setItem('fypAuthRole', user.role);
@@ -40,6 +43,7 @@ export const authStorage = {
   },
 
   clearSession() {
+    forgetPageData();
     sessionStorage.removeItem('fypAuthToken');
     sessionStorage.removeItem('fypAuthUser');
     sessionStorage.removeItem('fypAuthRole');
@@ -121,7 +125,7 @@ function getApiErrorMessage(data) {
   return 'Request failed. Please try again.';
 }
 
-async function request(path, options = {}) {
+async function sendRequest(path, options) {
   const token = authStorage.getToken();
 
   const headers = {
@@ -147,6 +151,13 @@ async function request(path, options = {}) {
   }
 
   return data;
+}
+
+function request(path, options = {}) {
+  const send = () => sendRequest(path, options);
+  return !options.method || options.method === 'GET'
+    ? readPageData(path, authStorage.getToken(), send)
+    : changePageData(path, send);
 }
 
 // This is for opening uploaded file content.

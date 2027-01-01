@@ -24,7 +24,8 @@ export function useApplicationState() {
     refresh();
     const interval = setInterval(refresh, 15000);
     window.addEventListener('focus', refresh);
-    return () => { active = false; clearInterval(interval); window.removeEventListener('focus', refresh); };
+    window.addEventListener('pageDataChanged', refresh);
+    return () => { active = false; clearInterval(interval); window.removeEventListener('focus', refresh); window.removeEventListener('pageDataChanged', refresh); };
   }, []);
   return { state, error, loading };
 }

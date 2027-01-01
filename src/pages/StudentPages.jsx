@@ -202,10 +202,12 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
     };
     loadAnnouncements();
     window.addEventListener('focus', refreshWhenVisible);
+    window.addEventListener('pageDataChanged', refreshWhenVisible);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       cancelled = true;
       window.removeEventListener('focus', refreshWhenVisible);
+      window.removeEventListener('pageDataChanged', refreshWhenVisible);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, [currentUser?.id]);
@@ -868,10 +870,14 @@ async function loadStudentProgramme() {
 
 useEffect(() => {
   let active = true;
-  loadApprovedProjects(() => active);
-  loadSuitabilityResults();
-  loadStudentProgramme();
-  return () => { active = false; };
+  function loadPage() {
+    loadApprovedProjects(() => active);
+    loadSuitabilityResults();
+    loadStudentProgramme();
+  }
+  loadPage();
+  window.addEventListener('pageDataChanged', loadPage);
+  return () => { active = false; window.removeEventListener('pageDataChanged', loadPage); };
 }, [linkedTitleId]);
 
   function isProjectInRankingDepartment(project) {
@@ -2744,10 +2750,12 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
         .finally(() => { refreshing = false; });
     }
     window.addEventListener('focus', refreshDecisions);
+    window.addEventListener('pageDataChanged', refreshDecisions);
     document.addEventListener('visibilitychange', refreshDecisions);
     return () => {
       active = false;
       window.removeEventListener('focus', refreshDecisions);
+      window.removeEventListener('pageDataChanged', refreshDecisions);
       document.removeEventListener('visibilitychange', refreshDecisions);
     };
   }, [currentUser?.id, mode]);
@@ -2756,11 +2764,15 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
     let active = true;
     setApprovedTitlesLoading(true);
     setApprovedTitlesError('');
-    applicationApi.getApprovedOwnProposals()
-      .then((data) => { if (active) setApprovedProposals(Array.isArray(data) ? data : []); })
-      .catch((error) => { if (active) setApprovedTitlesError(error.message || 'Failed to load approved titles.'); })
-      .finally(() => { if (active) setApprovedTitlesLoading(false); });
-    return () => { active = false; };
+    function loadApprovedTitles() {
+      applicationApi.getApprovedOwnProposals()
+        .then((data) => { if (active) setApprovedProposals(Array.isArray(data) ? data : []); })
+        .catch((error) => { if (active) setApprovedTitlesError(error.message || 'Failed to load approved titles.'); })
+        .finally(() => { if (active) setApprovedTitlesLoading(false); });
+    }
+    loadApprovedTitles();
+    window.addEventListener('pageDataChanged', loadApprovedTitles);
+    return () => { active = false; window.removeEventListener('pageDataChanged', loadApprovedTitles); };
   }, [currentUser?.id, proposalListView]);
 
   useEffect(() => {
@@ -3869,10 +3881,12 @@ export function TemplatePage() {
     };
     loadTemplates(true);
     window.addEventListener('focus', refresh);
+    window.addEventListener('pageDataChanged', refresh);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       cancelled = true;
       window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageDataChanged', refresh);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, []);

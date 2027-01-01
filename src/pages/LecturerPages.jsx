@@ -7,6 +7,7 @@ import SubmittedTitleDetails from '../components/SubmittedTitleDetails.jsx';
 import ActivityDeadlineNotice from '../components/ActivityDeadlineNotice.jsx';
 import { livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import { authStorage, fypTitleApi, lecturerProfileApi, coordinatorProfileApi, applicationApi, academicProjectApi } from '../services/api';
+import { startPageVisit } from '../services/pageData.js';
 import { showAlert, confirmAction } from '../services/appDialogs.js';
 import { focusFirstInvalid, getApiFieldErrors, validateNativeFields } from '../services/formValidation.js';
 
@@ -229,6 +230,8 @@ async function loadMyLecturerTitles() {
 
 useEffect(() => {
   loadMyLecturerTitles();
+  window.addEventListener('pageDataChanged', loadMyLecturerTitles);
+  return () => window.removeEventListener('pageDataChanged', loadMyLecturerTitles);
 }, []);
 
 
@@ -481,8 +484,22 @@ function splitDocuments(value) {
   setApplicants([]);
   setMode('applicants');
 
+  startPageVisit();
   loadApplicants(project.id);
 }
+
+  useEffect(() => {
+    const titleId = mode === 'applicants' && selectedProject?.id;
+    if (!titleId) return undefined;
+    let active = true;
+    function refreshApplicants() {
+      applicationApi.getLecturerTitleApplicants(titleId)
+        .then((data) => { if (active) setApplicants(data); })
+        .catch(() => { /* Keep the current list if a background refresh fails. */ });
+    }
+    window.addEventListener('pageDataChanged', refreshApplicants);
+    return () => { active = false; window.removeEventListener('pageDataChanged', refreshApplicants); };
+  }, [mode, selectedProject?.id]);
 
   function openProjectDetail(project) {
   fillFormFromProject(project);
@@ -1507,11 +1524,13 @@ export function LecturerApplicants({ routeParams = {} }) {
     }
     const poll = setInterval(refreshSubmissions, 30000);
     window.addEventListener('focus', refreshSubmissions);
+    window.addEventListener('pageDataChanged', refreshSubmissions);
     document.addEventListener('visibilitychange', refreshSubmissions);
     return () => {
       active = false;
       clearInterval(poll);
       window.removeEventListener('focus', refreshSubmissions);
+      window.removeEventListener('pageDataChanged', refreshSubmissions);
       document.removeEventListener('visibilitychange', refreshSubmissions);
     };
   }, [proposalLoading, proposalAction.id, proposalDecision, quotaSaving]);
@@ -2344,7 +2363,8 @@ export function LecturerAcademicProjectPage({ currentUser, setCurrentPage }) {
       }
     }
     loadSubmissions();
-    return () => { cancelled = true; };
+    window.addEventListener('pageDataChanged', loadSubmissions);
+    return () => { cancelled = true; window.removeEventListener('pageDataChanged', loadSubmissions); };
   }, [currentUser?.id]);
 
   const visibleSubmissions = useMemo(

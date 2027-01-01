@@ -57,7 +57,12 @@ export default function TopicReviewPage({ projectId }) {
       setLoading(false);
     }
   }
-  useEffect(() => { if (!projectId) load(); }, [projectId]);
+  useEffect(() => {
+    if (projectId) return undefined;
+    load();
+    window.addEventListener('pageDataChanged', load);
+    return () => window.removeEventListener('pageDataChanged', load);
+  }, [projectId]);
   useEffect(() => {
     if (projectId) return;
     setSelectedKey(returnContext?.selectedKey || null);

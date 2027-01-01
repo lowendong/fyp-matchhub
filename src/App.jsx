@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Layout from './components/Layout.jsx';
 import AuthPages from './pages/AuthPages.jsx';
@@ -34,11 +34,13 @@ import { CollaboratorProfile, CollaboratorProposals } from './pages/Collaborator
 import { StudentCollaboratorPage, LecturerCollaboratorsPage, CoordinatorCollaboratorsPage } from './pages/CollaboratorRequestPages.jsx';
 import { ChatbotPage, MessagesPage, NotFoundPage } from './pages/CommonPages.jsx';
 import { authApi, authStorage } from './services/api.js';
+import { usePageData } from './services/pageData.js';
 import { getDefaultPath, getPagePath, resolveAppRoute } from './routes.js';
 
 export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
+  const pageDataVersion = usePageData(location.key);
   const savedUser = authStorage.getUser();
   const savedRole = savedUser?.role || localStorage.getItem('fypAuthRole') || 'student';
   const [activeRole, setActiveRole] = useState(savedRole);
@@ -220,7 +222,7 @@ export default function App() {
       setCurrentPage={setCurrentPage}
       onLogout={handleLogout}
     >
-      {renderPage()}
+      <Fragment key={pageDataVersion}>{renderPage()}</Fragment>
     </Layout>
   );
 }

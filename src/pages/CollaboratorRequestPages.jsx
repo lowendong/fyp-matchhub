@@ -278,7 +278,11 @@ export function CoordinatorCollaboratorsPage() {
     try { setRows((await collaboratorRequestApi.list()).requests); }
     catch (err) { setError(err.message); }
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    window.addEventListener('pageDataChanged', load);
+    return () => window.removeEventListener('pageDataChanged', load);
+  }, []);
   function openReview(target) {
     setError('');
     setReviewTarget(target);

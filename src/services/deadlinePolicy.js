@@ -104,7 +104,8 @@ export function useActivityPolicies() {
     const poll = setInterval(fetchPolicies, 15000);
     const tick = setInterval(() => setNow(Date.now()), 1000);
     window.addEventListener('focus', fetchPolicies);
-    return () => { active = false; clearInterval(poll); clearInterval(tick); window.removeEventListener('focus', fetchPolicies); };
+    window.addEventListener('pageDataChanged', fetchPolicies);
+    return () => { active = false; clearInterval(poll); clearInterval(tick); window.removeEventListener('focus', fetchPolicies); window.removeEventListener('pageDataChanged', fetchPolicies); };
   }, []);
   return {
     refresh,
