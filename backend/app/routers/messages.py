@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -56,7 +56,6 @@ def role_label(user: User) -> str:
         "lecturer": "Lecturer",
         "coordinator": "FYP Coordinator",
         "collaborator": "Collaborator",
-        "admin": "Admin",
     }
     return labels.get(role_value(user), role_value(user).replace("_", " ").title())
 
@@ -108,62 +107,158 @@ def get_conversation(db: Session, conversation_id: int) -> Conversation:
     return conversation
 
 
-def get_participant_users(db: Session, conversation_id: int) -> list[User]:
-    return (
-        db.query(User)
-        .join(ConversationParticipant, ConversationParticipant.user_id == User.id)
-        .filter(ConversationParticipant.conversation_id == conversation_id)
-        .order_by(User.first_name.asc(), User.last_name.asc(), User.id.asc())
+def build_messages_out(db: Session, messages: list[ChatMessage]) -> list[ChatMessageOut]:
+    """Build many messages with a fixed number of queries, however long the chat is."""
+    if not messages:
+        return []
+
+    sender_ids = {message.sender_user_id for message in messages}
+    senders = {user.id: user for user in db.query(User).filter(User.id.in_(sender_ids)).all()}
+
+    attachments = {}
+    for attachment in (
+        db.query(MessageAttachment)
+        .filter(MessageAttachment.message_id.in_([message.id for message in messages]))
+        .order_by(MessageAttachment.id.asc())
         .all()
-    )
+    ):
+        attachments.setdefault(attachment.message_id, []).append(attachment)
+
+    participants = {}
+    for conversation_id, user_id, last_read_id in (
+        db.query(
+            ConversationParticipant.conversation_id,
+            ConversationParticipant.user_id,
+            ConversationParticipant.last_read_message_id,
+        )
+        .filter(ConversationParticipant.conversation_id.in_({message.conversation_id for message in messages}))
+        .all()
+    ):
+        participants.setdefault(conversation_id, []).append((user_id, last_read_id))
+
+    results = []
+    for message in messages:
+        members = participants.get(message.conversation_id, [])
+        read_by_count = sum(
+            1
+            for user_id, last_read_id in members
+            if user_id != message.sender_user_id and last_read_id is not None and last_read_id >= message.id
+        )
+        results.append(
+            ChatMessageOut(
+                id=message.id,
+                conversation_id=message.conversation_id,
+                sender=user_out(senders[message.sender_user_id]),
+                body=message.body,
+                attachments=[
+                    MessageAttachmentOut.model_validate(item) for item in attachments.get(message.id, [])
+                ],
+                created_at=message.created_at,
+                edited_at=message.edited_at,
+                read_by_count=read_by_count,
+                participant_count=len(members),
+            )
+        )
+    return results
 
 
 def build_message_out(db: Session, message: ChatMessage) -> ChatMessageOut:
-    sender = db.query(User).filter(User.id == message.sender_user_id).first()
-    attachments = (
-        db.query(MessageAttachment)
-        .filter(MessageAttachment.message_id == message.id)
-        .order_by(MessageAttachment.id.asc())
+    return build_messages_out(db, [message])[0]
+
+
+def count_unread_messages(db: Session, user_id: int) -> dict[int, int]:
+    """Return the number of unread messages in each of the user's conversations."""
+    return dict(
+        db.query(ChatMessage.conversation_id, func.count(ChatMessage.id))
+        .join(
+            ConversationParticipant,
+            and_(
+                ConversationParticipant.conversation_id == ChatMessage.conversation_id,
+                ConversationParticipant.user_id == user_id,
+            ),
+        )
+        .filter(
+            ChatMessage.id > func.coalesce(ConversationParticipant.last_read_message_id, 0),
+            ChatMessage.sender_user_id != user_id,
+        )
+        .group_by(ChatMessage.conversation_id)
+        .tuples()
         .all()
     )
-    participant_count = (
-        db.query(ConversationParticipant)
-        .filter(ConversationParticipant.conversation_id == message.conversation_id)
-        .count()
-    )
-    read_by_count = (
-        db.query(ConversationParticipant)
+
+
+def build_conversations_out(
+    db: Session, conversations: list[Conversation], current_user: User
+) -> list[ConversationOut]:
+    """Build many conversations with a fixed number of queries."""
+    if not conversations:
+        return []
+
+    conversation_ids = [conversation.id for conversation in conversations]
+    participants = {}
+    for conversation_id, user in (
+        db.query(ConversationParticipant.conversation_id, User)
+        .join(User, ConversationParticipant.user_id == User.id)
+        .filter(ConversationParticipant.conversation_id.in_(conversation_ids))
+        .order_by(User.first_name.asc(), User.last_name.asc(), User.id.asc())
+        .all()
+    ):
+        participants.setdefault(conversation_id, []).append(user)
+
+    last_messages = {
+        message.conversation_id: message
+        for message in db.query(ChatMessage)
         .filter(
-            ConversationParticipant.conversation_id == message.conversation_id,
-            ConversationParticipant.user_id != message.sender_user_id,
-            ConversationParticipant.last_read_message_id.is_not(None),
-            ConversationParticipant.last_read_message_id >= message.id,
+            ChatMessage.id.in_(
+                db.query(func.max(ChatMessage.id))
+                .filter(ChatMessage.conversation_id.in_(conversation_ids))
+                .group_by(ChatMessage.conversation_id)
+                .scalar_subquery()
+            )
         )
-        .count()
-    )
-    return ChatMessageOut(
-        id=message.id,
-        conversation_id=message.conversation_id,
-        sender=user_out(sender),
-        body=message.body,
-        attachments=[MessageAttachmentOut.model_validate(item) for item in attachments],
-        created_at=message.created_at,
-        edited_at=message.edited_at,
-        read_by_count=read_by_count,
-        participant_count=participant_count,
-    )
+        .all()
+    }
+
+    # The chat list shows the first file name when the last message has no text.
+    file_only_ids = [message.id for message in last_messages.values() if not (message.body or "").strip()]
+    first_attachments = {}
+    if file_only_ids:
+        for attachment in (
+            db.query(MessageAttachment)
+            .filter(MessageAttachment.message_id.in_(file_only_ids))
+            .order_by(MessageAttachment.id.asc())
+            .all()
+        ):
+            first_attachments.setdefault(attachment.message_id, attachment)
+
+    unread_counts = count_unread_messages(db, current_user.id)
+    return [
+        build_conversation_summary(
+            conversation,
+            current_user,
+            participants.get(conversation.id, []),
+            last_messages.get(conversation.id),
+            first_attachments,
+            unread_counts.get(conversation.id, 0),
+        )
+        for conversation in conversations
+    ]
 
 
 def build_conversation_out(db: Session, conversation: Conversation, current_user: User) -> ConversationOut:
-    participant_users = get_participant_users(db, conversation.id)
+    get_membership(db, conversation.id, current_user.id)
+    return build_conversations_out(db, [conversation], current_user)[0]
+
+
+def build_conversation_summary(
+    conversation: Conversation,
+    current_user: User,
+    participant_users: list[User],
+    last_message: ChatMessage | None,
+    first_attachments: dict[int, MessageAttachment],
+    unread_count: int,
+) -> ConversationOut:
     other_users = [user for user in participant_users if user.id != current_user.id]
-    membership = get_membership(db, conversation.id, current_user.id)
-    last_message = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.conversation_id == conversation.id)
-        .order_by(ChatMessage.id.desc())
-        .first()
-    )
 
     if conversation.is_group:
         display_name = conversation.title or ", ".join(full_name(user) for user in other_users[:3]) or "Group conversation"
@@ -183,24 +278,8 @@ def build_conversation_out(db: Session, conversation: Conversation, current_user
     if last_message:
         last_text = (last_message.body or "").strip()
         if not last_text:
-            attachment = (
-                db.query(MessageAttachment)
-                .filter(MessageAttachment.message_id == last_message.id)
-                .order_by(MessageAttachment.id.asc())
-                .first()
-            )
+            attachment = first_attachments.get(last_message.id)
             last_text = f"Shared file: {attachment.original_filename}" if attachment else "New message"
-
-    last_read_id = membership.last_read_message_id or 0
-    unread_count = (
-        db.query(ChatMessage)
-        .filter(
-            ChatMessage.conversation_id == conversation.id,
-            ChatMessage.id > last_read_id,
-            ChatMessage.sender_user_id != current_user.id,
-        )
-        .count()
-    )
 
     return ConversationOut(
         id=conversation.id,
@@ -277,7 +356,7 @@ def list_conversations(
         .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
         .all()
     )
-    return [build_conversation_out(db, conversation, current_user) for conversation in conversations]
+    return build_conversations_out(db, conversations, current_user)
 
 
 @router.post("/conversations", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
@@ -334,17 +413,18 @@ def list_messages(
     get_conversation(db, conversation_id)
     membership = get_membership(db, conversation_id, current_user.id)
     query = db.query(ChatMessage).filter(ChatMessage.conversation_id == conversation_id)
-    if after_id:
-        messages = query.filter(ChatMessage.id > after_id).order_by(ChatMessage.id.asc()).limit(200).all()
-    else:
-        messages = list(reversed(query.order_by(ChatMessage.id.desc()).limit(200).all()))
-
+    # Save the read position first: a commit makes already loaded rows reload one by one.
     newest_message = query.order_by(ChatMessage.id.desc()).first()
     if newest_message and (membership.last_read_message_id or 0) < newest_message.id:
         membership.last_read_message_id = newest_message.id
         db.commit()
 
-    return [build_message_out(db, message) for message in messages]
+    if after_id:
+        messages = query.filter(ChatMessage.id > after_id).order_by(ChatMessage.id.asc()).limit(200).all()
+    else:
+        messages = list(reversed(query.order_by(ChatMessage.id.desc()).limit(200).all()))
+
+    return build_messages_out(db, messages)
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=ChatMessageOut, status_code=status.HTTP_201_CREATED)
@@ -486,20 +566,5 @@ def get_unread_count(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    memberships = (
-        db.query(ConversationParticipant)
-        .filter(ConversationParticipant.user_id == current_user.id)
-        .all()
-    )
-    unread_count = 0
-    for membership in memberships:
-        unread_count += (
-            db.query(ChatMessage)
-            .filter(
-                ChatMessage.conversation_id == membership.conversation_id,
-                ChatMessage.id > (membership.last_read_message_id or 0),
-                ChatMessage.sender_user_id != current_user.id,
-            )
-            .count()
-        )
+    unread_count = sum(count_unread_messages(db, current_user.id).values())
     return UnreadCountOut(unread_count=unread_count)

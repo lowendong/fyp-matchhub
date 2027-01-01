@@ -33,7 +33,7 @@ npm ci
 npm run dev
 ```
 
-Open [the app](http://127.0.0.1:5173) or [the API docs](http://127.0.0.1:8000/docs). The backend creates demo accounts on startup for local development.
+Open [the app](http://127.0.0.1:5173) or [the API docs](http://127.0.0.1:8000/docs). The backend creates demo accounts on startup for local development. A new database has no deadlines, so every activity stays open until a coordinator adds this semester's dates on the Deadlines page.
 
 ## Tests
 
@@ -47,7 +47,7 @@ python -m unittest discover -s tests -v
 ## Deployment
 
 - Set `ENVIRONMENT=production`, a fresh random `SECRET_KEY`, a production `DATABASE_URL`, and the frontend's exact HTTPS origin in `FRONTEND_ORIGIN` without a trailing slash. Production skips demo seeding and rejects the original demo passwords even when the demo users were imported.
-- Public sign-up supports students and approved collaborators. Existing staff accounts keep their password and role. To create a new staff account after starting the backend, run `python -m scripts.create_staff_user staff@example.com --role coordinator --first-name First --last-name Last` from `backend`. The command prompts for the password and rejects emails that are already in use.
+- Public sign-up supports students, lecturers, FYP coordinators, and approved collaborators. Collaborators verify their approved email address during registration. To provision a lecturer or coordinator account yourself, run `python -m scripts.create_staff_user staff@example.com --role coordinator --first-name First --last-name Last` from `backend`. The command prompts for the password and rejects emails that are already in use.
 - Set `VITE_API_BASE_URL` to the hosted backend's `/api` URL before running `npm run build`. Deploy `dist/` with a rewrite to `index.html` for application routes.
 - Use persistent storage for backend uploads. Configure the email delivery settings for collaborator sign-up codes and password recovery.
 

@@ -8,10 +8,7 @@ const roleOptions = [
   { value: 'lecturer', label: 'Lecturer' },
   { value: 'coordinator', label: 'FYP Coordinator' },
   { value: 'collaborator', label: 'Collaborator' },
-  { value: 'admin', label: 'Administrator' },
 ];
-
-const signupRoles = roleOptions.filter(({ value }) => value === 'student' || value === 'collaborator');
 
 function EyeIcon() {
   return (
@@ -542,7 +539,7 @@ async function handlePasswordResetConfirm(event) {
                 value={signupForm.role}
                 onChange={(event) => updateSignupField('role', event.target.value)}
               >
-                {signupRoles.map((role) => (
+                {roleOptions.map((role) => (
                   <option key={role.value} value={role.value}>{role.label}</option>
                 ))}
               </select>

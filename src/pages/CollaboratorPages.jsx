@@ -147,22 +147,22 @@ function ProjectContacts({ project }) {
   </dl>;
 }
 
-function ProjectMilestones({ project }) {
-  return <>
+function PhaseProgress({ phase }) {
+  return <section className="collaborator-phase-progress">
     <div className="collaborator-progress-line">
-      <div><span>Submission progress</span><strong>{project.submitted_count} of {project.total_milestones} submitted</strong></div>
-      <strong>{project.progress_percentage}%</strong>
+      <div><h4>{phase.label}</h4><span>{phase.submitted_count} of {phase.total_milestones} submitted</span></div>
+      <strong>{phase.progress_percentage}%</strong>
     </div>
-    <div className="collaborator-progress-track" role="progressbar" aria-label="Submission progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={project.progress_percentage} aria-valuetext={`${project.submitted_count} of ${project.total_milestones} milestones submitted`}>
-      <span style={{ width: `${project.progress_percentage}%` }} />
+    <div className="collaborator-progress-track" role="progressbar" aria-label={`${phase.label} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={phase.progress_percentage} aria-valuetext={`${phase.submitted_count} of ${phase.total_milestones} milestones submitted`}>
+      <span style={{ width: `${phase.progress_percentage}%` }} />
     </div>
-    <ul className="collaborator-milestone-list" aria-label="Project milestones">
-      {project.milestones.map(milestone => <li className={`collaborator-milestone${milestone.is_submitted ? ' submitted' : ''}`} key={milestone.type}>
+    <ul className="collaborator-milestone-list" aria-label={`${phase.label} milestones`}>
+      {phase.milestones.map(milestone => <li className={`collaborator-milestone${milestone.is_submitted ? ' submitted' : ''}`} key={milestone.type}>
         <span className="collaborator-milestone-icon" aria-hidden="true">{milestone.is_submitted ? '✓' : '○'}</span>
         <div><strong>{milestone.label}</strong><span>{milestone.is_submitted && milestone.submitted_at && <span className="sr-only">Submitted </span>}{milestone.is_submitted ? (milestone.submitted_at ? formatProgressDate(milestone.submitted_at) : 'Submitted') : 'Pending'}</span></div>
       </li>)}
     </ul>
-  </>;
+  </section>;
 }
 
 function CollaboratorProjectDetails({ projectId }) {
@@ -225,7 +225,10 @@ function CollaboratorProjectDetails({ projectId }) {
         </Card>
         <Card className="collaborator-projects-card collaborator-project-details-card">
           <div className="collaborator-project-heading"><h3>Project progress</h3><span className={`collaborator-project-status ${project.overall_status.toLowerCase().replace(' ', '-')}`}>{project.overall_status}</span></div>
-          <ProjectMilestones project={project} />
+          {/* A backend that is not updated yet sends no phases. */}
+          {project.phases
+            ? project.phases.map(phase => <PhaseProgress phase={phase} key={phase.phase} />)
+            : <p className="collaborator-progress-state">Unable to load project progress.</p>}
         </Card>
       </>}
     </section>

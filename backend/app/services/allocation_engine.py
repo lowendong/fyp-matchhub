@@ -2,11 +2,13 @@ import hashlib
 import math
 import random
 from collections import defaultdict
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import text
-from app.services.deadline_policy import current_application_round
+from app.services.deadline_policy import current_application_rounds
+from app.services.result_cache import ResultCache, input_key
 
 from app.services.suitability_engine import (
     calculate_suitability,
@@ -15,6 +17,31 @@ from app.services.suitability_engine import (
 
 
 RANKING_SLOT_COUNT = 5
+
+# Both calculations always give the same answer for the same input, so an answer
+# is reused until a student profile, title, choice or quota changes.
+SUITABILITY_CACHE = ResultCache(max_items=1000)
+GA_CACHE = ResultCache(max_items=50)
+
+STUDENT_INPUT_FIELDS = (
+    "programme",
+    "cgpa",
+    "technical_skills",
+    "tools_proficiency",
+    "completed_courses",
+    "project_experience",
+    "ai_summary",
+)
+PROJECT_INPUT_FIELDS = (
+    "id",
+    "title",
+    "description",
+    "required_skills",
+    "preferred_skills",
+    "tools",
+    "prerequisite_courses",
+    "expected_outcome",
+)
 
 CRITERIA = (
     "required_skill_match_score",
@@ -237,12 +264,10 @@ def fetch_allocation_data(db, lecturer_user_id: int | None = None) -> list[dict]
 
     rows = db.execute(text(sql), params).mappings().all()
     normalized_rows = []
-    active_rounds = {}
+    active_rounds = current_application_rounds(db, {row["student_id"] for row in rows})
 
     for row in rows:
         data = dict(row)
-        if data["student_id"] not in active_rounds:
-            active_rounds[data["student_id"]] = current_application_round(db, data["student_id"])
         if data["application_round"] != active_rounds[data["student_id"]] or int(data["quota"] or 0) <= 0:
             continue
         data["student_name"] = build_student_display_name(data)
@@ -309,9 +334,20 @@ def fallback_suitability(student_profile, project, reason: str) -> dict:
 
 
 def calculate_pair_suitability(student_profile, project) -> dict:
+    key = input_key(
+        [getattr(student_profile, field, None) for field in STUDENT_INPUT_FIELDS],
+        [getattr(project, field, None) for field in PROJECT_INPUT_FIELDS],
+    )
+    saved = SUITABILITY_CACHE.get(key)
+    if saved is not None:
+        return deepcopy(saved)
+
     try:
-        return calculate_suitability(student_profile, project)
+        result = calculate_suitability(student_profile, project)
+        SUITABILITY_CACHE.set(key, deepcopy(result))
+        return result
     except Exception as exc:
+        # A fallback score is not saved, so the next request tries the model again.
         return fallback_suitability(student_profile, project, str(exc))
 
 
@@ -958,6 +994,40 @@ def run_genetic_algorithm_with_confidence(
     )
 
 
+def run_or_reuse_genetic_algorithm(
+    students: list[dict],
+    projects: dict[int, dict],
+    pair_scores: dict,
+) -> tuple[list[int | None], dict, dict, dict]:
+    """Run the GA only when something it reads has changed since the last run."""
+    key = input_key(
+        [
+            (
+                student["student_id"],
+                [(choice["fyp_title_id"], choice["rank_position"]) for choice in student["choices"]],
+            )
+            for student in students
+        ],
+        [(title_id, project["quota"]) for title_id, project in projects.items()],
+        [
+            (pair_key, pair.get("selection_score"), pair.get("allocation_score"), pair.get("choice_score"))
+            for pair_key, pair in pair_scores.items()
+        ],
+    )
+    result = GA_CACHE.get(key)
+
+    if result is None:
+        result = run_genetic_algorithm_with_confidence(
+            students=students,
+            projects=projects,
+            pair_scores=pair_scores,
+        )
+        GA_CACHE.set(key, deepcopy(result))
+        return result
+
+    return deepcopy(result)
+
+
 def selection_confidence(
     student_id: int,
     title_id: int,
@@ -1177,7 +1247,7 @@ def generate_allocation(db, lecturer_user_id: int | None = None) -> dict:
     students, projects = prepare_ga_input(rows)
 
     best_individual, selection_counts, total_votes, parameters = (
-        run_genetic_algorithm_with_confidence(
+        run_or_reuse_genetic_algorithm(
             students=students,
             projects=projects,
             pair_scores=pair_scores,

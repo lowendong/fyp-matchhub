@@ -55,11 +55,7 @@ export const appRoutes = [
   { page: 'collaboratorProfile', path: '/collaborator/profile', roles: ['collaborator'] },
   { page: 'template', path: '/collaborator/template', roles: ['collaborator'] },
 
-  { page: 'adminDashboard', path: '/admin/dashboard', roles: ['admin'] },
-  { page: 'users', path: '/admin/users', roles: ['admin'] },
-  { page: 'records', path: '/admin/records', roles: ['admin'] },
-
-  ...['student', 'lecturer', 'coordinator', 'collaborator', 'admin'].flatMap((role) => [
+  ...['student', 'lecturer', 'coordinator', 'collaborator'].flatMap((role) => [
     { page: 'messages', path: `/${role}/messages`, roles: [role] },
     { page: 'chatbot', path: `/${role}/chatbot`, roles: [role] },
   ]),
@@ -70,7 +66,6 @@ export const defaultPathByRole = {
   lecturer: '/lecturer/dashboard',
   coordinator: '/coordinator/dashboard',
   collaborator: '/collaborator/progress',
-  admin: '/admin/dashboard',
 };
 
 export function getDefaultPath(role) {

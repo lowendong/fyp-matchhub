@@ -8,6 +8,7 @@ from app.models.user import User
 from app.models.student_profile import StudentProfile
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.routers.auth import get_current_user
+from app.services.project_eligibility import available_titles_in_field, department_to_field
 from app.services.suitability_engine import calculate_suitability, calculate_suitability_batch
 
 router = APIRouter(prefix="/suitability", tags=["Suitability"])
@@ -43,11 +44,20 @@ def get_my_project_suitability(
             detail="Student profile not found. Please complete your profile first.",
         )
 
-    projects = (
-        db.query(FypTitle)
-        .filter(FypTitle.status == FypTitleStatus.approved)
-        .all()
-    )
+    if summary_limit is None:
+        # The Projects page lets students browse every approved title.
+        projects = (
+            db.query(FypTitle)
+            .filter(FypTitle.status == FypTitleStatus.approved)
+            .all()
+        )
+    elif not (profile.programme or "").strip():
+        # Without a programme there is no department to recommend from.
+        return []
+    else:
+        # A short list is a recommendation, so only include titles the student can apply for.
+        available = available_titles_in_field(db, department_to_field(profile.programme))
+        projects = [title for title, _ in available.values()]
 
     # The scorer only reads loaded columns. Release the connection before model work.
     db.close()

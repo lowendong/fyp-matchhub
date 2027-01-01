@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -38,7 +38,6 @@ class StaffProfileTest(unittest.TestCase):
                 ("Lecturer", UserRole.lecturer),
                 ("Student", UserRole.student),
                 ("Collaborator", UserRole.collaborator),
-                ("Admin", UserRole.admin),
             ):
                 user = User(
                     first_name=name, last_name="Test", role=role,
@@ -218,6 +217,37 @@ class StaffProfileTest(unittest.TestCase):
         self.current_user_id = lecturer_id
         self.assertEqual(self.client.delete(path).status_code, 200)
         self.assertIsNone(supervisor_photo())
+
+    def test_two_first_visits_at_once_share_one_profile(self):
+        for name, role in (("Coordinator", "coordinator"), ("Lecturer", "lecturer")):
+            with self.subTest(role=role):
+                self.current_user_id = user_id = self.user_ids[name]
+                saved_ids = []
+
+                # The other request saves its profile just before this one does.
+                def other_request_saves_first(session, *_):
+                    if saved_ids or not any(isinstance(item, LecturerProfile) for item in session.new):
+                        return
+                    saved_ids.append(None)
+                    with self.Session() as other_db:
+                        other_profile = LecturerProfile(
+                            user_id=user_id, full_name=f"{name} Test", email=f"{name.lower()}@example.com",
+                        )
+                        other_db.add(other_profile)
+                        other_db.commit()
+                        saved_ids[0] = other_profile.id
+
+                event.listen(self.Session, "before_flush", other_request_saves_first)
+                try:
+                    response = self.client.get(f"/api/{role}/me/profile")
+                finally:
+                    event.remove(self.Session, "before_flush", other_request_saves_first)
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["full_name"], f"{name} Test")
+                with self.Session() as db:
+                    profiles = db.query(LecturerProfile).filter(LecturerProfile.user_id == user_id).all()
+                    self.assertEqual([profile.id for profile in profiles], saved_ids)
 
     def test_invalid_photo_does_not_replace_the_saved_image(self):
         path = "/api/coordinator/me/profile/picture"

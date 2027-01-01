@@ -10,7 +10,6 @@ class UserRole(str, enum.Enum):
     lecturer = "lecturer"
     coordinator = "coordinator"
     collaborator = "collaborator"
-    admin = "admin"
 
 
 class User(Base):

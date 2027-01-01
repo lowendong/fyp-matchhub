@@ -20,6 +20,7 @@ from app.schemas.student_profile import (
     StudentProfileOut,
     StudentProfileUpdate,
 )
+from app.services.deadline_policy import require_open_activity
 from app.services.document_ai import extract_student_profile, extract_text_from_file
 from app.services.profile_completion import missing_submission_profile_fields
 from app.services.upload_storage import discard_upload, store_upload, upload_response
@@ -279,6 +280,7 @@ def update_my_student_profile(
     db: Session = Depends(get_db),
 ):
     require_student(current_user)
+    require_open_activity(db, "student_profile", current_user.id)
 
     profile = get_or_create_profile(db, current_user)
 
@@ -329,6 +331,7 @@ async def upload_document_and_extract_profile(
     db: Session = Depends(get_db),
 ):
     require_student(current_user)
+    require_open_activity(db, "student_profile", current_user.id)
 
     if not file.filename:
         raise HTTPException(status_code=400, detail="Please upload a file.")
@@ -429,6 +432,7 @@ def delete_my_document(
     db: Session = Depends(get_db),
 ):
     require_student(current_user)
+    require_open_activity(db, "student_profile", current_user.id)
 
     document = (
         db.query(StudentDocument)

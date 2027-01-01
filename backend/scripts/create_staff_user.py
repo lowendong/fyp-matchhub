@@ -18,7 +18,7 @@ from app.services.security import hash_password
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("email")
-    parser.add_argument("--role", required=True, choices=["lecturer", "coordinator", "admin"])
+    parser.add_argument("--role", required=True, choices=["lecturer", "coordinator"])
     parser.add_argument("--first-name", required=True)
     parser.add_argument("--last-name", required=True)
     args = parser.parse_args()

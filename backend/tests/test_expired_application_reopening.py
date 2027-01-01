@@ -109,6 +109,7 @@ class ExpiredApplicationReopeningTest(unittest.TestCase):
         item = self.rank(status='Pending')
         competitor = self.rank(title=self.second_title, position=2, status='Pending')
         submitted = item.submitted_at
+        self.review('student_ranking', opens=NOW - timedelta(days=5), closes=NOW - timedelta(days=3))
         event = self.review(closes=NOW - timedelta(hours=1))
         finalize_expired_applications(self.db, NOW)
         self.db.commit()

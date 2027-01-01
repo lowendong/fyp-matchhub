@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -57,7 +58,19 @@ def get_or_create_staff_profile(db: Session, user: User) -> LecturerProfile:
     )
 
     db.add(profile)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another request created this profile at the same time, so use that one.
+        db.rollback()
+        profile = (
+            db.query(LecturerProfile)
+            .filter(LecturerProfile.user_id == user.id)
+            .first()
+        )
+        if profile is None:
+            raise
+        return profile
     db.refresh(profile)
 
     return profile

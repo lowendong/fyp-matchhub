@@ -8,6 +8,7 @@ export const ACADEMIC_SUBMISSION_OPTIONS = [
 ];
 
 export const ACTIVITY_OPTIONS = [
+  ['student_profile', 'Student Profile'],
   ['lecturer_title_submission', 'Supervisor Title Submission'],
   ['student_ranking', 'Pathway 1 - Student Ranking'],
   ['student_own_title_submission', 'Pathway 2 - Student Own Title Submission'],

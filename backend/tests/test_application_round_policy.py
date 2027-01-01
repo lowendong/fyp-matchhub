@@ -310,6 +310,7 @@ class ApplicationRoundPolicyTest(unittest.TestCase):
         self.assertEqual(ranking.reviewed_at, NOW.replace(tzinfo=None))
 
     def test_review_uses_student_scope_and_closes_at_exact_boundary(self):
+        self.policy("student_ranking")
         self.policy("lecturer_ranking_review", opens=NOW, closes=NOW + timedelta(hours=1))
         for clock, allowed in ((NOW - timedelta(microseconds=1), False), (NOW, True), (NOW + timedelta(hours=1), False)):
             with self.subTest(clock=clock), patch("app.services.deadline_policy.utc_now", return_value=clock):

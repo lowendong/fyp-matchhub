@@ -34,7 +34,7 @@ class ProposalDecision(BaseModel):
     content_hash: str
     review_token: str | None = None
     decision: Literal["approved", "rejected"]
-    reason: str = Field(default="Approved after reviewing project scope.", max_length=4000)
+    reason: str | None = Field(default=None, max_length=4000)
 
 
 def add_review_list_details(db: Session, result: dict) -> dict:
@@ -155,19 +155,19 @@ def review_proposal(topic_key: str, payload: ProposalDecision, user: User = Depe
         topic = next((t for t in load_topics(db) if t["key"] == topic_key), None)
         if not topic or topic["status"] != "pending" or topic["content_hash"] != payload.content_hash:
             raise TopicReviewError("This proposal changed or is no longer pending. Refresh before reviewing it.")
-        reason = payload.reason.strip()
-        if payload.decision != "approved" and len(reason) < 3:
-            raise TopicReviewError("Please provide a rejection reason.")
-        if payload.decision == "approved":
+        approved = payload.decision == "approved"
+        reason = (payload.reason or "").strip()
+        if approved:
             assert_review_current(db, topic_key, payload.content_hash, payload.review_token, "lecturer")
+            reason = reason or "Approved after reviewing project scope."
         row = db.get(FypTitle, topic["id"])
-        row.status = {"approved": FypTitleStatus.approved, "rejected": FypTitleStatus.rejected}[payload.decision]
+        row.status = FypTitleStatus.approved if approved else FypTitleStatus.rejected
         row.reviewed_at = datetime.now(timezone.utc)
-        row.rejection_reason = None if payload.decision == "approved" else reason
+        row.rejection_reason = None if approved else (reason or None)
         db.add(TopicClearance(topic_key=topic_key, content_hash=topic["content_hash"],
-                              decision=payload.decision, reason=reason or "Approved after reviewing project scope.", reviewer_user_id=user.id))
+                              decision=payload.decision, reason=reason, reviewer_user_id=user.id))
         db.commit()
-        return {"message": "Lecturer proposal published." if payload.decision == "approved" else "Proposal decision saved.", "decision": payload.decision}
+        return {"message": "Lecturer proposal published." if approved else "Proposal decision saved.", "decision": payload.decision}
     except TopicReviewError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from exc

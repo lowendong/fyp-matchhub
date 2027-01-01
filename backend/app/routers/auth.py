@@ -158,8 +158,8 @@ def get_user_profile_picture(user_id: int, db: Session = Depends(get_db)):
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: UserCreate, request: Request, db: Session = Depends(get_db)):
     charge_auth_limit(db, request, "register", payload.email)
-    if payload.role not in {UserRole.student, UserRole.collaborator}:
-        raise HTTPException(status_code=403, detail="Staff accounts must be created by an administrator.")
+    if payload.role not in {UserRole.student, UserRole.lecturer, UserRole.coordinator, UserRole.collaborator}:
+        raise HTTPException(status_code=403, detail="This role is unavailable for public registration.")
     if get_settings().environment == "production" and payload.email.lower() in DEMO_PASSWORDS:
         raise HTTPException(status_code=403, detail="This email is unavailable for registration.")
     existing_user = get_user_by_email(db, payload.email)

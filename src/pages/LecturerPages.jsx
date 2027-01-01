@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { matchingResults, studentProfile } from '../data/mockData.js';
-import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, SectionTitle, StatusPill, Table } from '../components/UI.jsx';
 import { CompactSimilarityMatches, ProposalSimilarityPage, ProposalPageBack, proposalDetailPath, proposalListPath } from '../components/ProposalSimilarity.jsx';
 import ApplicantDecisionDialog from '../components/ApplicantDecisionDialog.jsx';
 import SubmittedTitleDetails from '../components/SubmittedTitleDetails.jsx';
@@ -10,6 +9,13 @@ import { livePolicyState, useActivityPolicies } from '../services/deadlinePolicy
 import { authStorage, fypTitleApi, lecturerProfileApi, coordinatorProfileApi, applicationApi, academicProjectApi } from '../services/api';
 import { showAlert, confirmAction } from '../services/appDialogs.js';
 import { focusFirstInvalid, getApiFieldErrors, validateNativeFields } from '../services/formValidation.js';
+
+// Only waiting applicants are scored. An assigned student keeps the score saved at approval.
+function AllocationScore({ student, label }) {
+  if (student.allocationScore != null) return <ProgressBar value={student.allocationScore} label={label} />;
+  if (student.approvedScore != null) return <ProgressBar value={student.approvedScore} label="Score at approval" />;
+  return <span aria-label="No current score">–</span>;
+}
 
 function useReviewClock() {
   const [now, setNow] = useState(Date.now());
@@ -75,365 +81,6 @@ function ApplicantDocumentCard({ doc, titleId, studentId, proposalId, onOpen }) 
     </button>
   );
 }
-
-const lecturerProjectList = [
-  {
-    id: 'LP-01',
-    title: 'AI-Based Student Project Recommendation System',
-    status: 'Approved',
-    allocated: 1,
-    quota: 2,
-    applicants: 6,
-    assignedStudents: ['Nur Aina'],
-    submittedAt: '12 May 2026',
-  },
-  {
-    id: 'LP-02',
-    title: 'Centralized FYP Title Review and Allocation Portal',
-    status: 'Approved',
-    allocated: 2,
-    quota: 3,
-    applicants: 8,
-    assignedStudents: ['Low En Dong', 'Ong Wei Jie'],
-    submittedAt: '13 May 2026',
-  },
-  {
-    id: 'LP-03',
-    title: 'Secure Document Upload and AI Profile Extraction for FYP Applications',
-    status: 'Pending Coordinator Review',
-    allocated: 0,
-    quota: 2,
-    applicants: 4,
-    assignedStudents: [],
-    submittedAt: '14 May 2026',
-  },
-  {
-    id: 'LP-04',
-    title: 'Explainable Matching Dashboard for Student-Project Allocation',
-    status: 'Rejected',
-    allocated: 0,
-    quota: 2,
-    applicants: 5,
-    assignedStudents: [],
-    submittedAt: '15 May 2026',
-  },
-];
-
-const draftProjectList = [
-  {
-    id: 'DRAFT-01',
-    title: 'Academic Project Notification and Reminder System',
-    allocated: 0,
-    quota: 2,
-    lastEdited: '18 May 2026',
-    status: 'Draft',
-  },
-  {
-    id: 'DRAFT-02',
-    title: 'Supervisor Workload Monitoring Dashboard',
-    allocated: 0,
-    quota: 3,
-    lastEdited: '19 May 2026',
-    status: 'Draft',
-  },
-];
-
-const projectApplicants = {
-  'LP-01': [
-    {
-      id: 'S-002',
-      name: 'Nur Aina',
-      matricNo: '23052865',
-      cgpa: 3.81,
-      email: 'nuraina@siswa.um.edu.my',
-      choiceNo: 1,
-      skills: ['Python', 'NLP', 'Machine Learning'],
-      suitability: 93,
-      status: 'Recommended Match',
-      profileSummary: 'Student has strong machine learning and NLP background with experience in text processing and AI prototype development.',
-      interests: ['AI Recommendation', 'NLP', 'Academic Support System'],
-      courses: ['Machine Learning', 'Data Mining', 'Database'],
-      documents: ['CV_NurAina.pdf', 'Transcript_NurAina.pdf', 'AI_Portfolio.pdf'],
-      aiReasons: [
-        'The project requires AI recommendation and matching logic, which matches the student\'s NLP and machine learning skills.',
-        'The student has completed relevant AI and database courses needed for the proposed implementation.',
-        'The uploaded portfolio shows previous experience in text classification and recommendation-based prototypes.',
-      ],
-      aiRisks: 'Frontend implementation experience should be checked during lecturer review.',
-    },
-    {
-      id: 'S-004',
-      name: 'Aisyah Rahman',
-      matricNo: 'WIF220205',
-      cgpa: 3.66,
-      email: 'aisyah@siswa.um.edu.my',
-      choiceNo: 2,
-      skills: ['Python', 'Data Processing', 'React'],
-      suitability: 86,
-      status: 'Shortlisted',
-      profileSummary: 'Student has balanced frontend and data processing skills suitable for an AI-assisted academic platform.',
-      interests: ['Recommendation System', 'Student Support', 'Dashboard'],
-      courses: ['Database', 'Software Engineering', 'Machine Learning'],
-      documents: ['CV_Aisyah.pdf', 'Transcript_Aisyah.pdf'],
-      aiReasons: [
-        'The student selected this title as Choice 2, showing strong preference for the project area.',
-        'React and Python skills are suitable for implementing the frontend and AI service prototype.',
-        'The student\'s coursework matches the system analysis and database requirements.',
-      ],
-      aiRisks: 'AI model evaluation plan may need lecturer guidance.',
-    },
-    {
-      id: 'S-005',
-      name: 'Lim Jia En',
-      matricNo: 'WIF220317',
-      cgpa: 3.48,
-      email: 'jiaen@siswa.um.edu.my',
-      choiceNo: 4,
-      skills: ['UI/UX', 'React', 'Testing'],
-      suitability: 78,
-      status: 'Waitlisted',
-      profileSummary: 'Student is stronger in interface design and testing than AI algorithm development.',
-      interests: ['UI/UX', 'Student Portal', 'Software Testing'],
-      courses: ['Software Engineering', 'Software Testing', 'Database'],
-      documents: ['CV_LimJiaEn.pdf', 'Transcript_LimJiaEn.pdf'],
-      aiReasons: [
-        'The student can support interface design and usability testing for the recommendation portal.',
-        'The preference rank is lower compared with other applicants.',
-        'Technical AI skill match is moderate, so this student is better kept as waitlisted.',
-      ],
-      aiRisks: 'May need additional support for AI model development.',
-    },
-  ],
-  'LP-02': [
-    {
-      id: 'S-001',
-      name: 'Low En Dong',
-      matricNo: studentProfile.matricNo,
-      cgpa: studentProfile.cgpa,
-      email: studentProfile.email,
-      choiceNo: 1,
-      skills: ['React.js', 'Python', 'MySQL'],
-      suitability: 96,
-      status: 'Recommended Match',
-      profileSummary: studentProfile.extractedSummary,
-      interests: studentProfile.interests,
-      courses: studentProfile.courses,
-      documents: studentProfile.documents.map((doc) => doc.name),
-      aiReasons: [
-        'The student selected this title as Choice 1, which indicates the highest project preference.',
-        'React.js, Python, FastAPI, and MySQL match the expected implementation stack for the allocation portal.',
-        'The student\'s interests in academic systems, dashboards, and automation are strongly aligned with the project scope.',
-        'Completed courses such as Database, Software Engineering, and Software Testing support the project requirements.',
-      ],
-      aiRisks: 'Backend integration and matching algorithm should be monitored during development.',
-    },
-    {
-      id: 'S-006',
-      name: 'Tan Kai Ming',
-      matricNo: '23054102',
-      cgpa: 3.56,
-      email: 'tankaiming@siswa.um.edu.my',
-      choiceNo: 3,
-      skills: ['Analytics', 'Python', 'Dashboard'],
-      suitability: 84,
-      status: 'Waitlisted',
-      profileSummary: 'Student has analytics and dashboard skills but less direct experience in academic workflow systems.',
-      interests: ['Dashboard', 'Data Visualization', 'Decision Support'],
-      courses: ['Database', 'Data Analytics', 'Software Engineering'],
-      documents: ['CV_TanKaiMing.pdf', 'Transcript_TanKaiMing.pdf'],
-      aiReasons: [
-        'The student can contribute to allocation analytics and dashboard visualization.',
-        'Choice 3 ranking indicates interest but not the highest preference.',
-        'Core database and analytics background is relevant to system reporting functions.',
-      ],
-      aiRisks: 'May need more support for full-stack workflow implementation.',
-    },
-    {
-      id: 'S-007',
-      name: 'Ong Wei Jie',
-      matricNo: '23051234',
-      cgpa: 3.62,
-      email: 'ongweijie@siswa.um.edu.my',
-      choiceNo: 2,
-      skills: ['React', 'Requirement Analysis', 'MySQL'],
-      suitability: 88,
-      status: 'Shortlisted',
-      profileSummary: 'Student has good requirement analysis and database skills for academic management system development.',
-      interests: ['Academic Management', 'Workflow System', 'Database'],
-      courses: ['Software Engineering', 'Database', 'Human Computer Interaction'],
-      documents: ['CV_OngWeiJie.pdf', 'Transcript_OngWeiJie.pdf', 'Prototype_Samples.pdf'],
-      aiReasons: [
-        'The student\'s requirement analysis skill supports workflow design and stakeholder requirement mapping.',
-        'Choice 2 ranking shows strong preference for this title.',
-        'Database and React skills match the main implementation needs.',
-      ],
-      aiRisks: 'AI-based suitability explanation component may require additional learning.',
-    },
-  ],
-  'LP-03': [
-    {
-      id: 'S-008',
-      name: 'Chong Mei Yee',
-      matricNo: 'WIF220612',
-      cgpa: 3.69,
-      email: 'meiyee@siswa.um.edu.my',
-      choiceNo: 2,
-      skills: ['Security', 'Python', 'Document Processing'],
-      suitability: 90,
-      status: 'Recommended Match',
-      profileSummary: 'Student has document processing and basic security knowledge suitable for secure upload workflows.',
-      interests: ['Document Management', 'Security', 'AI Extraction'],
-      courses: ['Database', 'Software Testing', 'Information Security'],
-      documents: ['CV_ChongMeiYee.pdf', 'Transcript_ChongMeiYee.pdf'],
-      aiReasons: [
-        'The student\'s document processing skill directly matches the project objective.',
-        'Security coursework supports secure upload and file validation requirements.',
-        'Python skill is suitable for future extraction and validation modules.',
-      ],
-      aiRisks: 'Need to confirm experience with file storage implementation.',
-    },
-  ],
-  'LP-04': [
-    {
-      id: 'S-009',
-      name: 'Michelle Lee',
-      matricNo: 'WIF220733',
-      cgpa: 3.74,
-      email: 'michellelee@siswa.um.edu.my',
-      choiceNo: 1,
-      skills: ['Data Visualization', 'React', 'Python'],
-      suitability: 92,
-      status: 'Recommended Match',
-      profileSummary: 'Student has strong visualization and frontend skills for explainable dashboard development.',
-      interests: ['Explainable AI', 'Dashboard', 'Matching Algorithm'],
-      courses: ['Data Visualization', 'Database', 'Machine Learning'],
-      documents: ['CV_MichelleLee.pdf', 'Transcript_MichelleLee.pdf', 'Dashboard_Portfolio.pdf'],
-      aiReasons: [
-        'The student selected this title as Choice 1.',
-        'Visualization and React skills strongly match dashboard development.',
-        'Python background supports algorithm explanation and scoring experiments.',
-      ],
-      aiRisks: 'Need to define clear explainability metrics with supervisor.',
-    },
-  ],
-};
-
-const ownProposalSubmissions = [
-  {
-    id: 'OP-01',
-    studentId: 'SP-101',
-    studentName: 'Nur Aina',
-    matricNo: '23052865',
-    cgpa: 3.81,
-    email: 'nuraina@siswa.um.edu.my',
-    phone: '+60 12-332 7781',
-    submittedOn: '16 May 2026, 9:20 AM',
-    proposedTitle: 'Adaptive FYP Topic Recommendation Assistant for Students',
-    projectArea: 'Software Engineering',
-    potentialCollaborator: 'FSKTM iLMIAH Support Team',
-    proposalDescription: 'A web-based assistant that helps students explore suitable FYP titles based on skills, completed courses, and project interests while giving explanation for each recommendation.',
-    expectedOutcome: 'A prototype with student profiling, recommendation logic, explanation panel, and lecturer review interface.',
-    studentSkills: ['Python', 'NLP', 'Machine Learning', 'React'],
-    tools: ['VS Code', 'React', 'MySQL Workbench'],
-    interests: ['Recommendation System', 'Academic Support', 'NLP'],
-    courses: ['Machine Learning', 'Database', 'Software Engineering'],
-    documents: ['CV_NurAina.pdf', 'Transcript_NurAina.pdf', 'ProposalDraft_NurAina.pdf'],
-    lecturerDecision: 'Pending Review',
-    reviewOutcome: 'Approved',
-    approvedOn: '16 May 2026, 10:30 AM',
-    fitScore: 93,
-    duplicateStatus: 'Low duplicate risk',
-    scopeStatus: 'Strong scope fit',
-    aiSummary: "The title is strongly aligned with the lecturer's direction in AI-assisted academic management systems and the student has suitable technical background to complete the project.",
-    aiReasons: [
-      "The proposed problem is relevant to academic project support and fits the lecturer's accepted scope for intelligent academic systems.",
-      "The student's Python, machine learning, and React skills support both the recommendation engine and the web interface.",
-      'The expected outcome is realistic for FYP level because it focuses on a working prototype instead of a very large enterprise system.',
-    ],
-    duplicateFindings: [
-      'No exact duplicate title was found in past senior titles.',
-      'There is a moderately similar past topic: "Student Project Recommendation Platform" (2024/2025), but the current proposal adds explainable recommendation and student profiling.',
-    ],
-    lecturerDirectionAnalysis: "The proposal matches the lecturer's expected direction because it focuses on recommendation logic, academic workflow, and a clear user-centered prototype scope.",
-    aiConcerns: 'The student should further clarify evaluation method and how recommendation accuracy will be measured.',
-  },
-  {
-    id: 'OP-02',
-    studentId: 'SP-102',
-    studentName: 'Tan Kai Ming',
-    matricNo: '23054102',
-    cgpa: 3.56,
-    email: 'tankaiming@siswa.um.edu.my',
-    phone: '+60 16-440 9812',
-    submittedOn: '17 May 2026, 11:05 AM',
-    proposedTitle: 'Dashboard for Monitoring FYP Supervisor Workload Distribution',
-    projectArea: 'Software Engineering',
-    potentialCollaborator: 'FSKTM Administration Unit',
-    proposalDescription: 'A dashboard to visualize current FYP supervision load, student distribution, and workload balancing indicators for faculty management.',
-    expectedOutcome: 'A reporting dashboard with workload charts, filters, and summary indicators for management review.',
-    studentSkills: ['Analytics', 'Python', 'Dashboard', 'MySQL'],
-    tools: ['Power BI', 'Python', 'MySQL Workbench'],
-    interests: ['Dashboard', 'Decision Support', 'Data Visualization'],
-    courses: ['Data Analytics', 'Software Engineering', 'Database'],
-    documents: ['CV_TanKaiMing.pdf', 'Transcript_TanKaiMing.pdf'],
-    lecturerDecision: 'Pending',
-    reviewOutcome: 'Pending',
-    approvedOn: '',
-    fitScore: 81,
-    duplicateStatus: 'Medium duplicate risk',
-    scopeStatus: 'Moderate scope fit',
-    aiSummary: "The proposal is related to academic management but is more dashboard-oriented than AI-oriented, so it partially fits the lecturer's direction and may need refinement.",
-    aiReasons: [
-      "The topic is useful for academic monitoring and can still fit the lecturer's general academic system direction.",
-      'The student has good analytics and dashboard skills to build the proposed solution.',
-      'The proposed scope is feasible, but the current title has less emphasis on intelligent or decision-support functionality.',
-    ],
-    duplicateFindings: [
-      'A similar prior title was identified: "Supervisor Monitoring Dashboard" (2023/2024).',
-      'The current proposal should differentiate itself through workload prediction or decision-support features if the student wants stronger originality.',
-    ],
-    lecturerDirectionAnalysis: "The proposal is acceptable but should be refined to better match the lecturer's expected scope such as allocation support, automation, or decision-support analysis.",
-    aiConcerns: 'Originality should be strengthened and the project should avoid being only a simple visualization dashboard.',
-  },
-  {
-    id: 'OP-03',
-    studentId: 'SP-103',
-    studentName: 'Ong Wei Jie',
-    matricNo: '23051234',
-    cgpa: 3.62,
-    email: 'ongweijie@siswa.um.edu.my',
-    phone: '+60 14-552 2091',
-    submittedOn: '18 May 2026, 2:35 PM',
-    proposedTitle: 'Centralized Final Report Submission and Similarity Tracking Portal',
-    projectArea: 'Software Engineering',
-    potentialCollaborator: 'UM Digital Library',
-    proposalDescription: 'A portal for students to upload final reports, track submission progress, and detect similar report titles and submissions across past semesters.',
-    expectedOutcome: 'A working portal with report submission workflow, status tracking, and duplicate-title checking support.',
-    studentSkills: ['Requirement Analysis', 'React', 'MySQL'],
-    tools: ['React', 'MySQL Workbench', 'Figma'],
-    interests: ['Academic Workflow', 'Document Management', 'Database'],
-    courses: ['Database', 'Software Engineering', 'Human Computer Interaction'],
-    documents: ['CV_OngWeiJie.pdf', 'Transcript_OngWeiJie.pdf', 'Prototype_Samples.pdf'],
-    lecturerDecision: 'Pending',
-    reviewOutcome: 'Pending',
-    approvedOn: '',
-    fitScore: 89,
-    duplicateStatus: 'Low duplicate risk',
-    scopeStatus: 'Good scope fit',
-    aiSummary: "The proposed title is well aligned with academic workflow management and has a clear system scope suitable for FYP implementation.",
-    aiReasons: [
-      "The topic addresses a real academic process and supports centralized workflow management, which matches the lecturer's preferred area.",
-      'The student has relevant requirement analysis and database background for this type of information system.',
-      'The feature set is manageable and appropriate for a final year project prototype.',
-    ],
-    duplicateFindings: [
-      'No exact duplicate was found in recent records.',
-      'Some partial similarity exists with "Final Report Upload System" from a past cycle, but the similarity-tracking component adds a clear distinction.',
-    ],
-    lecturerDirectionAnalysis: "The proposal is suitable because it focuses on centralized academic workflow, document handling, and a practical implementation scope.",
-    aiConcerns: 'The student should clearly define whether similarity tracking is title-based only or includes document metadata comparison.',
-  },
-];
 
 function getSortedProjects(projects) {
   const statusOrder = {
@@ -645,7 +292,8 @@ function splitDocuments(value) {
       projectExperience: applicant.project_experience || '',
       documents: splitDocuments(applicant.uploaded_documents),
 
-      allocationScore: applicant.allocation_score ?? 0,
+      allocationScore: applicant.allocation_score ?? null,
+      approvedScore: applicant.approved_score ?? null,
       suitability: applicant.suitability_score ?? 0,
       gaConfidence: applicant.ga_selection_confidence ?? 0,
       choiceMargin: applicant.choice_margin ?? 0,
@@ -754,10 +402,10 @@ function splitDocuments(value) {
           result = compareNumber(left.choiceNo, right.choiceNo, 'desc');
           break;
         case 'allocation-highest':
-          result = compareNumber(left.allocationScore, right.allocationScore, 'desc');
+          result = compareNumber(left.allocationScore ?? NaN, right.allocationScore ?? NaN, 'desc');
           break;
         case 'allocation-lowest':
-          result = compareNumber(left.allocationScore, right.allocationScore, 'asc');
+          result = compareNumber(left.allocationScore ?? NaN, right.allocationScore ?? NaN, 'asc');
           break;
         case 'cgpa-highest':
           result = compareNumber(left.cgpa, right.cgpa, 'desc');
@@ -1006,7 +654,7 @@ function splitDocuments(value) {
         </td>
         <td><span className="choice-normal-text">Choice {student.choiceNo}</span></td>
         <td>{student.cgpa}</td>
-        <td className="applicant-allocation-cell"><ProgressBar value={student.allocationScore} /></td>
+        <td className="applicant-allocation-cell"><AllocationScore student={student} /></td>
         <td>{renderApplicantActions(student)}</td>
         <td className="applicant-row-arrow-cell">
           <button
@@ -1063,8 +711,11 @@ function splitDocuments(value) {
   }
 
     async function handleSubmitForReview() {
-  if (!titlePolicy.can_submit) { await showAlert(titlePolicy.reason, { tone: 'warning' }); return; }
   if (!validateTitleForm(true)) return;
+  if (!titlePolicy.can_submit) {
+    await showAlert(titlePolicy.reason, { tone: 'warning' });
+    return;
+  }
   const cleanTitle = formData.title.trim();
 
   try {
@@ -1224,6 +875,10 @@ async function handleViewApplicantDocument(doc) {
           backAction={<button type="button" className="secondary-btn back-inline-btn back-only-btn" onClick={backToProjectList}>←</button>}
         />
 
+        {!isSubmittedView && Object.keys(titleFieldErrors).length > 0 && (
+          <div className="form-alert error" role="alert">Complete the highlighted required fields (*).</div>
+        )}
+
         <Card className={`lecturer-create-form-card${isSubmittedView ? ' is-read-only-title' : ''}`}>
           {source.coordinatorResponse && <p className="form-alert">Coordinator: {source.coordinatorResponse}</p>}
           {isSubmittedView ? (
@@ -1324,8 +979,8 @@ async function handleViewApplicantDocument(doc) {
     <button
       type="button"
       className="primary-btn"
-      onClick={handleSubmitForReview}
       disabled={!titlePolicy.can_submit}
+      onClick={handleSubmitForReview}
     >
       {primaryLabel}
     </button>
@@ -1410,7 +1065,7 @@ async function handleViewApplicantDocument(doc) {
           <Card className="ai-review-card">
             <div className="ai-review-top">
               <div className="ai-review-score-summary">
-                <ProgressBar value={selectedStudent.allocationScore} label="Allocation score" />
+                <AllocationScore student={selectedStudent} label="Allocation score" />
               </div>
             </div>
 
@@ -3009,42 +2664,6 @@ export function LecturerEvaluationPage({ currentUser, setCurrentPage, routeParam
           </Card>
         )}
       </section>
-    </div>
-  );
-}
-
-export function MatchingPage() {
-  return (
-    <div className="page-stack">
-      <PageHeader
-        eyebrow="Automated Matching Algorithm"
-        title="Suggested allocation results"
-        description="Suggested matches consider student ranking, suitability score, project requirements, and quota. Final approval remains with authorized academic staff."
-        action={<button className="primary-btn">Export Allocation</button>}
-      />
-      <div className="stats-grid four">
-        <StatCard label="Suggested students" value="3" helper="Ready to approve" tone="green" />
-        <StatCard label="Waitlisted" value="1" helper="Quota conflict" tone="amber" />
-        <StatCard label="Average match score" value="89%" helper="Current batch" tone="blue" />
-        <StatCard label="Unmatched" value="0" helper="No issue found" tone="purple" />
-      </div>
-      <Card>
-        <Table
-          columns={['Student', 'Suggested Project', 'Supervisor', 'Preference', 'Score', 'Quota', 'Decision']}
-          rows={matchingResults}
-          renderRow={(row) => (
-            <tr key={`${row.student}-${row.suggestedProject}`}>
-              <td><strong>{row.student}</strong></td>
-              <td>{row.suggestedProject}</td>
-              <td>{row.supervisor}</td>
-              <td>Rank {row.preferenceRank}</td>
-              <td><ScoreRing value={row.score} /></td>
-              <td>{row.quota}</td>
-              <td><StatusPill status={row.decision} /></td>
-            </tr>
-          )}
-        />
-      </Card>
     </div>
   );
 }

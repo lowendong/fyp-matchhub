@@ -114,6 +114,8 @@ def ensure_ranking_review_schema(engine):
         )
     if "student_fyp_rankings" in tables and "reviewed_at" not in columns:
         statements.append("ALTER TABLE student_fyp_rankings ADD COLUMN reviewed_at DATETIME NULL")
+    if "student_fyp_rankings" in tables and "approved_score" not in columns:
+        statements.append("ALTER TABLE student_fyp_rankings ADD COLUMN approved_score INTEGER NULL")
     for table_name in ROUND_UNIQUES:
         if table_name not in tables:
             continue

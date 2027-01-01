@@ -70,12 +70,10 @@ class CollaboratorProgressTest(unittest.TestCase):
             self.assertEqual(result["summary"]["total_projects"], 1)
             self.assertEqual(result["summary"]["in_progress"], 1)
             self.assertEqual(result["projects"][0]["project_title"], "Visible project")
-            self.assertEqual(result["projects"][0]["progress_percentage"], 67)
-            self.assertEqual(
-                [item["is_submitted"] for item in result["projects"][0]["milestones"]],
-                [True, True, False],
-            )
-            self.assertNotIn("link_url", result["projects"][0]["milestones"][0])
+            first, second = result["projects"][0]["phases"]
+            self.assertEqual((first["progress_percentage"], second["progress_percentage"]), (67, 0))
+            self.assertEqual([item["is_submitted"] for item in first["milestones"]], [True, True, False])
+            self.assertNotIn("link_url", first["milestones"][0])
             details = get_collaborator_project_details(project_a.id, db, collaborator)
             self.assertEqual(details["description"], title_a.description)
             self.assertEqual(details["expected_outcome"], title_a.expected_outcome)
@@ -85,12 +83,54 @@ class CollaboratorProgressTest(unittest.TestCase):
             self.assertEqual(details["tools"], title_a.tools)
             self.assertEqual(details["student_email"], student_a.email)
             self.assertEqual(details["supervisor_email"], supervisor.email)
-            self.assertEqual(details["progress_percentage"], 67)
-            self.assertNotIn("link_url", details["milestones"][0])
+            self.assertEqual(details["phases"], result["projects"][0]["phases"])
             for project_id, user in ((project_b.id, collaborator), (project_a.id, supervisor), (99999, collaborator)):
                 with self.subTest(project_id=project_id, user=user.email), self.assertRaises(HTTPException) as error:
                     get_collaborator_project_details(project_id, db, user)
                 self.assertEqual(error.exception.status_code, 404)
+
+    def test_each_phase_has_its_own_progress_and_both_are_needed_to_complete(self):
+        with self.Session() as db:
+            collaborator = self.make_user(db, "Partner", "One", "partner@test.local", UserRole.collaborator)
+            student = self.make_user(db, "Student", "A", "student@test.local", UserRole.student)
+            supervisor = self.make_user(db, "Lecturer", "A", "lecturer@test.local", UserRole.lecturer)
+            db.flush()
+            title = self.make_title(db, supervisor.id, "Two phase project", "Partner")
+            db.flush()
+            allocation = self.make_project(db, student.id, supervisor.id, title)
+            db.flush()
+            db.add(CollaboratorRequest(project_allocation_id=allocation.id, student_user_id=student.id,
+                                       name="Partner", email=collaborator.email, consent_confirmed=True, status="approved"))
+            db.flush()
+            sync_collaborator_assignments(db)
+            db.commit()
+
+            def submit(phase, *submission_types):
+                db.add_all([AcademicProjectSubmission(
+                    project_allocation_id=allocation.id, project_phase=phase, submission_type=submission_type,
+                    link_url="https://example.test/file", submitted_by_user_id=student.id,
+                ) for submission_type in submission_types])
+                db.commit()
+
+            def check(percentages, overall_status):
+                result = get_collaborator_project_progress(db=db, current_user=collaborator)
+                project = result["projects"][0]
+                self.assertEqual([phase["label"] for phase in project["phases"]], ["Academic Project 1", "Academic Project 2"])
+                self.assertEqual([phase["progress_percentage"] for phase in project["phases"]], percentages)
+                self.assertEqual(project["overall_status"], overall_status)
+                self.assertEqual(
+                    {key: result["summary"][key] for key in ("not_started", "in_progress", "completed")},
+                    {key: int(key == overall_status.lower().replace(" ", "_")) for key in ("not_started", "in_progress", "completed")},
+                )
+
+            check([0, 0], "Not started")
+            submit(2, "monitoring")
+            check([0, 33], "In progress")
+            submit(1, "monitoring", "viva", "final_report")
+            # Finishing only Academic Project 1 used to show the whole project as 100% Completed.
+            check([100, 33], "In progress")
+            submit(2, "viva", "final_report")
+            check([100, 100], "Completed")
 
     def test_partial_name_does_not_create_access(self):
         with self.Session() as db:
@@ -146,7 +186,7 @@ class CollaboratorProgressTest(unittest.TestCase):
             self.assertEqual(details["tools"], proposal.tools)
             self.assertIsNone(details["required_skills"])
             self.assertEqual(details["project_area"], "Software Engineering")
-            self.assertEqual(details["progress_percentage"], 0)
+            self.assertEqual([phase["progress_percentage"] for phase in details["phases"]], [0, 0])
 
     def test_details_recheck_approval_email_and_active_allocation(self):
         with self.Session() as db:

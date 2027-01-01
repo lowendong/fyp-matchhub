@@ -20,6 +20,10 @@ MILESTONES = (
     ("viva", "Viva"),
     ("final_report", "Final Report"),
 )
+PROJECT_PHASES = (
+    (1, "Academic Project 1"),
+    (2, "Academic Project 2"),
+)
 
 
 def require_collaborator(user: User):
@@ -51,6 +55,33 @@ def collaborator_projects_query(db: Session, current_user: User):
     )
 
 
+def phase_progress_dict(phase: int, label: str, submissions) -> dict:
+    submission_map = {
+        submission.submission_type: submission
+        for submission in submissions if submission.project_phase == phase
+    }
+    milestones = []
+    for submission_type, milestone_label in MILESTONES:
+        submission = submission_map.get(submission_type)
+        milestones.append(
+            {
+                "type": submission_type,
+                "label": milestone_label,
+                "is_submitted": submission is not None,
+                "submitted_at": submission.updated_at if submission else None,
+            }
+        )
+    submitted_count = sum(item["is_submitted"] for item in milestones)
+    return {
+        "phase": phase,
+        "label": label,
+        "submitted_count": submitted_count,
+        "total_milestones": len(milestones),
+        "progress_percentage": round(submitted_count / len(milestones) * 100),
+        "milestones": milestones,
+    }
+
+
 def project_progress_dict(db: Session, allocation, student, student_profile):
     supervisor = db.query(User).filter(User.id == allocation.supervisor_user_id).first()
     supervisor_profile = db.query(LecturerProfile).filter(
@@ -58,26 +89,13 @@ def project_progress_dict(db: Session, allocation, student, student_profile):
     ).first()
     submissions = db.query(AcademicProjectSubmission).filter(
         AcademicProjectSubmission.project_allocation_id == allocation.id
-    ).order_by(AcademicProjectSubmission.updated_at, AcademicProjectSubmission.id).all()
-    # The three project-wide milestones show the latest submission for each session type.
-    submission_map = {submission.submission_type: submission for submission in submissions}
+    ).all()
+    phases = [phase_progress_dict(phase, label, submissions) for phase, label in PROJECT_PHASES]
 
-    milestones = []
-    for submission_type, label in MILESTONES:
-        submission = submission_map.get(submission_type)
-        milestones.append(
-            {
-                "type": submission_type,
-                "label": label,
-                "is_submitted": submission is not None,
-                "submitted_at": submission.updated_at if submission else None,
-            }
-        )
-
-    submitted_count = sum(item["is_submitted"] for item in milestones)
-    if submitted_count == len(MILESTONES):
+    # A project is only complete when both Academic Project phases are.
+    if all(phase["submitted_count"] == phase["total_milestones"] for phase in phases):
         overall_status = "Completed"
-    elif submitted_count:
+    elif any(phase["submitted_count"] for phase in phases):
         overall_status = "In progress"
     else:
         overall_status = "Not started"
@@ -94,11 +112,8 @@ def project_progress_dict(db: Session, allocation, student, student_profile):
         "student_email": student.email,
         "supervisor_email": supervisor.email if supervisor else None,
         "overall_status": overall_status,
-        "submitted_count": submitted_count,
-        "total_milestones": len(MILESTONES),
-        "progress_percentage": round((submitted_count / len(MILESTONES)) * 100),
         "latest_activity_at": max(activity_dates) if activity_dates else None,
-        "milestones": milestones,
+        "phases": phases,
     }
 
 

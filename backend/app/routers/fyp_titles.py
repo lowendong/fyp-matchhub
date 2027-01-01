@@ -410,7 +410,7 @@ def approve_fyp_title(
 @router.post("/coordinator/{title_id}/reject", response_model=FypTitleOut)
 def reject_fyp_title(
     title_id: int,
-    payload: RejectTitleRequest,
+    payload: RejectTitleRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -430,7 +430,8 @@ def reject_fyp_title(
 
     fyp_title.status = FypTitleStatus.rejected
     fyp_title.reviewed_at = datetime.now(timezone.utc)
-    fyp_title.rejection_reason = payload.rejection_reason
+    reason = payload.rejection_reason if payload else None
+    fyp_title.rejection_reason = (reason or "").strip() or None
 
     db.commit()
     db.refresh(fyp_title)

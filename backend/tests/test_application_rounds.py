@@ -378,6 +378,11 @@ class ApplicationRoundAPITest(unittest.TestCase):
         self.actor = self.lecturer
         decision = f'/api/applications/lecturer/titles/{self.titles[0].id}/allocations/{self.student.id}'
         self.assertEqual(self.client.post(decision + '?application_round=1').status_code, 409)
+        early = self.client.post(decision + '?application_round=2')
+        self.assertEqual(early.status_code, 409)
+        self.assertIn('Decisions start after Round 2 student ranking closes.', early.json()['detail'])
+        self.db.query(DeadlineEvent).filter_by(activity_id='student_ranking', application_round=2).one().closes_at = NOW
+        self.db.commit()
         response = self.client.post(decision + '?application_round=2')
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(self.db.get(StudentFypRanking, old.id).review_status, 'Rejected')
@@ -420,6 +425,54 @@ class ApplicationRoundAPITest(unittest.TestCase):
         self.db.refresh(row)
         self.assertEqual(row.review_status, 'Rejected')
 
+    def save_draft(self, *title_ids, number=1):
+        return self.client.put('/api/applications/student/ranking-draft', json={'title_ids': title_ids, 'application_round': number})
+
+    def draft_ids(self, number=1):
+        response = self.client.get(f'/api/applications/student/ranking-draft?application_round={number}')
+        self.assertEqual(response.status_code, 200, response.text)
+        choices = response.json()['choices']
+        return choices and [choice and choice['id'] for choice in choices]
+
+    def test_ranking_draft_belongs_to_one_student_and_round_and_is_never_scored(self):
+        first, second = self.titles[0].id, self.titles[1].id
+        self.assertIsNone(self.draft_ids())
+        self.assertEqual(self.save_draft(first, None, second, None, None).status_code, 200)
+        self.assertEqual(self.draft_ids(), [first, None, second, None, None])
+        self.assertEqual(self.save_draft(second).status_code, 200)
+        self.assertEqual(self.draft_ids(), [second, None, None, None, None])
+        self.assertIsNone(self.draft_ids(number=2))
+        self.assertEqual(self.db.query(StudentFypRanking).count(), 0)
+        self.assertEqual(fetch_allocation_data(self.db), [])
+        self.actor = self.other_student
+        self.assertIsNone(self.draft_ids())
+        self.actor = self.lecturer
+        self.assertEqual(self.save_draft(first).status_code, 403)
+
+    def test_ranking_draft_is_cleared_by_submission_and_restored_by_withdrawal(self):
+        ids = [self.titles[2].id, self.titles[0].id]
+        self.assertEqual(self.save_draft(*ids).status_code, 200)
+        submitted = self.client.post('/api/applications/student/rankings', json={'application_round': 1, 'ranked_title_ids': ids})
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        self.assertIsNone(self.draft_ids())
+        self.assertEqual(self.save_draft(self.titles[3].id).status_code, 409)
+        self.assertEqual(self.client.delete('/api/applications/student/rankings?application_round=1').status_code, 200)
+        self.assertEqual(self.draft_ids(), [*ids, None, None, None])
+
+    def test_ranking_draft_accepts_only_approved_titles_but_keeps_saved_choices(self):
+        first, second, hidden = self.titles[:3]
+        hidden.status = FypTitleStatus.pending
+        self.db.commit()
+        self.assertEqual(self.save_draft(first.id, first.id).status_code, 400)
+        self.assertEqual(self.save_draft(hidden.id).status_code, 400)
+        self.assertEqual(self.save_draft(*[title.id for title in self.titles], first.id).status_code, 422)
+        self.assertIsNone(self.draft_ids())
+        self.assertEqual(self.save_draft(first.id).status_code, 200)
+        first.status = FypTitleStatus.draft
+        self.db.commit()
+        self.assertEqual(self.save_draft(first.id, second.id).status_code, 200)
+        self.assertEqual(self.draft_ids(), [first.id, second.id, None, None, None])
+
     def test_historical_rows_do_not_receive_round_two_scores_and_lecturer_pending_count_updates(self):
         self.rank(status='Rejected')
         self.open_round_two()
@@ -430,7 +483,7 @@ class ApplicationRoundAPITest(unittest.TestCase):
         with patch('app.routers.application.generate_allocation', return_value={'candidate_scores': [score]}):
             records = self.client.get(f'/api/applications/lecturer/titles/{self.titles[0].id}/applicants').json()
         by_round = {r['application_round']: r for r in records}
-        self.assertEqual(by_round[1]['allocation_score'], 0)
+        self.assertIsNone(by_round[1]['allocation_score'])
         self.assertEqual(by_round[2]['allocation_score'], 77)
         titles = self.client.get('/api/fyp-titles/lecturer/mine').json()
         self.assertEqual(next(t for t in titles if t['id'] == self.titles[0].id)['pending_applicant_count'], 1)

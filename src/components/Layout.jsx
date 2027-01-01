@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { roles } from '../data/mockData.js';
 import { canUseChatbot, FloatingChatbot } from '../pages/ChatbotPage.jsx';
 import { messageApi } from '../services/api.js';
 import { Avatar } from './UI.jsx';
+
+const roles = [
+  { id: 'student', label: 'Student' },
+  { id: 'lecturer', label: 'Supervisor' },
+  { id: 'coordinator', label: 'FYP Coordinator' },
+  { id: 'collaborator', label: 'Collaborator' },
+];
 
 const navItems = {
   student: [
@@ -39,12 +45,6 @@ const navItems = {
     ['template', 'Template'],
     ['messages', 'Messages'],
   ],
-  admin: [
-    ['adminDashboard', 'Dashboard'],
-    ['users', 'Users'],
-    ['records', 'Records'],
-    ['messages', 'Messages'],
-  ],
 };
 
 const defaultPageByRole = {
@@ -52,7 +52,6 @@ const defaultPageByRole = {
   lecturer: 'lecturerDashboard',
   coordinator: 'coordinatorDashboard',
   collaborator: 'collaboratorProposals',
-  admin: 'adminDashboard',
 };
 
 export function getDefaultPage(role) {

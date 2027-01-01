@@ -114,17 +114,13 @@ class TemplateFileVisibilityTest(unittest.TestCase):
             self.assertEqual(db.query(TemplateFile).count(), 0)
         self.assertEqual(list(Path(self.upload_directory.name).iterdir()), [])
 
-    def test_only_coordinators_upload_and_admins_cannot_read(self):
+    def test_only_coordinators_upload(self):
         response = self.upload("Students & Lecturers & Collaborators")
         self.assertEqual(response.status_code, 201, response.text)
-        file_id = response.json()["id"]
-        for role in ("student", "lecturer", "collaborator", "admin"):
+        for role in ("student", "lecturer", "collaborator"):
             self.current_role = role
             with self.subTest(role=role):
                 self.assertEqual(self.upload("Students").status_code, 403)
-        self.assertEqual(self.client.get("/api/template-files").status_code, 403)
-        for action in ("view", "download"):
-            self.assertEqual(self.client.get(f"/api/template-files/{file_id}/{action}").status_code, 403)
 
     def test_coordinator_deletion_removes_storage_and_all_role_access(self):
         file_id = self.upload("Students & Lecturers & Collaborators").json()["id"]
@@ -133,7 +129,7 @@ class TemplateFileVisibilityTest(unittest.TestCase):
             file_path = Path(db.get(TemplateFile, file_id).file_path)
             retained_path = Path(db.get(TemplateFile, retained_id).file_path)
 
-        for role in ("student", "lecturer", "collaborator", "admin"):
+        for role in ("student", "lecturer", "collaborator"):
             self.current_role = role
             self.assertEqual(self.client.delete(f"/api/template-files/{file_id}").status_code, 403)
             self.assertTrue(file_path.is_file())

@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { authStorage, studentProfileApi, fypTitleApi, suitabilityApi, applicationApi, templateFileApi, announcementApi, deadlineApi, panelApi, academicProjectApi } from '../services/api';
 import ActivityDeadlineNotice, { ActivityDeadlineReason, InformationNotice } from '../components/ActivityDeadlineNotice.jsx';
-import { ACADEMIC_SUBMISSION_OPTIONS, calendarDeadlineStatus, formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
+import { ACADEMIC_SUBMISSION_OPTIONS, calendarDeadlineStatus, deadlineWindowStatus, formatMalaysiaTime, livePolicyState, useActivityPolicies } from '../services/deadlinePolicy.js';
 import ApplicationRoundStatus from '../components/ApplicationRoundStatus.jsx';
 import { getOwnProposals, useApplicationState } from '../services/applicationState.js';
 import { showAlert, confirmAction } from '../services/appDialogs.js';
 import { focusFirstInvalid, getApiFieldErrors, getFieldValidationMessage } from '../services/formValidation.js';
 import { ProjectCategoryIcon } from '../components/DepartmentTabs.jsx';
-import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+import { Avatar, ProfilePictureViewer, Breadcrumb, Badge, Card, Field, PageHeader, ProgressBar, SectionTitle, StatusPill, Table } from '../components/UI.jsx';
 
 const NO_PROJECT_EXPERIENCE = 'No prior project, internship, or research experience';
 const DASHBOARD_MATCHES_CACHE_KEY = 'studentDashboardMatches';
@@ -56,14 +56,17 @@ function useStudentDashboardProjects(studentId) {
           return;
         }
 
-        const revision = JSON.stringify([nextProfile.updated_at, nextTitles.map(title => [title.id, title.updated_at])]);
+        const eligibleTitles = filterAvailableTitlesByProgramme(nextTitles, nextProfile.programme);
+        // Eligible titles change when places fill or free up, even if no title was edited.
+        const revision = JSON.stringify([nextProfile.updated_at, eligibleTitles.map(title => [title.id, title.updated_at])]);
         setMatchesError('');
-        if (snapshot?.revision === revision && Date.now() - snapshot.savedAt < DASHBOARD_MATCHES_CACHE_MS) return;
+        const snapshotIsUsable = snapshot?.matches?.length || !eligibleTitles.length;
+        if (snapshotIsUsable && snapshot?.revision === revision && Date.now() - snapshot.savedAt < DASHBOARD_MATCHES_CACHE_MS) return;
 
         setMatchesRefreshing(true);
-        const results = nextTitles.length ? await suitabilityApi.getMyProjectSuitability({ summaryLimit: 2 }) : [];
+        const results = eligibleTitles.length ? await suitabilityApi.getMyProjectSuitability({ summaryLimit: 2 }) : [];
         if (!active) return;
-        const titlesById = new Map(nextTitles.map(title => [String(title.id), title]));
+        const titlesById = new Map(eligibleTitles.map(title => [String(title.id), title]));
         const topMatches = results
           .filter(item => Number.isFinite(item.suitability_score) && titlesById.has(String(item.project_id)))
           .sort((left, right) => right.suitability_score - left.suitability_score || left.project_id - right.project_id)
@@ -72,6 +75,11 @@ function useStudentDashboardProjects(studentId) {
             const { id, title, lecturer_name } = titlesById.get(String(item.project_id));
             return { id, title, lecturer_name, score: item.suitability_score };
           });
+        if (eligibleTitles.length && !topMatches.length) {
+          // Open titles exist, so an empty answer is wrong. Try again on the next refresh instead of saving it.
+          setMatchesError('Unable to load project matches.');
+          return;
+        }
         snapshot = { revision, matches: topMatches, savedAt: Date.now() };
         writeSessionCache(cacheKey, snapshot);
         setMatches(topMatches);
@@ -99,7 +107,8 @@ function useStudentDashboardProjects(studentId) {
     };
   }, [cacheKey, studentId]);
 
-  const visibleMatches = (matches ?? []).filter(match => !approvedTitles || approvedTitles.some(title => isSameTitleId(title.id, match.id)));
+  const eligibleTitles = approvedTitles && profile && filterAvailableTitlesByProgramme(approvedTitles, profile.programme);
+  const visibleMatches = (matches ?? []).filter(match => !eligibleTitles || eligibleTitles.some(title => isSameTitleId(title.id, match.id)));
   return { profile, profileError, approvedTitles, matches: visibleMatches, matchesError,
     matchesLoading: !visibleMatches.length && (matchesRefreshing || (matches === null && !matchesError)),
     matchesRefreshing: visibleMatches.length > 0 && (!approvedTitles || matchesRefreshing) && !matchesError,
@@ -126,12 +135,15 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
 
   useEffect(() => {
     if (!currentRound) return;
+    let active = true;
     function refreshDraft() {
-      setDraft({ round: currentRound, choices: readRankingDraftChoices(currentUser, currentRound) || [] });
+      applicationApi.getMyRankingDraft(currentRound).then(saved => {
+        if (active) setDraft({ round: currentRound, choices: saved.choices || readBrowserRankingDraft(currentUser, currentRound) || [] });
+      }).catch(() => { /* Keep the last known draft; rankings still load separately. */ });
     }
     refreshDraft();
-    window.addEventListener('storage', refreshDraft);
-    return () => window.removeEventListener('storage', refreshDraft);
+    window.addEventListener('focus', refreshDraft);
+    return () => { active = false; window.removeEventListener('focus', refreshDraft); };
   }, [currentRound, currentUser]);
 
   const draftChoices = draft?.round === currentRound && !application?.has_title && application?.selected_pathway !== 'pathway2'
@@ -145,7 +157,7 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
   const profileMessage = profileError || (!profile ? 'Loading profile...' : profilePercent < 100 ? 'Required profile fields' : '');
   const rankingMessage = rankingError ? 'Unable to load rankings.'
     : rankingLoading ? 'Loading ranking...'
-    : !submittedCount && draftCount ? 'Draft saved on this device' : '';
+    : !submittedCount && draftCount ? 'Draft saved' : '';
 
   useEffect(() => {
     async function loadProjectInformation() {
@@ -421,7 +433,8 @@ export function StudentDashboard({ setCurrentPage, currentUser }) {
               {matchesLoading && <p className="empty-note">Loading project matches...</p>}
               {matchesRefreshing && <p className="empty-note" role="status">Updating project matches...</p>}
               {matchesError && <p className="empty-note" role="status">{matches.length ? 'Unable to refresh project matches. Showing your last results.' : matchesError}</p>}
-              {!matchesLoading && !matchesError && !matches.length && <p className="empty-note">No scored projects are available yet.</p>}
+              {!matchesLoading && !matchesError && !matches.length && <p className="empty-note">{profile && !profile.programme?.trim()
+                ? 'Add your programme in My Profile to see project matches.' : 'No projects with free places in your department yet.'}</p>}
               {matches.map(project => (
                 <button key={project.id} type="button" className="simple-match-row" onClick={() => setCurrentPage('browseProjectDetail', { titleId: project.id })}>
                   <div>
@@ -505,15 +518,6 @@ function readLocalCache(key, fallback) {
   }
 }
 
-function writeLocalCache(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function removeLocalCache(key) {
   try {
     localStorage.removeItem(key);
@@ -541,18 +545,19 @@ function normalizeRankingChoices(value) {
   });
 }
 
-function readRankingDraftChoices(currentUser, round, { migrateLegacy = false } = {}) {
-  const key = getRankingDraftCacheKey(currentUser, round);
-  let draft = readLocalCache(key, null);
+// Drafts were once kept only in the browser. Read one so it can be moved to the student's account.
+function readBrowserRankingDraft(currentUser, round) {
+  let draft = readLocalCache(getRankingDraftCacheKey(currentUser, round), null);
   if (draft === null && round === 1) {
-    const legacyKey = getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser);
-    draft = readLocalCache(legacyKey, null);
-    if (migrateLegacy && draft !== null && writeLocalCache(key, draft)) {
-      removeLocalCache(legacyKey);
-    }
+    draft = readLocalCache(getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser), null);
   }
   const choices = Array.isArray(draft) ? draft : draft?.choices;
   return Array.isArray(choices) ? normalizeRankingChoices(choices) : null;
+}
+
+function removeBrowserRankingDraft(currentUser, round) {
+  removeLocalCache(getRankingDraftCacheKey(currentUser, round));
+  if (round === 1) removeLocalCache(getStudentScopedCacheKey(RANKING_DRAFT_CACHE_KEY, currentUser));
 }
 
 function filterChoicesByAvailableTitles(choices, titles) {
@@ -1332,6 +1337,13 @@ function convertOwnProposalSubmission(proposal) {
   };
 }
 
+// Shows about the first third, e.g. 23052865 becomes 230*****. Display only: the API still sends the full number.
+function maskMatricNumber(matricNumber) {
+  if (!matricNumber) return '';
+  const visibleLength = Math.round(matricNumber.length / 3);
+  return matricNumber.slice(0, visibleLength) + '*'.repeat(matricNumber.length - visibleLength);
+}
+
 function convertProposalLecturer(lecturer) {
   return {
     id: lecturer.id,
@@ -1364,6 +1376,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   const [rankingSubmission, setRankingSubmission] = useState(null);
   const [choices, setChoices] = useState(() => normalizeRankingChoices([]));
   const [draftSaved, setDraftSaved] = useState(false);
+  const [draftSaving, setDraftSaving] = useState(false);
   const [rankingTitles, setRankingTitles] = useState([]);
   const [rankingPopupMessage, setRankingPopupMessage] = useState('');
   const [rankingError, setRankingError] = useState('');
@@ -1372,17 +1385,13 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankingBlockedByProposal, setRankingBlockedByProposal] = useState(false);
   const [profileMissingFields, setProfileMissingFields] = useState(null);
-  const rankingDraftCacheKey = getRankingDraftCacheKey(currentUser, rankingRound);
   const rankingReady = rankingSubmission?.round === rankingRound && Boolean(rankingRound);
   const submittedRankings = rankingReady ? rankingSubmission.rows : [];
   const savedSubmission = submittedRankings.length > 0;
-  const choicesLocked = savedSubmission || !rankingReady || rankingLoading;
+  const choicesLocked = savedSubmission || !rankingReady || rankingLoading || draftSaving;
 
   function saveRankingDraftChoices(nextChoices) {
-    return writeLocalCache(rankingDraftCacheKey, {
-      choices: normalizeRankingChoices(nextChoices),
-      savedAt: new Date().toISOString(),
-    });
+    return applicationApi.saveMyRankingDraft(nextChoices.map(choice => choice?.id ?? null), rankingRound);
   }
 
   function convertRankingTitle(title, suitabilityMap) {
@@ -1423,9 +1432,10 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       setRankingFieldErrors({});
       setRankingBlockedByProposal(false);
       try {
-        const [profile, existingOwnProposals, approvedTitles, rows] = await Promise.all([
+        const [profile, existingOwnProposals, approvedTitles, rows, accountDraft] = await Promise.all([
           studentProfileApi.getMyProfile(), applicationApi.getMyOwnProposals(),
           fypTitleApi.getApprovedTitlesForStudent(), applicationApi.getMyRankings(rankingRound),
+          applicationApi.getMyRankingDraft(rankingRound),
         ]);
         if (!active) return;
         if (!Array.isArray(rows)) throw new Error('Unable to verify submitted rankings.');
@@ -1441,9 +1451,11 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
         const cachedScores = readSessionCache(SUITABILITY_CACHE_KEY, {});
         const availableTitles = filterAvailableTitlesByProgramme(approvedTitles, profile.programme);
         const titles = availableTitles.map(title => convertRankingTitle(title, cachedScores));
-        const savedDraft = readRankingDraftChoices(currentUser, rankingRound, { migrateLegacy: true });
-        const draft = savedDraft || normalizeRankingChoices([]);
-        let draftPersisted = savedDraft !== null;
+        const browserDraft = !rows.length && !accountDraft.choices ? readBrowserRankingDraft(currentUser, rankingRound) : null;
+        const draft = normalizeRankingChoices(accountDraft.choices
+          || browserDraft?.map(choice => findRankingChoice(choice, approvedTitles) || null));
+        let draftPersisted = Boolean(accountDraft.choices);
+        let draftNeedsSaving = Boolean(browserDraft);
         const pending = readSessionCache(PENDING_RANKING_CHOICE_CACHE_KEY, null);
         if (pending?.student_id === currentUser.id && pending.application_round === rankingRound) {
           const project = !rows.length && isValidPendingRankingChoice(pending)
@@ -1453,10 +1465,21 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
               if (isSameTitleId(findRankingChoice(draft[index], titles)?.id, project.id)) draft[index] = null;
             }
             draft[Number(pending.choice) - 1] = project;
-            draftPersisted = saveRankingDraftChoices(draft);
+            draftNeedsSaving = true;
             setRankingPopupMessage(getPendingRankingMessage(pending));
           }
           sessionStorage.removeItem(PENDING_RANKING_CHOICE_CACHE_KEY);
+        }
+        if (draftNeedsSaving) {
+          try {
+            await saveRankingDraftChoices(draft);
+            draftPersisted = true;
+            if (browserDraft) removeBrowserRankingDraft(currentUser, rankingRound);
+          } catch (error) {
+            draftPersisted = false;
+            if (active) setRankingError(error.message || 'Unable to save your draft.');
+          }
+          if (!active) return;
         }
         setRankingTitles(titles);
         setChoices(draft);
@@ -1476,7 +1499,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
 
     loadRankingPageData();
     return () => { active = false; };
-  }, [rankingDraftCacheKey, rankingRound, currentUser?.id]);
+  }, [rankingRound, currentUser?.id]);
 
   useEffect(() => {
     if (!rankingReady || rankingLoading || typeof rankingPolicy.has_submission !== 'boolean' || rankingPolicy.has_submission === savedSubmission) return;
@@ -1515,7 +1538,7 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
     });
   }
 
-  function handleSaveDraft() {
+  async function handleSaveDraft() {
     if (choicesLocked) return;
     setRankingPopupMessage('');
     setRankingError('');
@@ -1524,12 +1547,16 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       setRankingError('You already submitted the Submit Own FYP Title pathway. Lecturer-posted title ranking is locked.');
       return;
     }
-    if (!saveRankingDraftChoices(choices)) {
-      setRankingError('Unable to save your draft in this browser.');
-      return;
+    setDraftSaving(true);
+    try {
+      await saveRankingDraftChoices(choices);
+      setDraftSaved(true);
+      setRankingPopupMessage('Draft saved successfully.');
+    } catch (error) {
+      setRankingError(error.message || 'Unable to save your draft.');
+    } finally {
+      setDraftSaving(false);
     }
-    setDraftSaved(true);
-    setRankingPopupMessage('Draft saved successfully.');
   }
 
   async function handleSubmitFinalRanking() {
@@ -1577,7 +1604,6 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
       }
 
       const { rankings } = await applicationApi.submitMyRankings(rankedTitleIds, rankingRound);
-      removeLocalCache(rankingDraftCacheKey);
       confirmPathway?.('ranking');
 
       setRankingSubmission({ round: rankingRound, rows: rankings });
@@ -1595,17 +1621,12 @@ export function RankingPage({ setCurrentPage, confirmPathway, currentUser }) {
   async function withdrawRanking() {
     if (!savedSubmission || rankingLoading || !rankingPolicy.can_submit) return;
     if (!(await confirmAction('Withdraw your submitted preference list?', { confirmLabel: 'Withdraw', tone: 'danger' }))) return;
-    const previousChoices = buildChoicesFromRankings(submittedRankings);
-    setDraftSaved(saveRankingDraftChoices(previousChoices));
-    setChoices(previousChoices);
     setRankingLoading(true);
     try {
+      // The server puts the withdrawn choices back into the saved draft.
       const { rankings } = await applicationApi.deleteMyRankings(rankingRound);
-      if (rankings?.length) {
-        const restoredChoices = buildChoicesFromRankings(rankings);
-        setDraftSaved(saveRankingDraftChoices(restoredChoices));
-        setChoices(restoredChoices);
-      }
+      setChoices(buildChoicesFromRankings(rankings?.length ? rankings : submittedRankings));
+      setDraftSaved(Boolean(rankings?.length));
       setRankingSubmission({ round: rankingRound, rows: [] });
       setRankingError('');
       setRankingFieldErrors({});
@@ -1831,6 +1852,13 @@ function PreferenceSelect({ label, value, options, selectedProjects, onChange, e
 }
 
 export function ProfileDocuments({ currentUser }) {
+  const { getPolicy, refresh: refreshPolicies } = useActivityPolicies();
+  const profilePolicy = getPolicy('student_profile');
+  // Only a known closed window locks the form. A failed deadline refresh must not
+  // interrupt typing, because the server checks the window again on every change.
+  const profileWindow = ['Closed', 'Not open yet'].includes(profilePolicy.status)
+    ? profilePolicy.status : deadlineWindowStatus({ ...profilePolicy, status: '' });
+  const profileLocked = profileWindow !== 'Open';
   const profileFormRef = useRef(null);
   const fileInputRef = useRef(null);
   const profilePictureInputRef = useRef(null);
@@ -1927,6 +1955,14 @@ function autoResizeTextarea(textarea) {
     loadProfile();
     loadDocuments();
   }, []);
+
+  useEffect(() => {
+    if (!profileLocked) return;
+    // Unsaved edits can no longer be saved, so show the profile that was saved.
+    loadProfile();
+    setSelectedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [profileLocked]);
 
   useEffect(() => {
     if (!selectedProfilePicture) {
@@ -2060,6 +2096,7 @@ function autoResizeTextarea(textarea) {
 
     setMessage('Profile saved successfully.');
   } catch (err) {
+    if (err.status === 409) refreshPolicies();
     const fields = Object.fromEntries(Object.keys(profileForm).map((field) => [field, field]));
     const inputErrors = getApiFieldErrors(err, fields);
     if (typeof err.detail === 'string' && err.detail.startsWith('Keep your submitted application profile complete: ')) {
@@ -2202,6 +2239,7 @@ function autoResizeTextarea(textarea) {
 
       setMessage('Document uploaded successfully. AI extracted profile information.');
     } catch (err) {
+      if (err.status === 409) refreshPolicies();
       const inputErrors = getApiFieldErrors(err, { file: 'document' });
       if (err.status === 400 && ['Please upload a file.', 'Unsupported file format. Please upload PDF, DOCX, TXT, PNG, JPG, or JPEG only.', 'File size cannot exceed 10 MB.'].includes(err.message)) inputErrors.document = err.message;
       if (inputErrors.document) {
@@ -2238,6 +2276,7 @@ function autoResizeTextarea(textarea) {
 
     setMessage('Document deleted successfully. Profile has been updated based on remaining documents.');
   } catch (err) {
+    if (err.status === 409) refreshPolicies();
     setError(err.message || 'Failed to delete document.');
   } finally {
     setDeletingDocumentId(null);
@@ -2266,10 +2305,17 @@ function autoResizeTextarea(textarea) {
     <div className="page-stack">
       <PageHeader title="My Profile" />
 
+      {profileLocked && <InformationNotice>
+        {profileWindow === 'Closed'
+          ? 'The profile deadline has passed, so your details and documents can no longer be changed. Contact the FYP coordinator if something needs correcting.'
+          : 'You can edit your details and documents once the profile window opens.'}
+      </InformationNotice>}
+
       {error && <div className="form-alert error">{error}</div>}
       {message && <div className="form-alert success">{message}</div>}
       <div className="two-column wide-left student-profile-form-layout" ref={profileFormRef}>
         <Card>
+          <fieldset className="profile-edit-fields" disabled={profileLocked}>
           <div className="form-grid">
             <Field label="Full name" required {...getProfileFieldState('full_name')}>
               <input
@@ -2388,6 +2434,7 @@ function autoResizeTextarea(textarea) {
   </label>
   {profileFieldErrors.project_experience && <small id="profile-experience-error" className="field-error">{profileFieldErrors.project_experience}</small>}
 </div>
+          </fieldset>
 
 <Field label="Upload Documents" error={profileFieldErrors.document} errorId="profile-document-error">
   <div className="upload-documents-layout">
@@ -2398,6 +2445,7 @@ function autoResizeTextarea(textarea) {
   type="file"
   accept=".pdf,.docx,.txt,.png,.jpg,.jpeg"
   onChange={handleDocumentSelection}
+  disabled={profileLocked}
 />
       </div>
 
@@ -2424,7 +2472,7 @@ function autoResizeTextarea(textarea) {
                 type="button"
                 className="uploaded-file-delete-clean"
                 onClick={() => handleDeleteDocument(doc.id)}
-                disabled={deletingDocumentId === doc.id}
+                disabled={profileLocked || deletingDocumentId === doc.id}
                 title="Delete document"
               >
                 ×
@@ -2439,7 +2487,7 @@ function autoResizeTextarea(textarea) {
       type="button"
       className="primary-btn upload-side-btn"
       onClick={handleUploadDocument}
-      disabled={isSaving || isUploading}
+      disabled={profileLocked || isSaving || isUploading}
     >
       {isUploading ? 'Uploading...' : 'Upload'}
     </button>
@@ -2450,7 +2498,7 @@ function autoResizeTextarea(textarea) {
               type="button"
               className="primary-btn"
               onClick={handleSaveProfile}
-              disabled={isSaving || isUploading}
+              disabled={profileLocked || isSaving || isUploading}
             >
               {isSaving ? 'Saving...' : 'Save Profile'}
             </button>
@@ -2546,6 +2594,7 @@ function autoResizeTextarea(textarea) {
               </p>
             </div>
           </Card>
+          {profilePolicy.closes_at && <ActivityDeadlineNotice policy={{ ...profilePolicy, status: profileWindow }} showReason={false} />}
         </aside>
       </div>
 
@@ -3049,7 +3098,7 @@ export function ProposalPage({ setCurrentPage, confirmPathway, currentUser, rout
                         return (
                           <tr key={submission.id} className={isOwnSubmission ? 'proposal-own-submission-row' : undefined}>
                             <td>{index + 1}</td>
-                            <td>{submission.studentMatricNumber || '—'}</td>
+                            <td>{(isOwnSubmission ? submission.studentMatricNumber : maskMatricNumber(submission.studentMatricNumber)) || '—'}</td>
                             <td>{submission.submittedOn}</td>
                             <td><StatusPill status={submission.status === 'Submitted' ? 'Pending' : submission.status} /></td>
                           </tr>

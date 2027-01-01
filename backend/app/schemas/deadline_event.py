@@ -12,7 +12,7 @@ class DeadlineEventCreate(BaseModel):
 
     title: str = Field(..., min_length=1, max_length=255)
     deadline_date: date | None = None
-    activity_id: Literal["lecturer_title_submission", "student_own_title_submission", "student_ranking", "lecturer_ranking_review", "monitoring", "viva", "final_report", "general"] = "general"
+    activity_id: Literal["student_profile", "lecturer_title_submission", "student_own_title_submission", "student_ranking", "lecturer_ranking_review", "monitoring", "viva", "final_report", "general"] = "general"
     application_round: int = Field(default=1, strict=True, ge=1, le=RANKING_ROUNDS[-1])
     project_phase: Literal[1, 2] | None = None
     academic_period_id: int | None = Field(default=None, gt=0)

@@ -234,7 +234,13 @@ class OwnProposalRemovalTest(unittest.TestCase):
         first_round = StudentFypRanking(student_id=self.student.id, fyp_title_id=title.id, rank_position=1)
         closed_round = StudentFypRanking(student_id=self.student.id, fyp_title_id=title.id,
             rank_position=1, application_round=2)
-        self.db.add_all([first_round, closed_round])
+        now = datetime.utcnow()
+        # Only Round 1 is in review. Round 2 has no schedule, so its choice stays closed.
+        self.db.add_all([first_round, closed_round,
+            DeadlineEvent(title='Ranking', activity_id='student_ranking', policy_key='student_ranking:0',
+                opens_at=now - timedelta(days=3), closes_at=now - timedelta(days=2)),
+            DeadlineEvent(title='Review', activity_id='lecturer_ranking_review', policy_key='lecturer_ranking_review:0',
+                opens_at=now - timedelta(days=1), closes_at=now + timedelta(days=1))])
         self.db.commit()
         allocation = self.approve()
         self.assertEqual(self.other.status, 'Rejected')

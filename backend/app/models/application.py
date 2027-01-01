@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from app.db import Base
@@ -25,6 +25,9 @@ class StudentFypRanking(Base):
     review_status = Column(String(20), nullable=False, default="Pending", server_default="Pending")
     reviewed_at = Column(DateTime, nullable=True)
     decision_reason = Column(Text, nullable=True)
+    # A record for display only. Scoring never reads it, so an assigned student
+    # does not affect the EWM comparison of the remaining applicants.
+    approved_score = Column(Integer, nullable=True)
 
     student = relationship("User")
     fyp_title = relationship("FypTitle")
@@ -33,6 +36,23 @@ class StudentFypRanking(Base):
         UniqueConstraint("student_id", "application_round", "rank_position", name="uq_student_round_rank_position"),
         UniqueConstraint("student_id", "application_round", "fyp_title_id", name="uq_student_round_rank_title"),
     )
+
+
+class StudentRankingDraft(Base):
+    """An unsubmitted preference list. Only its student reads it; scoring never does."""
+    __tablename__ = "student_ranking_drafts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    application_round = Column(Integer, nullable=False)
+    # One entry per choice: {"id", "title", "supervisor"}, or None for an empty choice.
+    choices = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("student_id", "application_round", name="uq_student_round_ranking_draft"),
+    )
+
 
 class StudentOwnProposal(Base):
     __tablename__ = "student_own_proposals"

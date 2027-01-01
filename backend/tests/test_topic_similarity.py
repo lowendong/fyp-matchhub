@@ -215,7 +215,7 @@ class TopicSimilarityTest(unittest.TestCase):
         app.include_router(router, prefix="/api")
         app.dependency_overrides[get_db] = lambda: self.db
         with TestClient(app) as client:
-            for user in [self.lecturer, self.student, self.user("Collaborator", UserRole.collaborator), self.user("Admin", UserRole.admin)]:
+            for user in [self.lecturer, self.student, self.user("Collaborator", UserRole.collaborator)]:
                 app.dependency_overrides[get_current_user] = lambda: user
                 self.assertEqual(client.get(f"/api/topic-review/coordinator/proposals/{title.id}").status_code, 403)
             app.dependency_overrides[get_current_user] = lambda: self.coordinator
@@ -315,6 +315,43 @@ class TopicSimilarityTest(unittest.TestCase):
         self.db.refresh(title)
         self.assertEqual(title.status, FypTitleStatus.pending)
         self.assertEqual(self.db.query(TopicClearance).count(), 0)
+
+    def test_coordinator_can_reject_pending_titles_without_a_reason(self):
+        from app.db import get_db
+        from app.routers.auth import get_current_user
+        from app.routers.fyp_titles import router as title_router
+        from app.routers.topic_review import router as topic_router
+
+        app = FastAPI()
+        app.include_router(topic_router, prefix="/api")
+        app.include_router(title_router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: self.db
+        app.dependency_overrides[get_current_user] = lambda: self.coordinator
+        with TestClient(app) as client:
+            for label, fields in (("omitted", {}), ("blank", {"reason": "  "}), ("null", {"reason": None})):
+                with self.subTest(reason=label):
+                    title = self.title(f"Pending title with {label} reason", [1, 0])
+                    self.db.commit()
+                    key = f"lecturer:{title.id}"
+                    topic = self.current(key)
+                    response = client.post(f"/api/topic-review/coordinator/proposals/{key}", json={
+                        "content_hash": topic["content_hash"], "decision": "rejected", **fields,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["decision"], "rejected")
+                    self.db.refresh(title)
+                    self.assertEqual(title.status, FypTitleStatus.rejected)
+                    self.assertIsNone(title.rejection_reason)
+                    audit = self.db.query(TopicClearance).filter_by(topic_key=key).one()
+                    self.assertEqual((audit.decision, audit.reason, audit.reviewer_user_id),
+                                     ("rejected", "", self.coordinator.id))
+
+            legacy = self.title("Pending title for legacy rejection", [1, 0])
+            self.db.commit()
+            response = client.post(f"/api/fyp-titles/coordinator/{legacy.id}/reject")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "rejected")
+            self.assertIsNone(response.json()["rejection_reason"])
 
     def test_missing_or_changed_content_token_prevents_approval(self):
         a=self.title("A", [1, 0]); self.db.commit()

@@ -10,23 +10,23 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
-from sqlalchemy import func
 
 from app.core.config import FREE_TIER_GEMINI_MODEL, gemini_project_key
 from app.models.application import StudentFypRanking, StudentOwnProposal
 from app.models.deadline_event import DeadlineEvent
-from app.models.fyp_title import FypTitle, FypTitleStatus
-from app.models.lecturer_profile import LecturerProfile
 from app.models.panel_assignment import StudentProjectAllocation
 from app.models.student_profile import StudentDocument, StudentProfile
 from app.models.user import UserRole
 from app.services.deadline_policy import ACTIVITIES, activity_state, current_application_round, finalize_expired_applications, has_assigned_title
-from app.services.project_eligibility import department_to_field, get_lecturer_profile_field, title_quota
+from app.services.project_eligibility import available_titles_in_field, department_to_field
 from app.services.suitability_engine import NO_PROJECT_EXPERIENCE, calculate_suitability_batch, is_meaningful_item
 
 
 GUIDE = """FYP MatchHub application guide (based on the implemented application):
 - Complete My Profile, including programme, skills, tools, courses and project experience.
+- The coordinator can set a Student Profile deadline. Outside that window, profile fields
+  and documents cannot be changed; the student should contact the coordinator. Without
+  a Student Profile deadline, the profile can be edited at any time.
 - For lecturer-posted titles, choose up to five distinct approved titles with available
   places from your department and submit via Application. Rank 1 is most preferred.
 - Students can alternatively submit their own title to up to five different lecturers.
@@ -142,25 +142,7 @@ def title_recommendations(db, profile):
         return {"candidates": [], "reason": "Add your programme in My Profile so I can find titles in your department."}
 
     field = department_to_field(profile.programme)
-    allocation_counts = (
-        db.query(StudentProjectAllocation.fyp_title_id.label("title_id"), func.count().label("allocated"))
-        .filter(StudentProjectAllocation.is_active.is_(True), StudentProjectAllocation.fyp_title_id.is_not(None))
-        .group_by(StudentProjectAllocation.fyp_title_id)
-        .subquery()
-    )
-    rows = (
-        db.query(FypTitle, LecturerProfile, func.coalesce(allocation_counts.c.allocated, 0))
-        .outerjoin(LecturerProfile, LecturerProfile.user_id == FypTitle.lecturer_user_id)
-        .outerjoin(allocation_counts, allocation_counts.c.title_id == FypTitle.id)
-        .filter(FypTitle.status == FypTitleStatus.approved)
-        .order_by(FypTitle.id)
-        .all()
-    )
-    available = {}
-    for title, lecturer, allocated in rows:
-        places = title_quota(title) - allocated
-        if places > 0 and get_lecturer_profile_field(lecturer) == field:
-            available[title.id] = (title, places)
+    available = available_titles_in_field(db, field)
     if not available:
         return {"candidates": [], "reason": f"There are currently no approved titles with places available in {field}."}
 
@@ -217,7 +199,7 @@ def build_context(db, user, question="", history=()):
         "has_approved_title": has_assigned_title(db, user.id),
         "application_windows": [{key: value.isoformat() if isinstance(value, datetime) else value
             for key, value in activity_state(db, activity, user.id, application_round=application_round).items()}
-            for activity in ('student_ranking', 'student_own_title_submission', 'lecturer_ranking_review')],
+            for activity in ('student_profile', 'student_ranking', 'student_own_title_submission', 'lecturer_ranking_review')],
         "profile": {key: short(getattr(profile, key)) for key in ("programme", "technical_skills", "tools_proficiency", "completed_courses", "project_experience")} if profile else None,
         "saved_rankings": [{"rank": row.rank_position, "title": short(row.fyp_title.title, 255), "status": row.review_status, "decision_reason": short(row.decision_reason, 500), "required_skills": short(row.fyp_title.required_skills, 500), "preferred_skills": short(row.fyp_title.preferred_skills, 500)} for row in rankings if row.fyp_title],
         "own_proposals": [{"title": short(row.title, 255), "status": row.status, "decision_reason": short(row.decision_reason, 500), "lecturer_feedback": short(row.lecturer_response, 500)} for row in proposals],

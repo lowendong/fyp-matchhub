@@ -32,6 +32,23 @@ class RankingSubmitResponse(BaseModel):
     message: str
     rankings: list[RankingItemResponse]
 
+
+class RankingDraftRequest(BaseModel):
+    application_round: int = Field(ge=1, le=RANKING_ROUNDS[-1])
+    title_ids: list[int | None] = Field(max_length=5)
+
+
+class RankingDraftChoice(BaseModel):
+    id: int
+    title: str
+    supervisor: str | None = None
+
+
+class RankingDraftResponse(BaseModel):
+    application_round: int
+    choices: list[RankingDraftChoice | None] | None = None
+
+
 class OwnProposalCreateRequest(BaseModel):
     lecturer_user_id: int
     application_round: int | None = Field(default=None, ge=1, le=2)

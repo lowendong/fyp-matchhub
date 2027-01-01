@@ -99,7 +99,7 @@ export default function TopicReviewPage({ projectId }) {
     try {
       await topicReviewApi.reviewProposal(topic.key, {
         content_hash: topic.content_hash, review_token: topic.review_token, decision,
-        reason: decision === 'approved' ? 'Approved after reviewing project scope and similarity matches.' : 'Rejected by FYP coordinator.',
+        reason: decision === 'approved' ? 'Approved after reviewing project scope and similarity matches.' : undefined,
       });
       setConfirmation(null);
       await load();

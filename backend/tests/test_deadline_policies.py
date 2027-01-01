@@ -15,12 +15,13 @@ from app.models.lecturer_profile import LecturerProfile
 from app.models.deadline_event import AcademicPeriod, AcademicPeriodMembership, DeadlineEvent, DeadlineScopeState
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.panel_assignment import PanelAssignment, StudentProjectAllocation
-from app.models.student_profile import StudentProfile
+from app.models.student_profile import StudentDocument, StudentProfile
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
-from app.routers import academic_submissions, allocation, application, deadlines, fyp_titles
-from app.seed import seed_default_deadlines
-from app.services.deadline_policy import window_state
+from app.routers import academic_submissions, allocation, application, deadlines, fyp_titles, student_profile
+from app.schemas.auth import UserOut
+from app.seed import seed_demo_users
+from app.services.deadline_policy import activity_state, window_state
 from app.services.deadline_schema import ensure_deadline_policy_schema
 
 NOW = datetime(2026, 10, 2, 4, 0, tzinfo=timezone.utc)  # 12 noon MYT.
@@ -53,7 +54,7 @@ class DeadlinePolicyTest(unittest.TestCase):
             db.commit()
         self.actor_id = self.coordinator_id
         app = FastAPI()
-        for module in (deadlines, application, fyp_titles, academic_submissions, allocation):
+        for module in (deadlines, application, fyp_titles, academic_submissions, allocation, student_profile):
             app.include_router(module.router, prefix='/api')
 
         def database():
@@ -70,6 +71,10 @@ class DeadlinePolicyTest(unittest.TestCase):
         clock = patch('app.services.deadline_policy.utc_now', return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
+        # Approval records a score; these tests check deadlines, not scoring.
+        scores = patch('app.routers.application.generate_allocation', return_value={'allocations': [], 'candidate_scores': []})
+        scores.start()
+        self.addCleanup(scores.stop)
 
     def tearDown(self):
         self.client.close()
@@ -98,6 +103,14 @@ class DeadlinePolicyTest(unittest.TestCase):
             db.query(StudentProjectAllocation).delete()
             db.commit()
 
+    def start_review(self, ranking_policy_id):
+        """Close student ranking now and open the lecturer review window."""
+        self.actor_id = self.coordinator_id
+        closed = self.client.put(f"/api/deadlines/coordinator/{ranking_policy_id}",
+                                 json=self.policy_payload('student_ranking', closes_at=NOW.isoformat()))
+        self.assertEqual(closed.status_code, 200, closed.text)
+        return self.create_policy('lecturer_ranking_review', opens_at=NOW.isoformat())
+
     def ranking_write(self, withdraw=False):
         self.actor_id = self.student_id
         if withdraw:
@@ -116,6 +129,96 @@ class DeadlinePolicyTest(unittest.TestCase):
             'lecturer_user_id': self.lecturer_id, 'title': title,
             'description': 'A student proposed project.', 'outcome': 'An evaluated prototype.',
         })
+
+    def profile_write(self, skills='Python, SQL'):
+        self.actor_id = self.student_id
+        return self.client.put('/api/student/me/profile', json={'technical_skills': skills})
+
+    def saved_skills(self):
+        with self.Session() as db:
+            return db.query(StudentProfile).filter_by(user_id=self.student_id).one().technical_skills
+
+    def test_profile_stays_editable_without_a_profile_deadline(self):
+        self.create_policy('student_ranking', closes_at=NOW.isoformat())
+        self.assertEqual(self.profile_write().status_code, 200)
+        self.assertEqual(self.saved_skills(), 'Python, SQL')
+
+    def test_closed_profile_window_blocks_every_profile_change_but_allows_viewing(self):
+        with self.Session() as db:
+            document = StudentDocument(student_user_id=self.student_id, document_type='cv', original_filename='cv.txt',
+                                       stored_filename='cv.txt', file_path='missing/cv.txt', size_bytes=2, extracted_text='CV')
+            db.add(document)
+            db.commit()
+            document_id = document.id
+        saved = self.create_policy('student_profile', closes_at=NOW.isoformat())
+        self.assertEqual(saved['status'], 'Closed')
+        self.actor_id = self.student_id
+        with patch('app.routers.student_profile.extract_text_from_file') as read, \
+                patch('app.routers.student_profile.extract_student_profile') as extract:
+            blocked = [
+                self.profile_write(),
+                self.client.post('/api/student/me/documents/extract', files={'file': ('new.txt', b'New CV', 'text/plain')}),
+                self.client.delete(f'/api/student/me/documents/{document_id}'),
+            ]
+            read.assert_not_called()
+            extract.assert_not_called()
+        for response in blocked:
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIn('Student Profile: Closed', response.json()['detail'])
+        self.assertEqual(self.saved_skills(), 'Python')
+        self.assertEqual(self.client.get('/api/student/me/profile').status_code, 200)
+        self.assertEqual([row['id'] for row in self.client.get('/api/student/me/documents').json()], [document_id])
+        # The photo is account decoration, not part of the assessed profile.
+        user = UserOut(id=self.student_id, first_name='Student', last_name='Test', email='student@example.com',
+                       role=UserRole.student, is_active=True)
+        with patch('app.routers.student_profile.clear_profile_picture', return_value=user) as clear:
+            self.assertEqual(self.client.delete('/api/student/me/profile-picture').status_code, 200)
+            clear.assert_called_once()
+
+    def test_profile_window_opens_and_can_be_extended(self):
+        saved = self.create_policy('student_profile', opens_at=(NOW + timedelta(minutes=1)).isoformat())
+        early = self.profile_write()
+        self.assertEqual(early.status_code, 409)
+        self.assertIn('Not open yet', early.json()['detail'])
+        self.actor_id = self.coordinator_id
+        opened = self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload('student_profile'))
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(self.profile_write().status_code, 200)
+
+    def test_profile_deadline_is_shown_to_students_and_has_one_window(self):
+        saved = self.create_policy('student_profile', closes_at=NOW.isoformat())
+        duplicate = self.client.post('/api/deadlines/coordinator', json=self.policy_payload('student_profile'))
+        self.assertEqual(duplicate.status_code, 409)
+        rounds = self.client.post('/api/deadlines/coordinator', json=self.policy_payload('student_profile', application_round=2))
+        self.assertEqual(rounds.status_code, 422)
+        self.actor_id = self.student_id
+        listed = self.client.get('/api/deadlines/student').json()
+        self.assertEqual([(row['id'], row['submission_status']) for row in listed], [(saved['id'], None)])
+        self.assertFalse(self.client.get('/api/deadlines/policies/me').json()['student_profile']['can_submit'])
+        self.actor_id = self.lecturer_id
+        self.assertNotIn('student_profile', self.client.get('/api/deadlines/policies/me').json())
+        with self.Session() as db:
+            # Callers may pass the current ranking round; the profile has none.
+            state = activity_state(db, 'student_profile', self.student_id, NOW, application_round=2)
+        self.assertEqual((state['deadline_id'], state['status']), (saved['id'], 'Closed'))
+
+    def test_profile_deadline_can_be_overridden_for_one_cohort(self):
+        self.create_policy('student_profile', closes_at=NOW.isoformat())
+        self.assertEqual(self.profile_write().status_code, 409)
+        self.actor_id = self.coordinator_id
+        period = self.client.post('/api/deadlines/coordinator/periods', json={'semester': 'Sem 2', 'cohort': '2026'}).json()
+        self.client.put('/api/deadlines/coordinator/period-memberships',
+                        json={'user_ids': [self.student_id], 'academic_period_id': period['id']})
+        self.create_policy('student_profile', academic_period_id=period['id'])
+        self.assertEqual(self.profile_write().status_code, 200)
+
+    def test_profile_save_does_not_hold_the_shared_deadline_lock(self):
+        self.create_policy('student_profile')
+        with self.Session() as db:
+            before = db.get(DeadlineScopeState, 0).revision
+        self.assertEqual(self.profile_write().status_code, 200)
+        with self.Session() as db:
+            self.assertEqual(db.get(DeadlineScopeState, 0).revision, before)
 
     def test_own_title_window_controls_new_submission_and_resubmission_but_allows_reviews(self):
         self.prepare_own_proposals()
@@ -398,6 +501,7 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.enable_rankings()
         saved = self.create_policy('student_ranking')
         self.assertEqual(self.ranking_write().status_code, 200)
+        self.start_review(saved['id'])
         self.actor_id = self.lecturer_id
         approved = self.client.post(f'/api/applications/lecturer/titles/{self.title_id}/allocations/{self.student_id}')
         self.assertEqual(approved.status_code, 201, approved.text)
@@ -410,16 +514,25 @@ class DeadlinePolicyTest(unittest.TestCase):
             self.assertEqual(db.query(StudentFypRanking).one().review_status, 'Approved')
             self.assertIsNotNone(db.get(DeadlineScopeState, 0).ranking_locked_at)
 
-    def test_deleting_all_events_does_not_reseed_them_on_restart(self):
-        with self.Session() as db:
-            seed_default_deadlines(db)
-            self.assertEqual(db.query(DeadlineEvent).count(), 4)
-        events = self.client.get('/api/deadlines/coordinator').json()
-        for event in events:
-            self.assertEqual(self.client.delete(f"/api/deadlines/coordinator/{event['id']}").status_code, 204)
+    def test_startup_adds_no_deadlines_and_leaves_every_activity_open(self):
+        self.enable_rankings()
         ensure_deadline_policy_schema(self.engine)
         with self.Session() as db:
-            seed_default_deadlines(db)
+            seed_demo_users(db)
+            self.assertEqual(db.query(DeadlineEvent).count(), 0)
+            for activity, user_id in (
+                ('student_profile', self.student_id), ('student_ranking', self.student_id),
+                ('student_own_title_submission', self.student_id), ('lecturer_title_submission', self.lecturer_id),
+            ):
+                with self.subTest(activity=activity):
+                    self.assertTrue(activity_state(db, activity, user_id, NOW)['can_submit'])
+        self.assertEqual(self.client.get('/api/deadlines/coordinator').json(), [])
+
+    def test_deleted_deadlines_stay_deleted_after_a_restart(self):
+        saved = self.create_policy('student_ranking')
+        self.assertEqual(self.client.delete(f"/api/deadlines/coordinator/{saved['id']}").status_code, 204)
+        ensure_deadline_policy_schema(self.engine)
+        with self.Session() as db:
             self.assertEqual(db.query(DeadlineEvent).count(), 0)
 
     def test_open_and_close_boundaries_control_all_academic_stages(self):
@@ -581,16 +694,62 @@ class DeadlinePolicyTest(unittest.TestCase):
         self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload('student_ranking'))
         self.assertEqual(self.ranking_write().status_code, 200)
 
+    def test_decisions_wait_for_the_review_schedule_so_classmates_can_still_rank(self):
+        self.enable_rankings()
+        with self.Session() as db:
+            classmate = User(first_name='Class', last_name='Mate', email='mate@example.test', password_hash='test', role=UserRole.student)
+            db.add(classmate)
+            db.flush()
+            classmate_id = classmate.id
+            db.add(StudentProfile(user_id=classmate_id, full_name='Class Mate', matric_number='U002',
+                                  programme='Software Engineering', cgpa=3.5, email='mate@example.test',
+                                  tools_proficiency='Python', technical_skills='Python', completed_courses='Programming',
+                                  project_experience='No prior project, internship, or research experience'))
+            db.commit()
+
+        def classmate_ranks():
+            self.actor_id = classmate_id
+            self.client.delete('/api/applications/student/rankings')  # A saved list must be withdrawn before it is sent again.
+            return self.client.post('/api/applications/student/rankings', json={'ranked_title_ids': [self.title_id]})
+
+        def decide(path):
+            self.actor_id = self.lecturer_id
+            return self.client.post(f'/api/applications/lecturer/titles/{self.title_id}/{path}')
+
+        approve, reject = f'allocations/{self.student_id}', f'applicants/{self.student_id}/reject'
+        self.assertEqual(self.ranking_write().status_code, 200)
+        for missing in ('review', 'student ranking'):
+            for path in (approve, reject):
+                with self.subTest(missing=missing, path=path):
+                    refused = decide(path)
+                    self.assertEqual(refused.status_code, 409)
+                    self.assertIn(f'The coordinator must set the Round 1 {missing} deadline first.', refused.json()['detail'])
+                    self.assertEqual(classmate_ranks().status_code, 200)
+            if missing == 'review':
+                review = self.create_policy('lecturer_ranking_review')
+        with self.Session() as db:
+            self.assertIsNone(db.get(DeadlineScopeState, 0).ranking_locked_at)
+        self.actor_id = self.coordinator_id
+        self.assertEqual(self.client.delete(f"/api/deadlines/coordinator/{review['id']}").status_code, 204)
+        self.start_review(self.create_policy('student_ranking')['id'])
+        self.assertEqual(decide(approve).status_code, 201)
+        with self.Session() as db:
+            self.assertIsNotNone(db.get(DeadlineScopeState, 0).ranking_locked_at)
+        self.assertEqual(classmate_ranks().status_code, 409)
+
     def assert_ranked_decision_keeps_rankings_locked(self, approve):
         self.enable_rankings()
         saved = self.create_policy('student_ranking')
         self.assertEqual(self.ranking_write().status_code, 200)
+        review = self.start_review(saved['id'])
         self.actor_id = self.lecturer_id
         path = f'/api/applications/lecturer/titles/{self.title_id}'
         path += f'/allocations/{self.student_id}' if approve else f'/applicants/{self.student_id}/reject'
         decision = self.client.post(path)
         self.assertEqual(decision.status_code, 201 if approve else 200, decision.text)
         self.actor_id = self.coordinator_id
+        # Ranking cannot be extended past the start of a saved review window.
+        self.assertEqual(self.client.delete(f"/api/deadlines/coordinator/{review['id']}").status_code, 204)
         extended = self.client.put(f"/api/deadlines/coordinator/{saved['id']}", json=self.policy_payload('student_ranking',
             closes_at=(NOW + timedelta(days=2)).isoformat()))
         self.assertEqual(extended.status_code, 200, extended.text)

@@ -254,6 +254,17 @@ export const applicationApi = {
     return request(`/applications/student/rankings${applicationRound ? `?application_round=${applicationRound}` : ''}`);
   },
 
+  getMyRankingDraft(applicationRound) {
+    return request(`/applications/student/ranking-draft?application_round=${applicationRound}`, { cache: 'no-store' });
+  },
+
+  saveMyRankingDraft(titleIds, applicationRound) {
+    return request('/applications/student/ranking-draft', {
+      method: 'PUT',
+      body: JSON.stringify({ title_ids: titleIds, application_round: applicationRound }),
+    });
+  },
+
   submitMyRankings(rankedTitleIds, applicationRound) {
     return request('/applications/student/rankings', {
       method: 'POST',

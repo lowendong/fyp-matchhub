@@ -1,9 +1,10 @@
 """Activity policy resolution shared by the API and submission mutations."""
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import re
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -20,6 +21,7 @@ from app.services.application_messages import (
 )
 
 ACTIVITIES = {
+    "student_profile": "Student Profile",
     "lecturer_title_submission": "Supervisor Title Submission",
     "student_own_title_submission": "Student Own Title Submission",
     "student_ranking": "Student Ranking",
@@ -34,6 +36,8 @@ SUBMISSION_ACTIVITIES = {"student_ranking", "student_own_title_submission"}
 REVIEW_ACTIVITIES = {"lecturer_ranking_review"}
 ROUND_ACTIVITIES = {"student_ranking", "lecturer_ranking_review"}
 SINGLE_WINDOW_ACTIVITIES = {"student_own_title_submission"}
+UNFINISHED_RANKING_STATUSES = ("Pending",)
+UNFINISHED_PROPOSAL_STATUSES = ("Submitted", "Pending", "Under Review", "Revision Requested")
 REVIEW_SUBMISSIONS = {
     "lecturer_ranking_review": "student_ranking",
 }
@@ -50,6 +54,14 @@ def aware(value):
 def user_scope(db, user_id):
     membership = db.get(AcademicPeriodMembership, user_id)
     return membership.academic_period_id if membership else 0
+
+
+def scopes_by_student(db, student_ids):
+    """Bulk version of user_scope. A missing student uses the default scope 0."""
+    return dict(
+        db.query(AcademicPeriodMembership.user_id, AcademicPeriodMembership.academic_period_id)
+        .filter(AcademicPeriodMembership.user_id.in_(student_ids)).tuples().all()
+    )
 
 
 def lock_policy_registry(db):
@@ -204,6 +216,39 @@ def current_application_round(db, user_id, now=None):
     return latest_saved_round
 
 
+def current_application_rounds(db, student_ids, now=None):
+    """Bulk version of current_application_round."""
+    now = aware(now or utc_now())
+    student_ids = set(student_ids)
+    if not student_ids:
+        return {}
+    assigned_students = students_with_assigned_title(db, student_ids)
+    rounds = {student_id: current_application_round(db, student_id, now) for student_id in assigned_students}
+    latest_saved_rounds = dict(
+        db.query(StudentFypRanking.student_id, func.max(StudentFypRanking.application_round)).filter(
+            StudentFypRanking.student_id.in_(student_ids),
+            StudentFypRanking.application_round.in_(RANKING_ROUNDS),
+        ).group_by(StudentFypRanking.student_id).tuples().all()
+    )
+    scopes = scopes_by_student(db, student_ids)
+    started = {}
+    for student_id in student_ids - assigned_students:
+        latest_saved_round = latest_saved_rounds.get(student_id) or 1
+        rounds[student_id] = latest_saved_round
+        for application_round in reversed(RANKING_ROUNDS[1:]):
+            if application_round <= latest_saved_round:
+                break
+            # Students in the same academic period and round share one opening time.
+            key = (scopes.get(student_id, 0), application_round)
+            if key not in started:
+                event = resolve_policy(db, "student_ranking", student_id, application_round)
+                started[key] = bool(event and event.opens_at and now >= aware(event.opens_at))
+            if started[key]:
+                rounds[student_id] = application_round
+                break
+    return rounds
+
+
 def previous_review_block_reason(db, user_id, application_round, now):
     previous_round = application_round - 1
     event = resolve_policy(db, "lecturer_ranking_review", user_id, previous_round)
@@ -214,12 +259,28 @@ def previous_review_block_reason(db, user_id, application_round, now):
     return None
 
 
+def review_schedule_block(db, review_event, student_id, application_round, now):
+    """Explain why lecturer decisions cannot start yet, or return None.
+
+    The first decision locks ranking for the whole academic period, so other
+    students must have had their full ranking window before it is allowed.
+    """
+    if not review_event:
+        return "Not configured", f"The coordinator must set the Round {application_round} review deadline first."
+    ranking_event = resolve_policy(db, "student_ranking", student_id, application_round)
+    if not ranking_event or not ranking_event.closes_at:
+        return "Not configured", f"The coordinator must set the Round {application_round} student ranking deadline first."
+    if now < aware(ranking_event.closes_at):
+        return "Not open yet", f"Decisions start after Round {application_round} student ranking closes."
+    return None
+
+
 def activity_state(db, activity_id, user_id, now=None, application_round=None, *, project_phase=1):
     now = aware(now or utc_now())
-    if activity_id in SINGLE_WINDOW_ACTIVITIES:
+    if activity_id not in ROUND_ACTIVITIES:
         application_round = 1
     elif application_round is None:
-        application_round = current_application_round(db, user_id, now) if activity_id in ROUND_ACTIVITIES else 1
+        application_round = current_application_round(db, user_id, now)
     event = resolve_policy(db, activity_id, user_id, application_round, project_phase=project_phase)
     result = {
         "activity_id": activity_id, "deadline_id": event.id if event else None,
@@ -234,6 +295,10 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None, *
         result["project_phase"] = project_phase
     if activity_id in ROUND_ACTIVITIES and application_round > 1 and not event:
         result.update(status="Not configured", can_submit=False, reason=f"Round {application_round} has not been scheduled.")
+    if activity_id in REVIEW_ACTIVITIES and (result["can_submit"] or not event):
+        block = review_schedule_block(db, event, user_id, application_round, now)
+        if block:
+            result.update(status=block[0], can_submit=False, reason=block[1])
     if activity_id in SUBMISSION_ACTIVITIES:
         if has_assigned_title(db, user_id):
             result.update(status="Closed", can_submit=False, allocation_locked=True,
@@ -262,12 +327,21 @@ def activity_state(db, activity_id, user_id, now=None, application_round=None, *
     return result
 
 
-def enforce_activity(db, activity_id, user_id, application_round=None, *, project_phase=1):
-    lock_policy_registry(db)
+def require_open_activity(db, activity_id, user_id, application_round=None, *, project_phase=1):
+    """Reject a closed window without taking the shared policy lock.
+
+    Use this alone when the request may be slow, such as AI document extraction,
+    and changes nothing that other students' applications depend on.
+    """
     state = activity_state(db, activity_id, user_id, application_round=application_round, project_phase=project_phase)
     if not state["can_submit"]:
         raise HTTPException(status_code=409, detail=f"{ACTIVITIES[activity_id]}: {state['status']}. {state['reason']}")
     return state
+
+
+def enforce_activity(db, activity_id, user_id, application_round=None, *, project_phase=1):
+    lock_policy_registry(db)
+    return require_open_activity(db, activity_id, user_id, application_round, project_phase=project_phase)
 
 
 def enforce_review_activity(db, activity_id, student_id, application_round):
@@ -303,6 +377,28 @@ def confirmed_application_for_allocation(allocation, rankings, proposals):
     return source
 
 
+def students_with_unfinished_applications(db):
+    """Select students whose saved results may still need aligning with an allocation."""
+    expired = decision_reason_variants(EXPIRED_DECISION_REASON)
+    return [
+        db.query(model.student_id).filter(or_(
+            status.in_(unfinished),
+            and_(status == "Rejected", model.decision_reason.in_(expired)),
+        )).scalar_subquery()
+        for model, status, unfinished in (
+            (StudentFypRanking, StudentFypRanking.review_status, UNFINISHED_RANKING_STATUSES),
+            (StudentOwnProposal, StudentOwnProposal.status, UNFINISHED_PROPOSAL_STATUSES),
+        )
+    ]
+
+
+def rows_by_student(db, model, student_ids):
+    grouped = defaultdict(list)
+    for row in db.query(model).filter(model.student_id.in_(student_ids)).populate_existing().all():
+        grouped[row.student_id].append(row)
+    return grouped
+
+
 def reconcile_confirmed_application_results(db, student_ids=None):
     """Align unfinished/automatic results with an existing active allocation.
 
@@ -318,17 +414,28 @@ def reconcile_confirmed_application_results(db, student_ids=None):
     query = db.query(StudentProjectAllocation).filter(StudentProjectAllocation.is_active.is_(True))
     if student_ids is not None:
         query = query.filter(StudentProjectAllocation.student_user_id.in_(student_ids))
+    # Most confirmed students have nothing left to align, so only load the others.
+    query = query.filter(or_(*(
+        StudentProjectAllocation.student_user_id.in_(students)
+        for students in students_with_unfinished_applications(db)
+    )))
+    allocations = query.populate_existing().all()
+    if not allocations:
+        return 0
+    allocated_students = {allocation.student_user_id for allocation in allocations}
+    rankings_by_student = rows_by_student(db, StudentFypRanking, allocated_students)
+    proposals_by_student = rows_by_student(db, StudentOwnProposal, allocated_students)
     changed = 0
     ranking_scopes = set()
-    for allocation in query.populate_existing().all():
-        rankings = db.query(StudentFypRanking).filter_by(student_id=allocation.student_user_id).populate_existing().all()
-        proposals = db.query(StudentOwnProposal).filter_by(student_id=allocation.student_user_id).populate_existing().all()
+    for allocation in allocations:
+        rankings = rankings_by_student[allocation.student_user_id]
+        proposals = proposals_by_student[allocation.student_user_id]
         winner = confirmed_application_for_allocation(allocation, rankings, proposals)
         for row in [*rankings, *proposals]:
             proposal = isinstance(row, StudentOwnProposal)
             status_field = "status" if proposal else "review_status"
             saved_status = getattr(row, status_field)
-            pending_statuses = ("Submitted", "Pending", "Under Review", "Revision Requested") if proposal else ("Pending",)
+            pending_statuses = UNFINISHED_PROPOSAL_STATUSES if proposal else UNFINISHED_RANKING_STATUSES
             if saved_status not in pending_statuses and not (
                 saved_status == "Rejected" and decision_message(row.decision_reason) == EXPIRED_DECISION_REASON
             ):
@@ -359,6 +466,19 @@ def reconcile_confirmed_application_results(db, student_ids=None):
     return changed
 
 
+def students_with_assigned_title(db, student_ids):
+    """Bulk version of has_assigned_title."""
+    return {
+        student_id
+        for column, condition in (
+            (StudentProjectAllocation.student_user_id, StudentProjectAllocation.is_active.is_(True)),
+            (StudentOwnProposal.student_id, StudentOwnProposal.status == "Approved"),
+            (StudentFypRanking.student_id, StudentFypRanking.review_status == "Approved"),
+        )
+        for (student_id,) in db.query(column).filter(column.in_(student_ids), condition)
+    }
+
+
 def finalize_expired_applications(db, now=None):
     """Reject unanswered Pathway 1 applications at their student's effective cutoff.
 
@@ -375,18 +495,31 @@ def finalize_expired_applications(db, now=None):
     lock_policy_registry(db)
     changed = 0
     rows = db.query(StudentFypRanking).filter_by(review_status="Pending").populate_existing().all()
+    if not rows:
+        return 0
+    student_ids = {row.student_id for row in rows}
+    assigned_students = students_with_assigned_title(db, student_ids)
+    scopes = scopes_by_student(db, student_ids)
+    events = {}
+    expired_scopes = set()
     for row in rows:
-        if has_assigned_title(db, row.student_id):
+        if row.student_id in assigned_students:
             # Confirmed assignments and approvals outrank deadline expiry.
             continue
-        event = resolve_policy(db, "lecturer_ranking_review", row.student_id, row.application_round)
+        # Students in the same academic period and round share one deadline.
+        key = (scopes.get(row.student_id, 0), row.application_round)
+        if key not in events:
+            events[key] = resolve_policy(db, "lecturer_ranking_review", row.student_id, row.application_round)
+        event = events[key]
         if not event or not event.closes_at or now < aware(event.closes_at):
             continue
         row.review_status = "Rejected"
         row.reviewed_at = aware(event.closes_at)
         row.decision_reason = EXPIRED_DECISION_REASON
-        lock_rankings_after_decision(db, user_scope(db, row.student_id))
+        expired_scopes.add(key[0])
         changed += 1
+    for scope in expired_scopes:
+        lock_rankings_after_decision(db, scope)
     db.flush()
     return changed
 

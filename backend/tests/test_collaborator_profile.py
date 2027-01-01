@@ -67,7 +67,7 @@ class CollaboratorProfileTest(unittest.TestCase):
 
     def test_save_reload_name_sync_and_email_cannot_be_changed(self):
         values = dict(full_name="Dr Aisha Nur Rahman", organization="Community Farm", job_title="Project Advisor", phone_number="0123456789", organization_address="Kuala Lumpur", availability="Tuesday, 2 PM", expertise="Web applications\nCommunity research")
-        response = self.client.put(self.path, json={**values, "email": "changed@example.test", "user_id": self.ids["Other"], "role": "admin"})
+        response = self.client.put(self.path, json={**values, "email": "changed@example.test", "user_id": self.ids["Other"], "role": "coordinator"})
         self.assertEqual(response.status_code, 200)
         for key, value in values.items():
             self.assertEqual(response.json()[key], value)
@@ -101,7 +101,7 @@ class CollaboratorProfileTest(unittest.TestCase):
 
     def test_role_and_auth_checks_apply_to_every_operation(self):
         operations = [("get", "", {}), ("put", "", {"json": {"organization": "Forbidden"}}), ("post", "/picture", {"files": {"file": ("photo.png", self.png_bytes(), "image/png")}}), ("delete", "/picture", {})]
-        for name in ("student", "lecturer", "coordinator", "admin"):
+        for name in ("student", "lecturer", "coordinator"):
             self.current_id = self.ids[name]
             for method, suffix, kwargs in operations:
                 self.assertEqual(getattr(self.client, method)(self.path + suffix, **kwargs).status_code, 403)

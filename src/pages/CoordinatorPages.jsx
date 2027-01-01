@@ -1,7 +1,6 @@
 import TopicReviewPage from './TopicReviewPage.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { auditLog, pendingTitles, users } from '../data/mockData.js';
-import { Breadcrumb, Badge, Card, Field, PageHeader, ScoreRing, SectionTitle, StatCard, StatusPill, Table } from '../components/UI.jsx';
+import { Breadcrumb, Badge, Card, Field, SectionTitle, Table } from '../components/UI.jsx';
 import { announcementApi, fypTitleApi, templateFileApi } from '../services/api';
 import { focusFirstInvalid, getApiFieldErrors } from '../services/formValidation.js';
 
@@ -503,72 +502,3 @@ export function CoordinatorAnnouncementsPage() {
 }
 
 export { default as PanelAssignmentPage } from './PanelAssignmentPage.jsx';
-
-export function UserAccountsPage() {
-  return (
-    <div className="project-browser-page coordinator-module-page">
-      <CoordinatorHeroHeader
-        title="Users"
-        breadcrumb="⌂ FYP Coordinator • Users"
-        action={<button className="primary-btn">Add User</button>}
-      />
-      <section className="project-browser-content coordinator-module-content">
-        <Card>
-          <Table
-            columns={['Name', 'Email', 'Role', 'Status', 'Action']}
-            rows={users}
-            renderRow={(user) => (
-              <tr key={user.email}>
-                <td><strong>{user.name}</strong></td>
-                <td>{user.email}</td>
-                <td><Badge tone="blue">{user.role}</Badge></td>
-                <td><StatusPill status={user.status} /></td>
-                <td><button className="secondary-btn small">Edit</button></td>
-              </tr>
-            )}
-          />
-        </Card>
-      </section>
-    </div>
-  );
-}
-
-export function AdminDashboard({ setCurrentPage }) {
-  return (
-    <div className="page-stack">
-      <PageHeader
-        eyebrow="System Administration"
-        title="Maintain accounts, settings, and system records"
-        description="Admin view for technical maintenance, user account control, and audit trail monitoring."
-        action={<button className="primary-btn" onClick={() => setCurrentPage('users')}>Manage Users</button>}
-      />
-      <div className="stats-grid four">
-        <StatCard label="Active users" value="184" helper="All roles" tone="blue" />
-        <StatCard label="Pending collaborators" value="2" helper="Need verification" tone="amber" />
-        <StatCard label="System records" value="1,246" helper="Audit entries" tone="purple" />
-        <StatCard label="Storage usage" value="38%" helper="Document uploads" tone="green" />
-      </div>
-      <RecordsPage compact />
-    </div>
-  );
-}
-
-export function RecordsPage({ compact = false }) {
-  return (
-    <Card>
-      {!compact && <PageHeader eyebrow="Audit Trail" title="System records" description="Important actions are recorded to improve transparency and traceability." />}
-      <Table
-        columns={['Action', 'Actor', 'Module', 'Date']}
-        rows={auditLog}
-        renderRow={(log) => (
-          <tr key={`${log.action}-${log.date}`}>
-            <td><strong>{log.action}</strong></td>
-            <td>{log.actor}</td>
-            <td>{log.module}</td>
-            <td>{log.date}</td>
-          </tr>
-        )}
-      />
-    </Card>
-  );
-}

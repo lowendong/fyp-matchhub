@@ -92,7 +92,7 @@ def event_out(db, event, user=None, *, reopen_schedule_reason=None, project_phas
             ).filter(AcademicProjectSubmission.project_phase.in_(project_phases)).first()
         else:
             submitted = None
-        result["submission_status"] = ("Submitted" if submitted else "Not submitted") if event.activity_id not in {"general", *REVIEW_SUBMISSIONS} else None
+        result["submission_status"] = ("Submitted" if submitted else "Not submitted") if event.activity_id not in {"general", "student_profile", *REVIEW_SUBMISSIONS} else None
     return result
 
 
@@ -323,7 +323,7 @@ def my_activity_policies(current_user: User = Depends(get_current_user), db: Ses
         raise HTTPException(status_code=403, detail="Only student and lecturer accounts have submission policies.")
     finalize_expired_applications(db)
     db.commit()
-    activities = ["lecturer_title_submission"] if role == "lecturer" else ["student_ranking", "student_own_title_submission", *ACADEMIC_SUBMISSION_TYPES]
+    activities = ["lecturer_title_submission"] if role == "lecturer" else ["student_profile", "student_ranking", "student_own_title_submission", *ACADEMIC_SUBMISSION_TYPES]
     policies = {activity: activity_state(db, activity, current_user.id) for activity in activities}
     if role == "student":
         policies["academic_projects"] = {

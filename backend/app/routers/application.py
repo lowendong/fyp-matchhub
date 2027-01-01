@@ -6,13 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from PIL import Image
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.services.upload_storage import read_upload, upload_response
 from app.models.application import (
     DEFAULT_PROPOSAL_QUOTA, INACTIVE_OWN_PROPOSAL_STATUSES, PENDING_OWN_PROPOSAL_STATUSES, RANKING_ROUNDS,
-    OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal,
+    OwnProposalApprovalSetting, StudentFypRanking, StudentOwnProposal, StudentRankingDraft,
 )
 from app.models.fyp_title import FypTitle, FypTitleStatus
 from app.models.lecturer_profile import LecturerProfile
@@ -28,6 +29,8 @@ from app.schemas.application import (
     OwnProposalResponse,
     OwnProposalReviewRequest,
     ProposalLecturerResponse,
+    RankingDraftRequest,
+    RankingDraftResponse,
     RankingSubmitRequest,
     RankingSubmitResponse,
 )
@@ -271,14 +274,32 @@ def get_lecturer_or_404(db: Session, lecturer_user_id: int) -> User:
         raise HTTPException(status_code=404, detail="Lecturer not found.")
 
     return lecturer
+def title_supervisor_name(title: FypTitle | None):
+    if not title or not title.lecturer:
+        return None
+    return " ".join(
+        part for part in (title.lecturer.first_name, title.lecturer.last_name) if part
+    ).strip() or title.lecturer.email
+
+
+def get_ranking_draft(db: Session, student_id: int, application_round: int):
+    return db.query(StudentRankingDraft).filter_by(
+        student_id=student_id, application_round=application_round,
+    ).first()
+
+
+def store_ranking_draft(db: Session, student_id: int, application_round: int, choices: list):
+    draft = get_ranking_draft(db, student_id, application_round)
+    if not draft:
+        draft = StudentRankingDraft(student_id=student_id, application_round=application_round)
+        db.add(draft)
+    draft.choices = choices + [None] * (5 - len(choices))
+    return draft
+
+
 def build_ranking_response(ranking: StudentFypRanking, db: Session | None = None):
     title = ranking.fyp_title
-
-    lecturer_name = None
-    if title and title.lecturer:
-        lecturer_name = " ".join(
-            part for part in (title.lecturer.first_name, title.lecturer.last_name) if part
-        ).strip() or title.lecturer.email
+    lecturer_name = title_supervisor_name(title)
 
     return {
         "id": ranking.id,
@@ -367,6 +388,51 @@ def get_my_application_state(
             "proposals": [build_own_proposal_response(p, db=db) for p in proposals if p.application_round == number],
         } for number in RANKING_ROUNDS],
     }
+
+
+@router.get("/student/ranking-draft", response_model=RankingDraftResponse)
+def get_my_ranking_draft(
+    application_round: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_student(current_user)
+    draft = get_ranking_draft(db, current_user.id, application_round)
+    return {"application_round": application_round, "choices": draft.choices if draft else None}
+
+
+@router.put("/student/ranking-draft", response_model=RankingDraftResponse)
+def save_my_ranking_draft(
+    payload: RankingDraftRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ensure_student(current_user)
+    application_round = payload.application_round
+    if db.query(StudentFypRanking.id).filter_by(
+        student_id=current_user.id, application_round=application_round,
+    ).first():
+        raise HTTPException(409, "Withdraw your submitted preference list before editing it.")
+    title_ids = [title_id for title_id in payload.title_ids if title_id is not None]
+    if len(set(title_ids)) != len(title_ids):
+        raise HTTPException(400, "Duplicate FYP titles are not allowed in ranking.")
+
+    # A title may stop being available after it was saved, so keep choices already in the draft.
+    draft = get_ranking_draft(db, current_user.id, application_round)
+    known = {choice["id"]: choice for choice in (draft.choices if draft else []) if choice}
+    for title in db.query(FypTitle).filter(FypTitle.id.in_(title_ids), FypTitle.status == "approved").all():
+        known[title.id] = {"id": title.id, "title": title.title, "supervisor": title_supervisor_name(title)}
+    if any(title_id not in known for title_id in title_ids):
+        raise HTTPException(400, "A selected FYP title is no longer available. Select another title.")
+
+    store_ranking_draft(db, current_user.id, application_round, [known.get(title_id) for title_id in payload.title_ids])
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Your draft was just saved on another device. Save it again to replace it.") from exc
+    saved = get_ranking_draft(db, current_user.id, application_round)
+    return {"application_round": application_round, "choices": saved.choices if saved else None}
 
 
 @router.post("/student/rankings", response_model=RankingSubmitResponse)
@@ -467,6 +533,10 @@ def submit_my_rankings(
         db.add(ranking)
         new_rankings.append(ranking)
 
+    # The submitted list replaces the draft.
+    db.query(StudentRankingDraft).filter_by(
+        student_id=current_user.id, application_round=application_round,
+    ).delete()
     db.commit()
 
     for ranking in new_rankings:
@@ -493,6 +563,14 @@ def delete_my_rankings(
         student_id=current_user.id, application_round=application_round,
     )
     withdrawn = [build_ranking_response(row) for row in rankings.order_by(StudentFypRanking.rank_position).all()]
+    if withdrawn:
+        # Return the withdrawn choices to the draft so the student can edit them.
+        choices = [None] * 5
+        for item in withdrawn:
+            choices[item["rank_position"] - 1] = {
+                "id": item["fyp_title_id"], "title": item["project_title"], "supervisor": item["supervisor_name"],
+            }
+        store_ranking_draft(db, current_user.id, application_round, choices)
     deleted_count = rankings.delete()
 
     db.commit()
@@ -1253,7 +1331,9 @@ def get_lecturer_title_applicants(
             applicant_dict["application_round"],
         )
 
-        applicant_dict["allocation_score"] = allocation_score_map.get(key, 0)
+        # Decided applicants are no longer scored: None means "no current score", not 0%.
+        applicant_dict["allocation_score"] = allocation_score_map.get(key)
+        applicant_dict["approved_score"] = ranking.approved_score
         applicant_dict["suitability_score"] = suitability_score_map.get(key, 0)
 
         allocation_detail = allocation_detail_map.get(key, {})
@@ -1332,6 +1412,12 @@ def approve_ranked_title_student(
     application_round: int | None = None,
 ):
     ensure_lecturer(current_user)
+    # Read the score before the commit and lock below, so slow scoring does not hold
+    # the lock and the checks after it still see the latest data.
+    scores = {
+        (item["student_id"], item["fyp_title_id"], item.get("application_round", 1)): item["allocation_score"]
+        for item in generate_allocation(db=db, lecturer_user_id=current_user.id).get("candidate_scores", [])
+    }
     refresh_application_deadlines(db)
     lock_policy_registry(db)
     application_round = application_round_for(db, student_id, application_round)
@@ -1393,6 +1479,7 @@ def approve_ranked_title_student(
         ranking.review_status = "Approved"
         ranking.reviewed_at = datetime.utcnow()
         ranking.decision_reason = "Approved by supervisor."
+        ranking.approved_score = scores.get((student_id, title_id, application_round))
         close_other_applications(db, student.id, approved_ranking_id=ranking.id)
         db.commit()
         db.refresh(allocation)
@@ -1450,6 +1537,7 @@ def remove_ranked_title_student(
     # Retain the fact that review started, so removal does not reopen ranking edits.
     ranking.reviewed_at = datetime.utcnow()
     ranking.decision_reason = "Approval removed by supervisor."
+    ranking.approved_score = None
     db.flush()
     for choice in rankings:
         if (choice.application_round == application_round and choice.review_status == "Rejected"

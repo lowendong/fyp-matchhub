@@ -62,7 +62,7 @@ class AnnouncementDeletionTest(unittest.TestCase):
     def test_only_coordinators_can_delete_and_deleted_record_stays_absent(self):
         target = self.create("Delete this notice")
         retained = self.create("Keep this notice")
-        for role in ("student", "lecturer", "collaborator", "admin"):
+        for role in ("student", "lecturer", "collaborator"):
             self.current_role = role
             with self.subTest(role=role):
                 self.assertEqual(self.client.delete(f"/api/announcements/coordinator/{target}").status_code, 403)

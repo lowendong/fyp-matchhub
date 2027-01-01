@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from app.core.config import DEFAULT_TOPIC_MODEL, get_settings
+from app.services.skill_list import skill_list_score
 
 COMMON_EMPTY_VALUES = {
     "nil",
@@ -39,6 +40,10 @@ SHORT_TECH_TERMS = {
 }
 
 NO_PROJECT_EXPERIENCE = "No prior project, internship, or research experience"
+
+# A MiniLM score below this is not a match. It is used only for names that are
+# not in the skill list. Measured with computing pairs from SkillMatch-1K.
+MINILM_CUT_OFF = 38
 
 
 SUITABILITY_COMPONENT_KEYS = (
@@ -321,6 +326,19 @@ def calculate_semantic_similarity(student_text: str, project_text: str, *, encod
     return max(0, min(100, score))
 
 
+def score_item_pair(project_item: str, student_item: str, text_score: int, cut_off: int) -> int:
+    list_score = skill_list_score(project_item, student_item)
+    if list_score is not None:
+        return list_score
+
+    # If the exact/contained term is found, treat it as full match.
+    # Example: project item "unity", student item "unity xr toolkit"
+    if direct_text_match(project_item, student_item):
+        return 100
+
+    return text_score if text_score >= cut_off else 0
+
+
 def calculate_item_level_matches(project_items: list[str], student_items: list[str], *, encode=encode_suitability_texts) -> dict:
     if not project_items or not student_items:
         return {
@@ -332,62 +350,42 @@ def calculate_item_level_matches(project_items: list[str], student_items: list[s
 
     embeddings = encode(project_items + student_items)
     if embeddings is None:
-        matches = []
-        for project_item in project_items:
-            scored = [
-                (
-                    100 if direct_text_match(project_item, student_item)
-                    else lexical_similarity(project_item, student_item),
-                    student_item,
-                )
-                for student_item in student_items
-            ]
-            best_score, best_student_item = max(scored, key=lambda item: item[0])
-            matches.append({
-                "project_item": project_item,
-                "best_student_item": best_student_item,
-                "score": best_score,
-            })
-        return {
-            "score": round(sum(item["score"] for item in matches) / len(project_items)),
-            "matched_count": len([item for item in matches if item["score"] > 0]),
-            "total_count": len(project_items),
-            "matches": matches,
-        }
-
-    project_embeddings = embeddings[:len(project_items)]
-    student_embeddings = embeddings[len(project_items):]
-
-    similarity_matrix = cosine_similarity(project_embeddings, student_embeddings)
+        # The cut-off was measured for MiniLM only, so word overlap does not use it.
+        cut_off = 0
+        text_scores = [
+            [lexical_similarity(project_item, student_item) for student_item in student_items]
+            for project_item in project_items
+        ]
+    else:
+        cut_off = MINILM_CUT_OFF
+        similarity_matrix = cosine_similarity(
+            embeddings[:len(project_items)],
+            embeddings[len(project_items):],
+        )
+        text_scores = [
+            [max(0, min(100, round(float(similarity) * 100))) for similarity in row]
+            for row in similarity_matrix
+        ]
 
     matches = []
-    total_score = 0
 
-    for project_index, project_item in enumerate(project_items):
-        best_student_index = int(np.argmax(similarity_matrix[project_index]))
-        best_student_item = student_items[best_student_index]
-
-        best_score = round(float(similarity_matrix[project_index][best_student_index]) * 100)
-        best_score = max(0, min(100, best_score))
-
-        # If the exact/contained term is found, treat it as full match.
-        # Example: project item "unity", student item "unity xr toolkit"
-        if direct_text_match(project_item, best_student_item):
-            best_score = 100
-
-        total_score += best_score
-
+    for project_item, row in zip(project_items, text_scores):
+        best_score, best_student_item = max(
+            (
+                (score_item_pair(project_item, student_item, text_score, cut_off), student_item)
+                for student_item, text_score in zip(student_items, row)
+            ),
+            key=lambda pair: pair[0],
+        )
         matches.append({
             "project_item": project_item,
-            "best_student_item": best_student_item,
+            "best_student_item": best_student_item if best_score > 0 else None,
             "score": best_score,
         })
 
-    final_score = round(total_score / len(project_items)) if project_items else 0
-
     return {
-        "score": final_score,
-        "matched_count": len([item for item in matches if item["score"] > 0]),
+        "score": round(sum(match["score"] for match in matches) / len(project_items)),
+        "matched_count": len([match for match in matches if match["score"] > 0]),
         "total_count": len(project_items),
         "matches": matches,
     }
@@ -401,8 +399,9 @@ def calculate_category_match(project_items: list[str], student_items: list[str],
         "matched": [
             f"{match['project_item']} → {match['best_student_item']} ({match['score']}%)"
             for match in result["matches"]
+            if match["score"] > 0
         ],
-        "missing": [],
+        "missing": [match["project_item"] for match in result["matches"] if match["score"] == 0],
         "matched_count": result["matched_count"],
         "total_count": result["total_count"],
         "matches": result["matches"],
@@ -726,9 +725,12 @@ def calculate_suitability(student_profile, project, *, encode=None) -> dict:
         best_explanations = category_matches[:6]
 
         for match in best_explanations:
-            explanation.append(
-                f"{match['project_item']} matched with {match['best_student_item']} ({match['score']}%)."
-            )
+            if match["score"] > 0:
+                explanation.append(
+                    f"{match['project_item']} matched with {match['best_student_item']} ({match['score']}%)."
+                )
+            else:
+                explanation.append(f"{match['project_item']}: no match found in your profile.")
 
     result = {
         "project_id": project.id,

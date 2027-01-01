@@ -54,17 +54,6 @@ export function PageHeader({ eyebrow, title, description, action, backAction }) 
   );
 }
 
-export function StatCard({ label, value, helper, tone = 'blue' }) {
-  return (
-    <Card className="stat-card">
-      <div className={`stat-dot ${tone}`} />
-      <p>{label}</p>
-      <strong>{value}</strong>
-      {helper && <span>{helper}</span>}
-    </Card>
-  );
-}
-
 export function ProgressBar({ value = 0, label }) {
   const safeValue = Math.max(0, Math.min(100, value));
   return (
@@ -272,14 +261,6 @@ export function StatusPill({ status }) {
   if (['draft'].some((x) => value.includes(x))) tone = 'purple';
   if (['not open yet', 'policy unavailable'].includes(value)) tone = 'amber';
   return <Badge tone={tone}>{status}</Badge>;
-}
-
-export function ScoreRing({ value }) {
-  return (
-    <div className="score-ring" style={{ '--score': `${value}%` }}>
-      <span>{value}</span>
-    </div>
-  );
 }
 
 export function EmptyState({ title, description }) {

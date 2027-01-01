@@ -23,15 +23,12 @@ import {
   LecturerEvaluationPage,
 } from './pages/LecturerPages.jsx';
 import {
-  AdminDashboard,
   CoordinatorDashboard,
   CoordinatorFilesPage,
   CoordinatorAnnouncementsPage,
   DeadlinePage,
   PanelAssignmentPage,
-  RecordsPage,
   TitleReviewPage,
-  UserAccountsPage,
 } from './pages/CoordinatorPages.jsx';
 import { CollaboratorProfile, CollaboratorProposals } from './pages/CollaboratorPages.jsx';
 import { StudentCollaboratorPage, LecturerCollaboratorsPage, CoordinatorCollaboratorsPage } from './pages/CollaboratorRequestPages.jsx';
@@ -192,12 +189,6 @@ export default function App() {
         return <CoordinatorAnnouncementsPage {...pageProps} />;
       case 'panelAssignment':
         return <PanelAssignmentPage {...pageProps} />;
-      case 'users':
-        return <UserAccountsPage {...pageProps} />;
-      case 'adminDashboard':
-        return <AdminDashboard {...pageProps} />;
-      case 'records':
-        return <RecordsPage {...pageProps} />;
       case 'collaboratorDashboard':
       case 'collaboratorProposals':
         return (currentUser?.role || activeRole) === 'lecturer'

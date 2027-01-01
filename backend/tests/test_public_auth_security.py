@@ -89,13 +89,26 @@ class PublicAuthSecurityTest(unittest.TestCase):
                 with self.session() as db:
                     self.assertEqual(db.get(User, original_id).password_hash, self.old_hash)
 
-    def test_public_sign_up_allows_students_and_blocks_staff_and_unapproved_collaborators(self):
-        self.assertEqual(self.registration("new@example.com", UserRole.student).status_code, 201)
-        for role in (UserRole.lecturer, UserRole.coordinator, UserRole.admin, UserRole.collaborator):
+    def test_public_sign_up_allows_student_and_academic_roles_with_matching_login(self):
+        expected_accounts = {}
+        for role in (UserRole.student, UserRole.lecturer, UserRole.coordinator):
             with self.subTest(role=role):
-                self.assertEqual(self.registration(f"{role.value}@example.com", role).status_code, 403)
+                email = f"new-{role.value}@example.com"
+                expected_accounts[email] = role
+                result = self.registration(email, role)
+                self.assertEqual(result.status_code, 201, result.text)
+                self.assertEqual(result.json()["user"]["role"], role.value)
+                login = self.login(email, role)
+                self.assertEqual(login.status_code, 200, login.text)
+                self.assertEqual(login.json()["user"]["id"], result.json()["user"]["id"])
+
+        # A collaborator needs an approved email address, and "admin" is not a role.
+        self.assertEqual(self.registration("collaborator@example.com", UserRole.collaborator).status_code, 403)
+        self.assertEqual(self.client.post("/auth/register", json={
+            "first_name": "New", "last_name": "Account", "email": "admin@example.com", "role": "admin", "password": PASSWORD,
+        }).status_code, 422)
         with self.session() as db:
-            self.assertEqual(db.scalars(select(User.email)).all(), ["new@example.com"])
+            self.assertEqual(dict(db.execute(select(User.email, User.role)).all()), expected_accounts)
 
     def test_a_password_from_the_previous_longer_signup_limit_still_works(self):
         email = "legacy@example.com"

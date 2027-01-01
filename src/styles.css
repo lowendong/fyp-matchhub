@@ -6199,6 +6199,9 @@ p { line-height: 1.55; }
 .lecturer-create-form-card {
   max-width: 1120px;
 }
+.lecturer-create-form-card .form-grid > .field {
+  align-content: start;
+}
 .lecturer-project-list-page .table-shell td:nth-child(2) {
   min-width: 330px;
 }
@@ -10138,9 +10141,23 @@ p { line-height: 1.55; }
   font-size: 0.76rem;
   font-weight: 650;
 }
+.collaborator-projects-card .collaborator-progress-line h4 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 0.88rem;
+  font-weight: 650;
+}
 .collaborator-projects-card .collaborator-progress-track {
   height: 5px;
   margin-top: 7px;
+}
+.collaborator-phase-progress {
+  margin-top: 16px;
+}
+.collaborator-phase-progress + .collaborator-phase-progress {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid #e8edf4;
 }
 .collaborator-projects-card .collaborator-milestone-list {
   gap: 8px;
@@ -13469,6 +13486,17 @@ textarea {
   min-width: 0;
 }
 
+.profile-edit-fields { display: contents; }
+
+.student-profile-form-layout input:disabled,
+.student-profile-form-layout textarea:disabled,
+.student-profile-form-layout select:disabled {
+  background: #f1f5f9;
+  color: #475569;
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .student-profile-form-layout input,
 .student-profile-form-layout textarea,
 .student-profile-form-layout select {
@@ -15310,6 +15338,7 @@ textarea {
 
 .applicant-allocation-cell .progress-meta {
   justify-content: flex-end;
+  gap: 8px;
   margin-bottom: 5px;
   font-size: 0.78rem;
 }
@@ -15599,7 +15628,7 @@ textarea {
 .activity-deadline-reason { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 100%; min-height: 48px; padding: 12px 14px; border: 1px solid #d4e5ff; border-radius: 8px; background: #eff6ff; color: #1e40af; font-size: 13px; font-weight: 400; line-height: 1.5; }
 .activity-deadline-reason .deadline-reason-icon { flex-shrink: 0; color: #2563eb; }
 .activity-deadline-reason > span { min-width: 0; }
-.academic-form-status > .activity-deadline-hint { margin: 0; }
+.academic-form-status > .activity-deadline-hint, .student-profile-sidebar > .activity-deadline-hint { margin: 0; }
 .academic-form-status .deadline-hint-item:first-child::before { content: none; }
 .lecturer-title-form-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
 .lecturer-title-form-footer > .sticky-actions { margin-top: 0; margin-left: auto; flex-shrink: 0; }
@@ -15678,7 +15707,6 @@ textarea {
   text-align: left;
 }
 /* These forms use outlines for visual feedback; keep hints for screen readers. */
-.lecturer-create-title-page .field small.field-error,
 .refined-proposal-form-card .field small.field-error,
 .collaboration-contact-form .field .field-error,
 .coordinator-file-upload-clean-card :is(.field, .file-visibility-field) .field-error {

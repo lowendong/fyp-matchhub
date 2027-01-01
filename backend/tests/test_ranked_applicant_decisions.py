@@ -40,6 +40,9 @@ class RankedApplicantDecisionsTest(unittest.TestCase):
         self.other_choice = self.rank(self.student, self.other_title, 2)
         self.rank(self.other_student, self.title, 1)
         self.db.commit()
+        # Decisions need a closed ranking window and an open review window.
+        self.closed_ranking_deadline()
+        self.review_deadline(datetime(2099, 1, 1, tzinfo=timezone.utc), opens=datetime(2020, 1, 2, tzinfo=timezone.utc))
 
         self.actor = self.lecturer
         app = FastAPI()
@@ -246,7 +249,19 @@ class RankedApplicantDecisionsTest(unittest.TestCase):
         self.assertIn("::CV.pdf", row["uploaded_documents"])
         self.assertEqual(len(self.applicants()), 2)
 
+    def closed_ranking_deadline(self, application_round=1):
+        self.db.add(DeadlineEvent(
+            title="Student ranking", activity_id="student_ranking", application_round=application_round,
+            policy_key=policy_key("student_ranking", 0, application_round),
+            opens_at=datetime(2020, 1, 1, tzinfo=timezone.utc), closes_at=datetime(2020, 1, 2, tzinfo=timezone.utc),
+        ))
+        self.db.commit()
+
     def review_deadline(self, closes, *, opens=None, application_round=1, scope=None):
+        # Replace the default window from setUp when a test needs its own times.
+        self.db.query(DeadlineEvent).filter_by(
+            policy_key=policy_key("lecturer_ranking_review", scope or 0, application_round),
+        ).delete()
         event = DeadlineEvent(
             title="Lecturer review", activity_id="lecturer_ranking_review",
             application_round=application_round, academic_period_id=scope,
@@ -396,6 +411,7 @@ class RankedApplicantDecisionsTest(unittest.TestCase):
         self.db.add(winner)
         self.db.commit()
         now = datetime(2030, 10, 7, 12, tzinfo=timezone.utc)
+        self.closed_ranking_deadline(application_round=2)
         self.review_deadline(now + timedelta(days=1), application_round=2, opens=now - timedelta(days=1))
         with patch("app.services.deadline_policy.utc_now", return_value=now):
             self.assertEqual(self.client.post(self.decision_url("approve") + "?application_round=2").status_code, 201)
@@ -405,6 +421,46 @@ class RankedApplicantDecisionsTest(unittest.TestCase):
         self.assertEqual(self.ranking.review_status, "Rejected")
         self.assertEqual(winner.review_status, "Pending")
         self.assertTrue(ranking_locked(self.db, 0, application_round=2))
+
+    def scored(self, **scores):
+        """Replace scoring with fixed allocation scores for this title."""
+        students = {"student": self.student.id, "other_student": self.other_student.id}
+        return patch("app.routers.application.generate_allocation", return_value={"candidate_scores": [
+            {"student_id": students[name], "fyp_title_id": self.title.id, "application_round": 1,
+             "allocation_score": score, "suitability_score": score} for name, score in scores.items()]})
+
+    def test_approval_keeps_the_score_without_returning_the_student_to_scoring(self):
+        self.title.quota = 2  # A full title has no places left, so nobody would be scored.
+        self.db.commit()
+        with self.scored(student=94, other_student=80):
+            before = self.applicants()
+            self.assertEqual((before[self.student.id]["allocation_score"], before[self.student.id]["approved_score"]), (94, None))
+            self.assertEqual(self.client.post(self.decision_url("approve")).status_code, 201)
+        # The real scoring input holds only the student who is still waiting.
+        scored_students = {row["student_id"] for row in fetch_allocation_data(self.db) if row["fyp_title_id"] == self.title.id}
+        self.assertEqual(scored_students, {self.other_student.id})
+        with self.scored(other_student=71):
+            after = self.applicants()
+        self.assertEqual((after[self.student.id]["allocation_score"], after[self.student.id]["approved_score"]), (None, 94))
+        self.assertEqual((after[self.other_student.id]["allocation_score"], after[self.other_student.id]["approved_score"]), (71, None))
+
+    def test_removing_approval_clears_the_saved_score_and_scores_the_student_again(self):
+        with self.scored(student=94, other_student=80):
+            self.assertEqual(self.client.post(self.decision_url("approve")).status_code, 201)
+            self.assertEqual(self.client.delete(self.decision_url("approve")).status_code, 200)
+        with self.scored(student=90, other_student=80):
+            row = self.applicants()[self.student.id]
+            self.assertEqual((row["allocation_score"], row["approved_score"]), (90, None))
+            self.assertEqual(self.client.post(self.decision_url("approve")).status_code, 201)
+        self.db.refresh(self.ranking)
+        self.assertEqual(self.ranking.approved_score, 90)
+
+    def test_rejected_student_has_no_score_instead_of_zero(self):
+        with self.scored(student=94, other_student=80):
+            self.assertEqual(self.client.post(self.decision_url("reject")).status_code, 200)
+        with self.scored(other_student=80):
+            row = self.applicants()[self.student.id]
+        self.assertEqual((row["allocation_score"], row["approved_score"]), (None, None))
 
     def test_assigned_applicant_has_separate_removal_policy(self):
         self.assertEqual(self.client.post(self.decision_url("approve")).status_code, 201)
@@ -424,7 +480,8 @@ class RankingReviewSchemaTest(unittest.TestCase):
                 connection.execute(text("INSERT INTO student_fyp_rankings VALUES (1, 10, 20, 2)"))
             ensure_ranking_review_schema(engine)
             ensure_ranking_review_schema(engine)
-            self.assertIn("reviewed_at", {column["name"] for column in inspect(engine).get_columns("student_fyp_rankings")})
+            self.assertLessEqual({"reviewed_at", "approved_score"},
+                                 {column["name"] for column in inspect(engine).get_columns("student_fyp_rankings")})
             with engine.connect() as connection:
                 row = connection.execute(text("SELECT rank_position, review_status, reviewed_at FROM student_fyp_rankings")).one()
                 self.assertEqual(tuple(row), (2, "Pending", None))

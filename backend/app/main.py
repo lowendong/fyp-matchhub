@@ -30,7 +30,7 @@ from app.models.collaborator_tracking import ProjectCollaboratorAssignment
 from app.routers.auth import router as auth_router
 from app.routers.student_profile import router as student_profile_router
 
-from app.seed import seed_default_deadlines, seed_demo_users
+from app.seed import seed_demo_users
 from app.routers.fyp_titles import router as fyp_titles_router
 
 from app.models.lecturer_profile import LecturerProfile
@@ -81,7 +81,6 @@ with SessionLocal() as db:
         db.add(TopicReviewGuard(id=1, revision=0))
     if settings.environment == "development":
         seed_demo_users(db)
-    seed_default_deadlines(db)
     sync_collaborator_assignments(db)
     db.commit()
 

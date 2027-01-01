@@ -75,7 +75,7 @@ export default function CoordinatorTitleDetails({ projectId, onOpenReview }) {
     try {
       await topicReviewApi.reviewProposal(review.key, {
         content_hash: review.content_hash, review_token: review.review_token, decision,
-        reason: { approved: 'Approved by FYP coordinator.', rejected: 'Rejected by FYP coordinator.' }[decision],
+        reason: decision === 'approved' ? 'Approved by FYP coordinator.' : undefined,
       });
       if (!mounted.current) return;
       setProject(current => ({ ...current, status: decision }));
