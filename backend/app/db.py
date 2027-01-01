@@ -1,6 +1,5 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from sqlalchemy.pool import NullPool
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -11,7 +10,10 @@ if database_url.startswith("mysql://"):
 connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
 engine_options = {"isolation_level": "READ COMMITTED"} if database_url.startswith("mysql") else {}
 if settings.small_host_mode and engine_options:
-    engine_options["poolclass"] = NullPool
+    # A secure connection is slow to open on a small server, so reuse open ones.
+    # The hosted database may close idle connections: check each one before use
+    # and replace it after five minutes.
+    engine_options.update(pool_pre_ping=True, pool_recycle=300)
 if settings.database_ssl_ca and engine_options:
     connect_args.update(ssl_ca=settings.database_ssl_ca, ssl_verify_cert=True, ssl_verify_identity=True)
 # The shared topic guard serialises approvals; fresh reads after obtaining that
